@@ -161,14 +161,14 @@ export interface ToolRuntime {
 
 ## 6. 模板改造点（6 处，其余不动）
 
-| #   | 文件                                                                                                         | 改什么                                                                                                                                   | 为什么                                                                             |
-| --- | ------------------------------------------------------------------------------------------------------------ | ---------------------------------------------------------------------------------------------------------------------------------------- | ---------------------------------------------------------------------------------- |
-| 1   | `exports.cloudflare.ts`（新增）                                                                              | 具名导出 `AgentSession` / `Sandbox`                                                                                                      | Nitro 只认这个钩子                                                                 |
-| 2   | `wrangler.example.jsonc`                                                                                     | 加 `durable_objects` / `containers` / `migrations`                                                                                       | `wrangler.jsonc` 被 gitignore，配置必须进 tracked 文件                             |
-| 3   | `src/router.tsx` + `src/routes/__root.tsx`                                                                   | router context 带 `queryClient`；`__root` 改 `createRootRouteWithContext`                                                                | 现在只有 Provider，loader 拿不到 client                                            |
-| 4   | `package.json`                                                                                               | 加 `@tanstack/react-router-ssr-query`                                                                                                    | `setupRouterSsrQueryIntegration` 来自它（当前未装）                                |
-| 5   | `src/hooks/agent-keys.ts`、`use-agent-sessions.ts`、`use-agent-session.ts`、`use-agent-mutations.ts`（新增） | Agent 的取数/变更                                                                                                                        | 对齐模板 `hooks/*` 扁平单文件 + api-client 范式                                    |
-| 6   | `package.json`                                                                                               | 升 `wrangler >= 4.148`；加 `@cloudflare/sandbox@1.0.3`、`agents@0.28.0`、`@earendil-works/pi-durable@1.1.0`、`@cloudflare/workers-types` | 模板锁 `wrangler@4.98.0`，其 schema 不认 `containers.images` / `scheduling_policy` |
+| #   | 文件                                                                                                         | 改什么                                                                                                                                   | 为什么                                                                                                                                                                      |
+| --- | ------------------------------------------------------------------------------------------------------------ | ---------------------------------------------------------------------------------------------------------------------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| 1   | `exports.cloudflare.ts`（新增）                                                                              | 具名导出 `AgentSession` / `Sandbox`                                                                                                      | Nitro 只认这个钩子                                                                                                                                                          |
+| 2   | `wrangler.example.jsonc`                                                                                     | 加 `durable_objects` / `containers` / `migrations`                                                                                       | `wrangler.jsonc` 被 gitignore，配置必须进 tracked 文件                                                                                                                      |
+| 3   | `src/router.tsx` + `src/routes/__root.tsx`                                                                   | router context 带 `queryClient`；`__root` 改 `createRootRouteWithContext`                                                                | 现在只有 Provider，loader 拿不到 client                                                                                                                                     |
+| 4   | `package.json`                                                                                               | 加 `@tanstack/react-router-ssr-query`                                                                                                    | `setupRouterSsrQueryIntegration` 来自它（当前未装）                                                                                                                         |
+| 5   | `src/hooks/agent-keys.ts`、`use-agent-sessions.ts`、`use-agent-session.ts`、`use-agent-mutations.ts`（新增） | Agent 的取数/变更                                                                                                                        | 对齐模板 `hooks/*` 扁平单文件 + api-client 范式                                                                                                                             |
+| 6   | `package.json`                                                                                               | 升 `wrangler >= 4.148`；加 `@cloudflare/sandbox@1.0.3`、`agents@0.28.0`、`@earendil-works/pi-durable@1.1.0`、`@cloudflare/workers-types` | 模板锁 `wrangler@4.98.0`：其 `ContainerApp` 没有 `images` 字段（`additionalProperties:false`），`scheduling_policy` 枚举只有 `default/moon/regional`、没有 `durable_object` |
 
 ```ts
 // src/router.tsx —— 改造后
@@ -235,12 +235,12 @@ queryClient.setQueryData(agentKeys.detail(id), (prev) =>
 ## 8. 鉴权与安全（复用模板能力）
 
 | 项       | 做法                                                                                                                                                                                                         |
-| -------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
+| -------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ | --- |
 | 身份来源 | **只从会话取**：`getAuth().api.getSession({ headers: request.headers })` → `session.user.id`；**绝不接受客户端传 userId**                                                                                    |
 | DO 定位  | `env.SESSION.getByName(userId)`；DO 名不下发前端                                                                                                                                                             |
 | 归属校验 | 列表来自 `sessions.list()`；单会话操作前校验归属，不属于返回 404                                                                                                                                             |
 | 变更保护 | 非 GET 复用 `checkSessionOrigin`（`src/server/admin/auth.ts` 的模式）                                                                                                                                        |
-| 输入校验 | zod：`text.max(32_000)`、`operationId.uuid()`、`sessionId` 限长；API route 里 parse 失败返回 `respErr`                                                                                                       |
+| 输入校验 | `text` 用 `.trim().min(1)`（**字符上限不再另设**）；`operationId.uuid()`；`sessionId` `.max(64)`；**大小按字节判**：>32×1024 → 413；parse 失败 → 400                                                         |     |
 | 限流     | `enforceMinIntervalRateLimit`（模板 `@/lib/rate-limit`）：先按 IP，再按 `session.user.id`                                                                                                                    |
 | SSE 鉴权 | 同源 cookie（`fetch` + `credentials: 'include'`，不用 `EventSource`），禁跨域                                                                                                                                |
 | 错误信封 | 统一 `respData(data, init)` / `respErr(msg, init)`；模板的 `respJson` 接受 `ResponseInit`，所以状态码要显式传                                                                                                |
@@ -317,6 +317,7 @@ export function createSessionGateway(env: Env, userId: string): SessionGateway {
 ```ts
 // ── API Route（routes/api/agent/sessions/$id/prompt.ts）──
 import { createFileRoute } from '@tanstack/react-router';
+import { getBindings } from '@/server/agent/adapters/env'; // 需新增
 import { createSessionGateway } from '@/server/agent/adapters/session-gateway';
 import { z } from 'zod';
 
@@ -365,7 +366,7 @@ export const Route = createFileRoute('/api/agent/sessions/$id/prompt')({
 ```
 
 > `Env` / `DurableObjectStub` 来自 `wrangler types` 生成的 `worker-configuration.d.ts`；
-> `getBindings()` 从 `globalThis.__CF_ENV__` 读（模板 `src/server.ts:25` 已 stash）。
+> `getBindings()` 是**需新增**的本地辅助：`export const getBindings = () => (globalThis as any).__CF_ENV__ as Env;`（模板 `src/server.ts:25` 已把 env stash 到 `__CF_ENV__`）。
 > `model` / `reset` 用 `respData({ ok: true })` 返回 200 —— **不要用 `respOk()`**（它不带 `data`，客户端拿到 `undefined`），也不要用 204（`api-client` 固定 `res.json()`）。
 
 ## 11. 反过度设计判定（Musk 五步）
@@ -400,7 +401,7 @@ export const Route = createFileRoute('/api/agent/sessions/$id/prompt')({
 │   │   └── use-cases/{submit-prompt,abort-session,list-sessions,fork-session,read-transcript}.ts
 │   ├── server/agent/
 │   │   ├── auth.ts                       # requireUser()：会话 → userId
-│   │   └── adapters/{session-gateway,sse}.ts
+│   │   └── adapters/{session-gateway,sse,env}.ts   # env.ts 新增：getBindings()
 │   ├── hooks/agent-keys.ts + use-agent-{sessions,session,mutations}.ts
 │   └── routes/
 │       ├── _app/sessions.$id.tsx         # 会话页（复用 AppLayout）

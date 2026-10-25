@@ -142,12 +142,14 @@ export class AgentSession extends DurableObject<Env> {
 ### 5.1 宿主表（`pi_` 前缀，自动加）
 
 | 表                                 | 内容                                              |
-| ---------------------------------- | ------------------------------------------------- |
+| ---------------------------------- | ------------------------------------------------- | --- |
 | `entries`                          | 转录；带 `head`（DAG）与 `commit_seq`（原子多写） |
 | `tasks`                            | 任务与状态机 checkpoint                           |
 | `submissions`                      | `request_id` 幂等 + 状态                          |
 | `documents` / `document_revisions` | 结构化文档与 revision 历史                        |
 | `durable_metadata` / `record_ids`  | id/seq 分配                                       |
+| `conversations`                    | 会话记录（fork 归属）                             |
+| `durable_schema`                   | 迁移记账（前缀后是 `pi_durable_schema`）          |     |
 
 前缀机制 **【源码已验证】**：`openPiSessionStore` 默认 `pi_`，重写表名与索引名，禁止 `_cf_` 开头。
 
@@ -460,7 +462,7 @@ wrangler.jsonc
 | 6   | 溢出                        | 人为灌事件触发 snapshot 替换，客户端能整体重置                                                                                                                                                                                                                     |
 | 7   | 多会话                      | 同一 DO 内 3 个会话并发，事件不串                                                                                                                                                                                                                                  |
 | 8   | fork                        | 从会话 A 分叉，B 能看到 A 的历史且互不影响                                                                                                                                                                                                                         |
-| 9   | 鉴权                        | 无 token / 错 token / 他人 sid 分别 401/401/404                                                                                                                                                                                                                    |
+| 9   | 鉴权                        | 无 cookie / 无效 cookie / 他人 sid 分别 401/401/404（Bearer 用例 M3 再补）                                                                                                                                                                                         |
 | 10  | 限额                        | 第 3 条 SSE 得 429；33KB prompt 得 413                                                                                                                                                                                                                             |
 | 11  | 容器回收后的行为            | 回收后再调用能冷启动成功；未开备份时文件按预期缺失（验法：等平台 inactivity 超时后重调）                                                                                                                                                                           |
 | 12  | 容器冷启动耗时              | ✅ **已实测**：首次 6.8s（含镜像构建）、缓存后重启 0.41s、温 0.09s（验法：`examples/minimal` + 本地 Docker）                                                                                                                                                       |
