@@ -391,6 +391,8 @@ CMD ["sleep", "infinity"]
 | `POST /api/agent/sessions/:sid/model`   | `{provider,id}`                                                     | `200 {ok:true}`               |
 | `POST /api/agent/sessions/:sid/reset`   | `{handoff?}`                                                        | `200 {ok:true}`               |
 
+> 宿主 `PiReceipt` 是 `{operationId, session, accepted}`（`agents/pi/types.ts:34-39`）；HTTP 层只透出 `{accepted, operationId}`——`session` 已在 URL 里，不必回传。
+
 > 不用 `204`：模板 `api-client` 固定 `res.json()`，空体会被当成错误（见 `ARCHITECTURE.md` §8）。
 
 ### 11.1 语义细节（按 `pi@v1.1.0` + `agents@0.28.0` 源码核对）
