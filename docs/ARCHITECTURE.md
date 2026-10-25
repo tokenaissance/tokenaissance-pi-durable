@@ -1,54 +1,60 @@
 # 架构设计：Clean Architecture × TanStack Start × Cloudflare
 
-> 代码基线：**保留上游历史**的仓库 `tokenaissance-pi-durable`（起点 `shipany-tanstack@main` `0a72d94`），工作分支 **`dev`**；设计与架构文档在 `docs/`。
-> 运行时依据：`DESIGN.md`（协议/状态机/容器的唯一事实来源）；本文只管**代码怎么分层**。
+> 代码基线：**保留上游历史**的独立仓库 `tokenaissance-pi-durable`（起点 `shipany-tanstack@main` `0a72d94`），工作分支 **`dev`**。
+> 运行时依据：`docs/DESIGN.md`（协议 / 状态机 / 容器 / 验收）。本文只管**代码怎么分层、怎么落位**。
+> 模板规矩以仓库根 `AGENTS.md` 为准（modules 纯度、api-client、respData/respErr、`pnpm build` 必须过）。
 
 ---
 
 ## 1. 诊断（先问再开方）
 
-| 维度 | 现在 | 结论 |
-|---|---|---|
-| 规模 | 单人项目，1 个 Web 应用 + 1 个 Agent 运行时 | 不需要微服务拆分 |
-| 变化轴 | ① 会话协议（pi-durable 升级）② 工具实现（sandbox）③ Web 功能（模板自带 SaaS） | 三条轴各自变化频率不同 → 分层边界按轴切 |
-| 并发 | 一个用户一个 DO；SSE 每用户 ≤2 条 | 不需要 CQRS / 事件总线 |
-| 团队 | 1–2 人 | 目录按"变化原因"聚合（CCP），不按技术名词铺开 |
+| 维度   | 现在                                                                   | 结论                                      |
+| ------ | ---------------------------------------------------------------------- | ----------------------------------------- |
+| 规模   | 单人项目；一个 TanStack Start 应用 + 一个 Agent 运行时（同 Worker 内） | 不拆服务                                  |
+| 变化轴 | ① 会话协议（pi-durable 升级）② 工具执行（sandbox）③ 模板既有 SaaS 功能 | 三条轴频率不同 → 只在 `agent` 边界内分层  |
+| 并发   | 1 用户 1 个 DO；SSE ≤2 条/用户                                         | 不需要 CQRS / 事件总线                    |
+| 团队   | 1–2 人                                                                 | 按"变化原因"聚合（CCP），不按技术名词铺开 |
 
-**已有验证过的接缝**（不是预设的抽象）：Web ↔ Agent 是两个运行时（Workers 服务绑定），这是真实的物理边界，值得一个 Port；sandbox 工具是唯一的外部执行器，值得一个 Port。其余（pi-ai、drizzle、better-auth、TanStack Query）**不抽象**。
+**已验证的接缝**：Web 请求 ↔ DO 是进程内 RPC 边界；工具执行器是唯一外部执行器。只有这两处值得 Port。其余（pi-ai、Drizzle、better-auth、TanStack Query）**不抽象**。
 
 ---
 
-## 2. 部署拓扑：**一个 Worker**
+## 2. 部署拓扑：一个 Worker
 
 ```
 Browser
   │  HTTPS + SSE
   ▼
-Worker（单次 wrangler deploy）
-  ├─ TanStack Start / Nitro（SSR、server functions、SSE 路由、better-auth、Drizzle）
+Worker（一次 wrangler deploy）
+  ├─ TanStack Start / Nitro（SSR、API routes、SSE、better-auth、Drizzle）
   ├─ AgentSession DO（PiHarness，一用户一 DO）
   └─ Sandbox DO → Container（sandbox-shim + /workspace/<sid>）
 ```
 
-依据：TanStack Start 的**自定义 Cloudflare 入口**（就是模板里已有的 `src/server.ts`）可以在 `export default { fetch }` 旁边**具名导出 DO 类**，`wrangler.jsonc` 的 `durable_objects` / `containers` 直接引用这些类。官方参考实现（`tanstack/ai` 的 `examples/sandbox-cloudflare`）就是这么做的：
+### DO 类从 `exports.cloudflare.ts` 导出
+
+Nitro 的 `cloudflare_module` preset 会**自动探测仓库根的 `exports.cloudflare.ts`**，生成虚拟入口：
+
+```js
+// node_modules/nitro/dist/_presets.mjs:581-600
+export * from '<exports.cloudflare.ts>';
+export * from '<serverEntry>'; // src/server.ts（带 paraglideMiddleware 的请求处理器）
+export { default } from '<serverEntry>';
+```
+
+所以：
+
+- **不要**把 DO 类加到 `src/server.ts`（它是 Nitro 的 serverEntry，default 里包着 `paraglideMiddleware`，绕开会掉 i18n）；
+- **要**在仓库根新建 `exports.cloudflare.ts`，只放具名导出。
 
 ```ts
-// src/server.ts —— 模板已有这个文件，扩展它
-import handler from '@tanstack/react-start/server-entry';
-import { AgentSession } from './modules/agent/do/agent-session';
-import { Sandbox } from './core/sandbox/sandbox';
-
-export { AgentSession, Sandbox };            // ← wrangler 的 class_name 指向这里
-
-export default {
-  async fetch(request, env, ctx) {
-    return handler.fetch(request, env, ctx);  // SSR + /api/* 全交给 Start
-  },
-};
+// exports.cloudflare.ts（仓库根）
+export { AgentSession } from './src/core/agent-runtime/agent-session';
+export { Sandbox } from './src/core/agent-runtime/sandbox';
 ```
 
 ```jsonc
-// wrangler.jsonc
+// wrangler.example.jsonc（tracked；wrangler.jsonc 在 .gitignore 里）
 "durable_objects": { "bindings": [
   { "name": "SESSION", "class_name": "AgentSession" },
   { "name": "SANDBOX", "class_name": "Sandbox" }
@@ -58,189 +64,335 @@ export default {
 "migrations": [{ "tag": "v1", "new_sqlite_classes": ["AgentSession", "Sandbox"] }]
 ```
 
-**为什么改掉"两个 Worker"**：那个方案是为了绕开"Nitro 产物只导出 `{ fetch }`"的假设；实际上 TanStack Start 的自定义入口本来就允许追加具名导出，所以第二个 Worker、service binding、SSE 透传全都不必要。删掉之后：少一个部署、少一跳网络、SSE 直接由同一个 Worker 的 API route 返回。
+**验收**：`pnpm cf:build` 后 `grep -c "AgentSession" .output/server/index.mjs` ≥ 1，或 `wrangler deploy --dry-run` 通过。
 
-**代价与验证项**：
-
-| 项 | 说明 |
-|---|---|
-| 开发循环 | `vite dev` 跑 UI 很快，但 DO/容器要 `cf:build && wrangler dev` 才能真跑；两者并存（UI 用前者，端到端用后者） |
-| 包体 | pi-durable + agents + sandbox 进同一个 bundle，需实测 gzip 后是否在 Worker 限制内（Nitro 已开 minify） |
-| 冷启动 | 依赖变多，首次冷启动会比纯模板慢；用 M2 图里的实测法复测 |
-
-## 3. 四层映射
-
-| 层 | 目录 | 内容 | 允许依赖 |
-|---|---|---|---|
-| **Entities** | `src/modules/agent/domain/` | `SessionSummary`、`TranscriptEntry`、`StreamFrame`、`ToolCall`、`Usage`；不变量（如 `status ∈ queued/placed/done/unanswered`） | 无（纯 TS） |
-| **Use Cases** | `src/modules/agent/use-cases/` | `submitPrompt`、`watchSession`、`abortSession`、`listSessions`、`forkSession` | 只依赖 ports + domain |
-| **Interface Adapters** | `src/modules/agent/adapters/`、`src/server/agent/`、`src/routes/api/`、`src/modules/agent/api/` | `PiHarnessGateway`（服务绑定客户端）、SSE 帧映射、server functions、query keys/options | ports + domain + TanStack |
-| **Frameworks & Drivers** | `src/core/`、`src/core/agent-runtime/`、`src/server.ts` | TanStack Start/Nitro、better-auth、Drizzle、DO、PiHarness、Sandbox、pi-ai | 任意 |
-
-依赖方向（源码依赖只向内）：
-
-```
-routes / server functions / SSE route        (Adapters)
-        │
-        ▼
-    use-cases  ──►  ports (interface)        (Use Cases)
-        │                  ▲
-        │                  │ implements
-        ▼                  │
-    domain            adapters ──►  frameworks
-```
-
-**铁律**：`domain` 不 import 任何外部包；`use-cases` 不 import `cloudflare:workers`、`@cloudflare/sandbox`、`drizzle-orm`；`adapters` 可以 import 框架，但只被 server functions 调用，不被 use case 反向依赖。
+> 「两个 Worker + service binding」已作废：那是基于「Nitro 产物只导出 fetch」的错误假设。
 
 ---
 
-## 4. 两个 Port
+## 3. 四层映射（对齐模板现状）
+
+| 层                       | 目录                                                                                                                                  | 内容                                                                                                               | 允许依赖                               |
+| ------------------------ | ------------------------------------------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------ | -------------------------------------- |
+| **Entities**             | `src/modules/agent/domain/`                                                                                                           | `SessionSummary`、`TranscriptEntry`、`StreamFrame`、`ToolCall`、`Usage`；不变量（`queued/placed/done/unanswered`） | 无（纯 TS）                            |
+| **Use Cases**            | `src/modules/agent/use-cases/`                                                                                                        | `submitPrompt`、`abortSession`、`listSessions`、`forkSession`、`readTranscript`                                    | 只依赖 `domain` + `ports`              |
+| **Interface Adapters**   | `src/server/agent/`（API route 的编排 + gateway 实现）、`src/hooks/agent/`（Query keys/queries/mutations）、`src/routes/api/agent/**` | `SessionGateway` 实现、SSE 帧映射                                                                                  | ports + domain + api-client + TanStack |
+| **Frameworks & Drivers** | `src/core/agent-runtime/`、`src/core/{auth,db}`、`src/server.ts`、`exports.cloudflare.ts`                                             | TanStack Start/Nitro、better-auth、Drizzle、DO、PiHarness、Sandbox、pi-ai                                          | 任意                                   |
+
+**模板约束（AGENTS.md）**：
+
+- `src/modules/*` **只能** import `@/core`、`@/config`、`@/lib`、`drizzle-orm` —— 所以 React/Query 相关代码放 `src/hooks/agent/`，不进 modules；
+- 组件不 import `@/modules/*`、`@/core/db` —— 通过 API route + `@/lib/api-client`；
+- API route 统一返回 `respData` / `respErr` 信封。
+
+---
+
+## 4. 依赖规则（单向）
+
+```
+src/routes/api/agent/**  ·  src/hooks/agent/**          (Adapters / Controllers)
+              │
+              ▼
+src/server/agent/**  ──►  src/modules/agent/use-cases  ──►  src/modules/agent/ports
+   (adapter 实现)                    │                              ▲
+                                    ▼                              │ implements
+                        src/modules/agent/domain        src/core/agent-runtime/**  (Frameworks)
+```
+
+**铁律**
+
+1. `domain` 不 import 任何外部包；
+2. `use-cases` 不 import `cloudflare:workers`、`@cloudflare/sandbox`、`drizzle-orm`、`react-query`；
+3. `hooks/agent` 不 import `core/agent-runtime`（只经 API route 拿数据）；
+4. `core/agent-runtime` 只被 `src/server/agent/adapters` 与 `exports.cloudflare.ts` 引用，不被 modules 反向依赖。
+
+---
+
+## 5. Ports（两个，完整面）
 
 ```ts
-// src/modules/agent/ports/session-gateway.ts —— 会话能力的唯一出口
+// src/modules/agent/ports/session-gateway.ts
 export interface SessionGateway {
   list(): Promise<SessionSummary[]>;
   create(): Promise<{ id: string }>;
   fork(from: string): Promise<{ id: string }>;
-  submit(sessionId: string, input: { text: string; operationId: string }): Promise<{ accepted: boolean }>;
-  abort(sessionId: string, operationId?: string): Promise<boolean>;
+  submit(input: {
+    sessionId: string;
+    text: string;
+    operationId: string;
+  }): Promise<{ accepted: boolean; operationId: string }>;
+  steer(input: {
+    sessionId: string;
+    text: string;
+    operationId: string;
+  }): Promise<{ accepted: boolean }>;
+  abort(input: { sessionId: string; operationId?: string }): Promise<boolean>;
   messages(sessionId: string): Promise<TranscriptEntry[]>;
-  /** SSE 的唯一数据源；实现方负责把 AgentEventStream 归一化成帧 */
+  pending(sessionId: string): Promise<{ operationId: string }[]>;
+  reset(sessionId: string, handoff?: string): Promise<void>;
+  setModel(
+    sessionId: string,
+    model: { provider: string; id: string }
+  ): Promise<void>;
+  /** 客户端流的唯一来源；adapter 把 DO 的字节流转成帧 */
   watch(sessionId: string, signal: AbortSignal): AsyncIterable<StreamFrame>;
 }
-```
 
-```ts
-// src/modules/agent/ports/tool-runtime.ts —— 只在 agent worker 内部使用
+// src/modules/agent/ports/tool-runtime.ts（仅 core/agent-runtime 内部使用）
 export interface ToolRuntime {
-  exec(sessionId: string, argv: string[], opts: { timeoutMs: number; signal: AbortSignal }): Promise<{ exitCode: number; stdout: string; stderr: string }>;
+  exec(
+    sessionId: string,
+    argv: string[],
+    opts: { timeoutMs: number; signal: AbortSignal }
+  ): Promise<{ exitCode: number; stdout: string; stderr: string }>;
   read(sessionId: string, path: string): Promise<Response>;
-  write(sessionId: string, path: string, data: ReadableStream<Uint8Array>): Promise<void>;
+  write(
+    sessionId: string,
+    path: string,
+    data: ReadableStream<Uint8Array>
+  ): Promise<void>;
 }
 ```
 
-**不抽象的东西**：不建 `Repository` 包住 DO（DO 本身就是存储边界）；不给 pi-ai 做 Provider 接口（它已经是）；不给 TanStack Query 再包一层（它已经是缓存层）。
+`ToolRuntime` 有真实变化轴（sandbox / 本地 VFS / 容器快照），保留；`SessionGateway` 虽是单实现，但它是**进程内 RPC 边界**的抽象（可单测、可替换），保留。
 
 ---
 
-## 5. TanStack 落位（按 skill 的规则）
+## 6. 模板改造点（5 处，其余不动）
 
-| 关注点 | 规则 | 落位 |
-|---|---|---|
-| 路由 | 文件路由 + pathless layout | `src/routes/_app/sessions.tsx`、`src/routes/_app/sessions.$id.tsx` |
-| 数据 | `queryOptions` 工厂 + `ensureQueryData` in loader | `src/modules/agent/api/queries.ts` |
-| Query Key | 工厂 + 层级（entity → id → filters） | `src/modules/agent/api/keys.ts` |
-| Mutation | `useMutation` + `invalidateQueries`（只失效相关 key） | `src/modules/agent/api/mutations.ts` |
-| Server Function | `createServerFn` + zod 校验 + `.functions.ts` | `src/server/agent/session.functions.ts` |
-| SSE | **不能用 server function**（要流式响应）→ API route | `src/routes/api/sessions.$id.events.ts` |
-| SSR | `setupRouterSsrQueryIntegration` + per-request QueryClient | `src/router.tsx` |
-| 上下文 | QueryClient 走 router context | `src/router.tsx` |
-
-**SSE 与 Query 的协作**：`watchSession` 收到 `snapshot` 帧 → `queryClient.setQueryData(keys.detail(id), snapshot)`；`batch` 帧 → 追加到本地消息数组；`end` 帧 → 停止订阅并失效一次 `keys.detail(id)`。
-
----
-
-## 6. 最小代码样例（40 行，含层级标注）
+| #   | 文件                                                  | 改什么                                                                    | 为什么                                                 |
+| --- | ----------------------------------------------------- | ------------------------------------------------------------------------- | ------------------------------------------------------ |
+| 1   | `exports.cloudflare.ts`（新增）                       | 具名导出 `AgentSession` / `Sandbox`                                       | Nitro 只认这个钩子                                     |
+| 2   | `wrangler.example.jsonc`                              | 加 `durable_objects` / `containers` / `migrations`                        | `wrangler.jsonc` 被 gitignore，配置必须进 tracked 文件 |
+| 3   | `src/router.tsx` + `src/routes/__root.tsx`            | router context 带 `queryClient`；`__root` 改 `createRootRouteWithContext` | 现在只有 Provider，loader 拿不到 client                |
+| 4   | `package.json`                                        | 加 `@tanstack/react-router-ssr-query`                                     | `setupRouterSsrQueryIntegration` 来自它（当前未装）    |
+| 5   | `src/hooks/agent/{keys,queries,mutations}.ts`（新增） | Agent 的取数/变更                                                         | 对齐模板 `hooks/*` + api-client 范式                   |
 
 ```ts
-// ── Entities ──────────────────────────────────────────────
-// src/modules/agent/domain/session.ts
-export type SessionStatus = "queued" | "placed" | "done" | "unanswered";
-export interface SessionSummary { id: string; status: SessionStatus; updatedAt: number }
+// src/router.tsx —— 改造后
+import { createRouter } from '@tanstack/react-router';
+import { setupRouterSsrQueryIntegration } from '@tanstack/react-router-ssr-query';
 
-// ── Use Case ──────────────────────────────────────────────
-// src/modules/agent/use-cases/submit-prompt.ts
-import type { SessionGateway } from "../ports/session-gateway";
+import { getQueryClient } from '@/lib/query-client';
+
+import { routeTree } from './routeTree.gen';
+
+export function getRouter() {
+  const queryClient = getQueryClient();
+  const router = createRouter({
+    routeTree,
+    context: { queryClient },
+    defaultPreload: 'intent',
+    defaultPreloadStaleTime: 0, // 交给 Query 的 staleTime，避免双重缓存
+    scrollRestoration: true,
+    rewrite: {
+      /* 保留模板现有 paraglide rewrite */
+    } as never,
+  });
+  setupRouterSsrQueryIntegration({ router, queryClient });
+  return router;
+}
+```
+
+`__root.tsx`：`createRootRouteWithContext<{ queryClient: QueryClient }>()`，Provider 用 `context.queryClient`（其余 shell 结构不动）。
+
+---
+
+## 7. TanStack 落位
+
+| 关注点    | 规则                                                                               | 落位                                          |
+| --------- | ---------------------------------------------------------------------------------- | --------------------------------------------- |
+| Query key | 数组 + 工厂 + 层级                                                                 | `src/hooks/agent/keys.ts`                     |
+| Query     | `queryOptions` + loader 里 `ensureQueryData`                                       | `src/hooks/agent/queries.ts`                  |
+| Mutation  | `useMutation` + 精准失效                                                           | `src/hooks/agent/mutations.ts`                |
+| HTTP      | `apiGet` / `apiPost`，**组件不裸 fetch**                                           | `@/lib/api-client`                            |
+| API       | `createFileRoute('/api/agent/...')({ server: { handlers } })` + `respData/respErr` | `src/routes/api/agent/**`                     |
+| SSE       | 不能走 server function；API route 返回 streaming Response                          | `src/routes/api/agent/sessions/$id/events.ts` |
+| SSR       | `setupRouterSsrQueryIntegration` + per-request client                              | `src/router.tsx` / `@/lib/query-client`       |
+| 预加载    | `defaultPreloadStaleTime: 0`                                                       | `src/router.tsx`                              |
+
+```ts
+// src/hooks/agent/keys.ts
+export const agentKeys = {
+  all: ['agent'] as const,
+  sessions: () => [...agentKeys.all, 'sessions'] as const,
+  detail: (id: string) => [...agentKeys.all, 'session', id] as const,
+};
+```
+
+**SSE 帧 → Query 缓存（唯一写入口，避免第二份状态）**
+
+```ts
+queryClient.setQueryData(agentKeys.detail(id), (prev) =>
+  applyFrames(prev, frames)
+);
+```
+
+`snapshot` 整体替换；`batch` 追加；`end` 只控制连接生命周期，不进缓存。
+
+---
+
+## 8. 鉴权与安全（复用模板能力）
+
+| 项       | 做法                                                                                                                      |
+| -------- | ------------------------------------------------------------------------------------------------------------------------- |
+| 身份来源 | **只从会话取**：`getAuth().api.getSession({ headers: request.headers })` → `session.user.id`；**绝不接受客户端传 userId** |
+| DO 定位  | `env.SESSION.getByName(userId)`；DO 名不下发前端                                                                          |
+| 归属校验 | 列表来自 `sessions.list()`；单会话操作前校验归属，不属于返回 404                                                          |
+| 变更保护 | 非 GET 复用 `checkSessionOrigin`（`src/server/admin/auth.ts` 的模式）                                                     |
+| 输入校验 | zod：`text.max(32_000)`、`operationId.uuid()`、`sessionId` 限长；API route 里 parse 失败返回 `respErr`                    |
+| 限流     | `enforceMinIntervalRateLimit`（模板 `@/lib/rate-limit`）：先按 IP，再按 `session.user.id`                                 |
+| SSE 鉴权 | 同源 cookie（`fetch` + `credentials: 'include'`，不用 `EventSource`），禁跨域                                             |
+| 错误信封 | 统一 `respData` / `respErr`，前端 `api-client` 抛 `ApiError`                                                              |
+
+---
+
+## 9. SSE 契约（与 DESIGN §8 对齐）
+
+| 帧         | data                                                                         | 客户端行为                                                     |
+| ---------- | ---------------------------------------------------------------------------- | -------------------------------------------------------------- |
+| `snapshot` | `{ entries, run, generation, tools, compactions, inbox, agent, usage }`      | 整体替换缓存                                                   |
+| `batch`    | `AgentEvent[]`（`message_update` / `tool_execution_*` / `entry_appended` …） | 追加                                                           |
+| `end`      | `{ reason }`                                                                 | `run_end` → 停止；`rotate` / `lag` → 退避重连（0.5s→8s，抖动） |
+
+- 组件卸载 / 切会话：`AbortController.abort()`；
+- 服务端 15 分钟轮换（`rotate`），避免长连接占死 DO；
+- 每用户最多 2 条并发 SSE，超出由 UI 提示。
+
+---
+
+## 10. 最小代码样例（可运行，≤50 行）
+
+```ts
+// ── Use Case（modules/agent/use-cases/submit-prompt.ts）───
+
+// ── API Route（routes/api/agent/sessions/$id/prompt.ts）───
+import { createFileRoute } from '@tanstack/react-router';
+import { z } from 'zod';
+
+// ── Adapter（server/agent/adapters/session-gateway.ts）────
+import type { SessionGateway } from '@/modules/agent/ports/session-gateway';
+import { respData, respErr } from '@/lib/resp';
+
+import type { SessionGateway } from '../ports/session-gateway';
+
 export async function submitPrompt(
   deps: { gateway: SessionGateway },
-  input: { sessionId: string; text: string; operationId: string },
+  input: { sessionId: string; text: string; operationId: string }
 ) {
-  if (!input.text.trim()) throw new Error("empty prompt");
-  return deps.gateway.submit(input.sessionId, input);
+  const text = input.text.trim();
+  if (!text) throw new Error('empty prompt');
+  return deps.gateway.submit({ ...input, text });
 }
 
-// ── Adapter（Interface Adapters）──────────────────────────
-// src/modules/agent/adapters/pi-harness-gateway.ts
-import type { SessionGateway } from "../ports/session-gateway";
 export function createSessionGateway(
   env: { SESSION: DurableObjectNamespace<AgentSession> },
-  userId: string,
+  userId: string
 ): SessionGateway {
-  const stub = () => env.SESSION.getByName(userId);   // 同进程 RPC，无 HTTP
+  const stub = () => env.SESSION.getByName(userId);
   return {
+    submit: (i) => stub().submit(i), // 同进程 RPC，无 HTTP
     list: () => stub().list(),
-    create: () => stub().create(),
-    fork: (from) => stub().fork(from),
-    submit: (id, input) => stub().submit(id, input),
-    abort: (id, op) => stub().abort(id, op),
-    messages: (id) => stub().messages(id),
-    // 流不能走 RPC：拿 DO 的 streaming Response，在 Worker 内直接透传
-    watch: async function* (id, signal) {
-      const res = await stub().fetch(new Request(`https://do/events/${id}`, { signal }));
-      yield* parseSseFrames(res.body!);
-    },
-  };
+    // …其余按 §5 的接口补齐
+  } as SessionGateway;
 }
 
-// ── Controller（Adapters）─────────────────────────────────
-// src/server/agent/session.functions.ts
-import { createServerFn } from "@tanstack/react-start";
-import { z } from "zod";
-const SubmitInput = z.object({ sessionId: z.string(), text: z.string().min(1), operationId: z.string() });
-export const submitPromptFn = createServerFn({ method: "POST" })
-  .validator((d: unknown) => SubmitInput.parse(d))
-  .handler(async ({ data }) => {
-    const gw = createSessionGateway(await getAgentBinding());
-    return submitPrompt({ gateway: gw }, data);
+const Body = z.object({
+  text: z.string().min(1).max(32_000),
+  operationId: z.string().uuid(),
+});
+
+export const Route = createFileRoute('/api/agent/sessions/$id/prompt')({
+  server: {
+    handlers: {
+      POST: async ({ request, params }) => {
+        const session = await getAuth().api.getSession({
+          headers: request.headers,
+        });
+        if (!session?.user) return respErr('Unauthorized');
+        const parsed = Body.safeParse(await request.json());
+        if (!parsed.success) return respErr('Invalid input');
+        const gateway = createSessionGateway(
+          await getBindings(),
+          session.user.id
+        );
+        return respData(
+          await submitPrompt(
+            { gateway },
+            { sessionId: params.id, ...parsed.data }
+          )
+        );
+      },
+    },
+  },
+});
+
+// ── Hook（hooks/agent/mutations.ts）───────────────────────
+export function useSubmitPrompt(sessionId: string) {
+  const qc = useQueryClient();
+  return useMutation({
+    mutationFn: (text: string) =>
+      apiPost(`/api/agent/sessions/${sessionId}/prompt`, {
+        text,
+        operationId: crypto.randomUUID(),
+      }),
+    onSuccess: () =>
+      qc.invalidateQueries({ queryKey: agentKeys.detail(sessionId) }),
   });
+}
 ```
 
 ---
 
-## 7. 反过度设计判定（Musk 五步，顺序不变）
+## 11. 反过度设计判定（Musk 五步）
 
-| 步骤 | 判断 |
-|---|---|
-| Question | 真的需要四层吗？需要——因为有两个运行时边界和一个可替换的工具执行器；但**只在 `modules/agent` 内部**分层，模板既有模块不重构。 |
-| Delete | 删掉：Repository 层（DO 已是存储边界）、DTO 双向映射器（帧就是 DTO）、事件总线（SSE 已是通道）、`ToolRuntime` 的 VFS 实现（设计明确不降级）。 |
-| Simplify | 只有一个 `SessionGateway` 实现、一个 `ToolRuntime` 实现；接口存在只为"use case 可单测 + 运行时可替换"。 |
-| Accelerate | 先做 M1（SSE）再补 M2（工具）；模板自带的 auth/db/支付不碰。 |
-| Automate | 只自动化两件事：`cf:build` 的类型检查、SSE 帧的契约测试；不搭 e2e 平台。 |
+| 步骤       | 判断                                                                                               |
+| ---------- | -------------------------------------------------------------------------------------------------- |
+| Question   | 四层只用在 `agent` 边界内；模板既有模块一行不重构。                                                |
+| Delete     | 删掉：第二份客户端状态（SSE 只写 Query 缓存）、Repository 包 DO、事件总线、VFS 降级、两个 Worker。 |
+| Simplify   | 两个 Port、各一个实现；`StreamFrame` 直接就是 DTO，不做双向 mapper。                               |
+| Accelerate | 先 M1（SSE）再 M2（工具）；鉴权复用模板 session + 限流。                                           |
+| Automate   | 只自动化：`pnpm build` 类型检查 + SSE 帧契约测试；不搭 e2e 平台。                                  |
 
-**结论**：不做微服务、不做 CQRS、不做通用 Repository、不做插件化工具系统。两个 Worker 是**部署边界**，不是一个抽象。
+**不做**：微服务、CQRS、通用 Repository、插件化工具系统、新鉴权框架、把 `modules/agent` 拆成独立包、再引入 server function 作为第三套传输。
 
 ---
 
-## 8. 新增目录（只列新增，模板结构不动）
+## 12. 目录（只列新增/改造）
 
 ```
 （仓库根）
-├── wrangler.jsonc                   # durable_objects + containers + migrations（单 Worker）
-└── src/
-    ├── core/agent-runtime/{agent-session.ts,sandbox.ts,tools.ts}   # DO / 容器（Frameworks 层）
-    ├── modules/agent/
-    │   ├── domain/{session.ts,entry.ts,frame.ts}
-    │   ├── ports/{session-gateway.ts,tool-runtime.ts}
-    │   ├── use-cases/{submit-prompt.ts,watch-session.ts,abort-session.ts,list-sessions.ts,fork-session.ts}
-    │   ├── adapters/{pi-harness-gateway.ts,sse-watch.ts}
-    │   └── api/{keys.ts,queries.ts,mutations.ts}
-    ├── server/agent/session.functions.ts
-    └── routes/
-        ├── _app/{sessions.tsx,sessions.$id.tsx}
-        └── api/sessions.$id.events.ts
+├── exports.cloudflare.ts                 # 新增：DO 具名导出
+├── wrangler.example.jsonc                # 改造：DO / containers / migrations
+├── src/
+│   ├── core/agent-runtime/
+│   │   ├── agent-session.ts              # DO + PiHarness（Frameworks 层）
+│   │   ├── sandbox.ts                    # DO + Container
+│   │   └── tools.ts                      # defineTool：bash/edit unsafe，read/write safe
+│   ├── modules/agent/
+│   │   ├── domain/{session,entry,frame}.ts
+│   │   ├── ports/{session-gateway,tool-runtime}.ts
+│   │   └── use-cases/{submit-prompt,abort-session,list-sessions,fork-session,read-transcript}.ts
+│   ├── server/agent/
+│   │   ├── auth.ts                       # requireUser()：会话 → userId
+│   │   └── adapters/{session-gateway,sse}.ts
+│   ├── hooks/agent/{keys,queries,mutations}.ts
+│   └── routes/
+│       ├── _app/sessions.$id.tsx         # 会话页（复用 AppLayout）
+│       └── api/agent/sessions/$id/{prompt,abort,messages,events}.ts
 ```
 
 ---
 
-## 9. 落地顺序（与 DESIGN.md 的 M1–M3 对齐）
+## 13. 里程碑
 
-1. **M0（本次）**：模板就位、`pi/agent-do` 分支、本文件 + `DESIGN.md` 附录 B；
-2. **M1**：在 `src/server.ts` 导出两个 DO 类；`core/agent-runtime/agent-session.ts` 起 PiHarness + `session.events()`；`SessionGateway` 直连 DO stub；SSE 路由与 `sessions.$id` 页面；
-3. **M2**：`ToolRuntime` + sandbox 工具（`replay`：read/write=safe、bash/edit=unsafe）；
-4. **M3**：鉴权/限流/审计 + `pi-attachment` 等模板能力接入。
+1. **M0（已完成）**：模板 + 保留上游历史的 `dev` 分支、`docs/`、`pnpm install`；
+2. **M1**：`exports.cloudflare.ts` + `agent-runtime/agent-session.ts`（PiHarness + `session.events()`）+ SSE route + `hooks/agent`；
+3. **M2**：`agent-runtime/tools.ts`（sandbox）+ `ToolRuntime`；
+4. **M3**：限流 / 审计 / 会话列表页 / `_app` 布局。
 
-## 10. 与 DESIGN.md 的边界
+## 14. 与 DESIGN.md 的边界
 
-- `DESIGN.md`：协议、状态机、容器、验收（17 条）、验证账本（附录 B）。
-- 本文：代码分层、目录、Ports、TanStack 用法。
-- 冲突时：**运行时事实以 DESIGN.md 为准，分层以本文为准**。
+- `docs/DESIGN.md`：协议、状态机、容器、17 条验收、26 条验证账本；
+- 本文：分层、目录、Ports、TanStack 落位、鉴权、SSE 契约；
+- 冲突：**运行时事实以 DESIGN 为准，分层与落位以本文为准**。
