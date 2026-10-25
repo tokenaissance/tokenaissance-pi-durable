@@ -23,6 +23,12 @@
     // Self-hosted Plausible script host(s), comma-separated. Optional.
     // "PLAUSIBLE_SCRIPT_HOSTS": "stats.example.com",
   },
+  // ── Workers AI (binding, no API key) ────────────────────────────────────
+  // Needed only when AI_PROVIDER=bound. The Worker calls Workers AI with its
+  // own identity, so nothing secret is stored.
+  "ai": {
+    "binding": "AI",
+  },
   "d1_databases": [
     {
       "binding": "DB",

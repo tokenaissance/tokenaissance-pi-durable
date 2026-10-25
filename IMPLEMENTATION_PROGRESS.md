@@ -320,3 +320,36 @@ after send: batch->24 (message_start,message_end,...)   domLen 730
 ```
 
 条目数 23 → 24 → 25 同步增长、DOM 变长、新提问即时可见——SSE 直播链路端到端成立。
+
+### 8. 真实模型跑通（无 API key，走 `AI` 绑定）
+
+选了「绑定」路线：Worker 用**自身身份**调 Workers AI，不需要任何长期密钥。
+
+```bash
+# wrangler.jsonc
+"ai": { "binding": "AI" }
+# 启动
+AI_PROVIDER=bound pnpm dev:cf
+```
+
+实测（本地 wrangler dev，全局没有任何 CLOUDFLARE_API_KEY）：
+
+```json
+{"kind":"user",      "text":"In one short sentence, what are you?"}
+{"kind":"assistant", "text":"I am an artificial intelligence language model designed to assist and communicate with users."}
+```
+
+链路：HTTP → DO → PiHarness generation → `workers-ai-binding` provider → `env.AI.run()`
+→ AssistantMessageEventStream(start/text_start/text_delta/text_end/done) → 转录落库。
+
+**三种 provider 现在都在**：
+
+| `AI_PROVIDER` | 凭证                                           | 用途                         |
+| ------------- | ---------------------------------------------- | ---------------------------- |
+| 未设          | `CLOUDFLARE_API_KEY` + `CLOUDFLARE_ACCOUNT_ID` | pi-ai 官方 REST provider     |
+| `bound`       | **无**（`ai` 绑定）                            | 推荐：生产用这个             |
+| `faux`        | 无                                             | 确定性脚本，跑工具链路的测试 |
+
+**已知限制**：绑定的实现是"整段 await 再一次性吐 delta"，所以 UI 上没有逐字动画
+（`live` 区域不会滚动），但事件协议、工具轮、转录都正常。要逐字可以改用
+`env.AI.run(..., { stream: true })` 读 SSE 再逐块 push。
