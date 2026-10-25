@@ -1,0 +1,114 @@
+/**
+ * SessionGateway Port (Interface Adapters Layer → Frameworks Layer)
+ *
+ * Clean Architecture: Port defining the boundary to external RPC (DO/PiHarness).
+ *
+ * Why a port?
+ * - Use-cases don't know about Cloudflare, DO, PiHarness, or RPC mechanics
+ * - Testable: mock this interface for unit tests
+ * - Replaceable: develop with local in-memory impl, deploy with RPC
+ * - Single Responsibility: all session state management behind this contract
+ *
+ * From DESIGN.md §4.2 (PiHarness API face):
+ * - submit() → RPC to AgentSession DO, returns PiReceipt
+ * - watch() → SSE stream of events
+ * - messages() → current transcript
+ * - All ops are idempotent via operationId
+ */
+
+import type { SessionSummary, StreamFrame, TranscriptEntry } from '../domain';
+
+export interface SessionGateway {
+  /**
+   * List all sessions for the current user
+   */
+  list(): Promise<SessionSummary[]>;
+
+  /**
+   * Create a new session
+   */
+  create(): Promise<{ id: string }>;
+
+  /**
+   * Fork a session from an existing one (new conversation from checkpoint)
+   */
+  fork(fromId: string): Promise<{ id: string }>;
+
+  /**
+   * Submit a prompt (user message)
+   *
+   * Idempotent via operationId.
+   * Returns immediately; use watch() for streaming response.
+   *
+   * From DESIGN.md §3:
+   * - sessionId: target session
+   * - text: user message
+   * - operationId: retry key + tracking across reconnects
+   * - whenBusy: if agent is already running, queue ('followUp') or join ('steer')
+   */
+  submit(input: {
+    sessionId: string;
+    text: string;
+    operationId: string;
+    whenBusy?: 'followUp' | 'steer';
+  }): Promise<{ accepted: boolean; operationId: string }>;
+
+  /**
+   * Steer an in-flight run (inject message mid-generation)
+   *
+   * DESIGN.md §4.2: alternative to submit when already running
+   */
+  steer(input: {
+    sessionId: string;
+    text: string;
+    operationId: string;
+  }): Promise<{ accepted: boolean }>;
+
+  /**
+   * Abort a submission or entire session
+   *
+   * If operationId is not provided, abort all pending submissions.
+   */
+  abort(input: { sessionId: string; operationId?: string }): Promise<boolean>;
+
+  /**
+   * Get transcript entries written since last reset
+   */
+  messages(sessionId: string): Promise<TranscriptEntry[]>;
+
+  /**
+   * Get list of unresolved submissions (awaiting user follow-up)
+   */
+  pending(sessionId: string): Promise<{ operationId: string }[]>;
+
+  /**
+   * Reset session to new conversation (optionally with handoff prompt)
+   */
+  reset(sessionId: string, handoff?: string): Promise<void>;
+
+  /**
+   * Switch model for the session
+   */
+  setModel(
+    sessionId: string,
+    model: { provider: string; id: string }
+  ): Promise<void>;
+
+  /**
+   * Stream session events
+   *
+   * Only source of stream frames for client SSE.
+   * Adapter (SSE route) converts to HTTP 200 + text/event-stream.
+   *
+   * A `ReadableStream`, not an `AsyncIterable`: this call crosses a Durable
+   * Object RPC boundary, which cannot return an async iterator, and the SSE
+   * route wants something it can pipe. Cancelling the stream stops the host
+   * listener.
+   *
+   * DESIGN.md §8.2:
+   * - First frame: snapshot (full state)
+   * - Subsequent: batches (incremental)
+   * - Final: end frame with reason
+   */
+  watch(sessionId: string): Promise<ReadableStream<StreamFrame>>;
+}
