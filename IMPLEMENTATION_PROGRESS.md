@@ -195,3 +195,20 @@ The following containers are available:
 | `stop` / `session_closed` / `retired` | 宿主 `WatchEnd` 原值              | 宿主            |
 
 客户端只对 `rotate` / `lag` 重连（退避 0.5s→8s 带抖动），其余一律视为终态。
+
+### 3. `wrangler dev` 真机冒烟（本地 Worker + 容器）
+
+`npx wrangler dev --config .output/server/wrangler.json --port 8787` 起来后：
+
+- 容器镜像 ready（`Container image(s) ready`），`/` 返回 200
+- `/settings/agent` 返回 200（未登录时是客户端跳转，SSR 不崩）
+- `/api/agent/sessions` → `200 {"code":-1,"message":"AUTH_SECRET is missing..."}`，说明路由已注册、鉴权守卫生效
+
+**冒烟抓到一个真 bug 并已修**：`/api/agent/sessions/:id/events` 原来返回
+`500 {"status":500,"unhandled":true,"message":"HTTPError"}` —— 因为 events 的 `getAuth()`
+没有包在 try/catch 里，鉴权异常直接冒成 500，而其他 agent 路由都是 `respData/respErr` 信封。
+修好后同一请求返回 200 + 错误信封，和其他路由一致。
+
+**未验到的部分**：真正的会话链路（`/api/agent/sessions` 成功返回 → DO 实例化 →
+`PiHarness.open` → SQLite 存储）需要登录态。本地 D1 没有 better-auth 表，
+要么 `wrangler d1 migrations apply`，要么临时指向 file sqlite，这一步没做。

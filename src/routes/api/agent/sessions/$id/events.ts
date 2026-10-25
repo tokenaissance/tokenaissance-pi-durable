@@ -52,7 +52,14 @@ async function GET({
   request: Request;
   params: { id: string };
 }) {
-  const session = await getAuth().api.getSession({ headers: request.headers });
+  // Same envelope as every other agent route: a missing AUTH_SECRET or a bad
+  // cookie must read as a 200 respErr, not an unhandled 500.
+  let session;
+  try {
+    session = await getAuth().api.getSession({ headers: request.headers });
+  } catch (error) {
+    return respErr(error instanceof Error ? error.message : 'Unauthorized');
+  }
   if (!session?.user) return respErr('Unauthorized');
 
   const frames = await sessionGatewayFor(session.user.id).watch(params.id);
