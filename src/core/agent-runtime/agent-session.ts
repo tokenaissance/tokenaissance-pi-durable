@@ -87,15 +87,45 @@ export class AgentSession extends DurableObject<Env> {
 
   // ── SessionGateway ───────────────────────────────────────────────────────
 
+  /**
+   * Session list with real titles and timestamps.
+   *
+   * pi's own `PiSessionInfo` only carries `id`, `parent` and `busy` — it has no
+   * title and no timestamps, and the host exposes no conversation listing beyond
+   * that. So each conversation's transcript is read and folded here.
+   *
+   * Cost: one transcript read per conversation, on a list the UI shows ten at a
+   * time. Reading them in parallel keeps it one round-trip deep; if a user ever
+   * accumulates hundreds of sessions this becomes the place to cache a summary
+   * (e.g. maintain a `pi_summaries` document on commit) rather than read them
+   * all on every list.
+   */
   async list(): Promise<SessionSummary[]> {
     const sessions = await this.harness.sessions.list();
-    return sessions.map((info) => ({
-      id: info.id,
-      title: info.id,
-      createdAt: new Date(0).toISOString(),
-      updatedAt: new Date(0).toISOString(),
-      messageCount: 0,
-    }));
+    const summaries = await Promise.all(
+      sessions.map(async (info) => {
+        const entries = (await this.harness.messages({ session: info.id })).map(
+          toTranscriptEntry
+        );
+        const firstUser = entries.find((entry) => entry.kind === 'user');
+        const latest = entries[entries.length - 1];
+        return {
+          id: info.id,
+          // A conversation with no user message yet is still worth listing; its
+          // id is the only handle the UI has.
+          title: firstUser?.text.trim().slice(0, 80) || info.id,
+          createdAt: entries[0]?.timestamp ?? new Date(0).toISOString(),
+          updatedAt: latest?.timestamp ?? new Date(0).toISOString(),
+          // Turns the user actually had: tool results and reset markers are not
+          // messages in the conversation-list sense.
+          messageCount: entries.filter(
+            (entry) => entry.kind === 'user' || entry.kind === 'assistant'
+          ).length,
+        };
+      })
+    );
+    // Newest first: the list is a "continue where you left off" surface.
+    return summaries.sort((a, b) => b.updatedAt.localeCompare(a.updatedAt));
   }
 
   async create(): Promise<{ id: string }> {
