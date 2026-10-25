@@ -7,12 +7,15 @@ import { m } from '@/paraglide/messages.js';
 import { useAbortSession, useSubmitPrompt } from '@/hooks/use-agent-mutations';
 import { useAgentView } from '@/hooks/use-agent-session';
 import { useAgentStream } from '@/hooks/use-agent-stream';
+import { useTypewriter } from '@/hooks/use-typewriter';
 import { buttonVariants } from '@/components/ui/button';
 import { Card, CardContent } from '@/components/ui/card';
 
 function AgentSessionPage() {
   const { id } = Route.useParams();
   const view = useAgentView(id);
+  // Smoothed: a provider that delivers whole messages still reads as typing.
+  const live = useTypewriter(view.live);
   const submit = useSubmitPrompt();
   const abort = useAbortSession();
   const [text, setText] = useState('');
