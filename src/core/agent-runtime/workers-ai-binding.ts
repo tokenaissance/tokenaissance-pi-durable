@@ -59,6 +59,8 @@ export interface WorkersAiBinding {
       messages: ChatMessage[];
       tools?: Array<{ name: string; description: string; parameters: unknown }>;
       stream?: boolean;
+      /** e.g. 'none' | 'low' | 'high' | 'max' on models that reason by default. */
+      reasoning_effort?: string;
     }
   ): Promise<WorkersAiResult | ReadableStream<Uint8Array>>;
 }
@@ -76,6 +78,13 @@ export interface WorkersAiResult {
 interface BindingEnv {
   readonly AI?: WorkersAiBinding;
   readonly AI_MODEL?: string;
+  /**
+   * Passed through to the model. Reasoning-capable models (DeepSeek V4.1 Flash
+   * among them) reason at `high` by default, which makes a single dev-loop turn
+   * take long enough that the local proxy can drop the connection; 'none' or
+   * 'low' keeps iteration fast.
+   */
+  readonly AI_REASONING_EFFORT?: string;
 }
 
 const ZERO_COST = {
@@ -86,10 +95,35 @@ const ZERO_COST = {
   total: 0,
 };
 
+/**
+ * Models that rejected OpenAI's native tool messages.
+ *
+ * Support is per model, not per provider: DeepSeek V4.1 Flash accepts
+ * `tool_calls` / `role: "tool"`, while llama-3.3 fails the whole request with
+ * "oneOf at '/' not met". Rather than guess from a model id, the native shape is
+ * tried first and the model is remembered as text-only after it fails, so the
+ * cost is one rejected request per model per isolate.
+ */
+const nativeToolRejected = new Set<string>();
+
+/** Does this error look like the endpoint refusing the tool message shape? */
+function isToolShapeError(error: unknown): boolean {
+  const message = error instanceof Error ? error.message : String(error);
+  return /oneOf at|"prompt"|tool_calls|tool_call_id|role: *tool|invalid.*message/i.test(
+    message
+  );
+}
+
 /** A chat message in the shape Workers AI accepts. */
 type ChatMessage = {
   role: string;
   content: string | null;
+  tool_calls?: Array<{
+    id: string;
+    type: 'function';
+    function: { name: string; arguments: string };
+  }>;
+  tool_call_id?: string;
 };
 
 /**
@@ -111,7 +145,10 @@ type ChatMessage = {
  * stays in the *request* (the `tools` array, which is what makes a model emit
  * `tool_calls`); only replaying it as structured messages is avoided.
  */
-function toChatMessages(context: TranscriptContext): ChatMessage[] {
+function toChatMessages(
+  context: TranscriptContext,
+  native: boolean
+): ChatMessage[] {
   const out: ChatMessage[] = [];
   for (const message of context.messages) {
     const content = (message as { content?: unknown }).content;
@@ -119,6 +156,11 @@ function toChatMessages(context: TranscriptContext): ChatMessage[] {
 
     if (message.role === 'toolResult') {
       const name = (message as { toolName?: unknown }).toolName;
+      const callId = (message as { toolCallId?: unknown }).toolCallId;
+      if (native && typeof callId === 'string') {
+        out.push({ role: 'tool', content: text, tool_call_id: callId });
+        continue;
+      }
       out.push({
         role: 'user',
         content: `[tool result${typeof name === 'string' ? `: ${name}` : ''}] ${text}`,
@@ -127,6 +169,18 @@ function toChatMessages(context: TranscriptContext): ChatMessage[] {
     }
 
     const calls = message.role === 'assistant' ? toolCallsOf(content) : [];
+    if (calls.length && native) {
+      out.push({
+        role: 'assistant',
+        content: text || null,
+        tool_calls: calls.map((call) => ({
+          id: call.id,
+          type: 'function' as const,
+          function: { name: call.name, arguments: call.arguments },
+        })),
+      });
+      continue;
+    }
     if (calls.length) {
       const rendered = calls
         .map((call) => `${call.name}(${call.arguments})`)
@@ -165,9 +219,9 @@ function blocksToText(content: unknown): string {
 /** The toolCall blocks in one assistant turn, as name/arguments pairs. */
 function toolCallsOf(
   content: unknown
-): Array<{ name: string; arguments: string }> {
+): Array<{ id: string; name: string; arguments: string }> {
   if (!Array.isArray(content)) return [];
-  const calls: Array<{ name: string; arguments: string }> = [];
+  const calls: Array<{ id: string; name: string; arguments: string }> = [];
   for (const block of content) {
     if (!block || typeof block !== 'object') continue;
     const typed = block as {
@@ -178,6 +232,7 @@ function toolCallsOf(
     };
     if (typed.type !== 'toolCall' || !typed.name) continue;
     calls.push({
+      id: typed.id ?? `call_${calls.length}`,
       name: typed.name,
       arguments: JSON.stringify(typed.arguments ?? {}),
     });
@@ -200,6 +255,62 @@ function messageFor(
     stopReason: 'stop',
     timestamp: Date.now(),
   };
+}
+
+/**
+ * Text carried by one streamed frame.
+ *
+ * Workers AI is not uniform here: older models stream `{"response": "..."}`
+ * while newer OpenAI-compatible ones (DeepSeek V4.1 Flash among them) stream
+ * `{"choices":[{"delta":{"content":"..."}}]}`. Reading only the first shape made
+ * a modern model answer with an empty bubble and no error at all.
+ */
+function textOfChunk(chunk: unknown): string {
+  if (!chunk || typeof chunk !== 'object') return '';
+  const legacy = (chunk as { response?: unknown }).response;
+  if (typeof legacy === 'string') return legacy;
+
+  const choices = (chunk as { choices?: unknown }).choices;
+  if (Array.isArray(choices)) {
+    let text = '';
+    for (const choice of choices) {
+      const delta = (choice as { delta?: { content?: unknown } })?.delta;
+      const content = delta?.content;
+      if (typeof content === 'string') text += content;
+      else if (Array.isArray(content)) {
+        for (const block of content) {
+          if (block && typeof block === 'object' && 'text' in block) {
+            text += String((block as { text?: unknown }).text ?? '');
+          }
+        }
+      }
+    }
+    return text;
+  }
+  return '';
+}
+
+/** Text and tool calls of a non-streamed answer, in either shape. */
+function answerOf(result: WorkersAiResult): {
+  text: string;
+  calls: NonNullable<WorkersAiResult['tool_calls']>;
+} {
+  if (typeof result.response === 'string' && result.response) {
+    return { text: result.response, calls: result.tool_calls ?? [] };
+  }
+  const choices = (result as { choices?: unknown }).choices;
+  if (Array.isArray(choices) && choices.length) {
+    const message = (choices[0] as { message?: unknown }).message as
+      | { content?: unknown; tool_calls?: unknown }
+      | undefined;
+    const content = message?.content;
+    const text = typeof content === 'string' ? content : '';
+    const calls = Array.isArray(message?.tool_calls)
+      ? (message?.tool_calls as NonNullable<WorkersAiResult['tool_calls']>)
+      : (result.tool_calls ?? []);
+    return { text, calls };
+  }
+  return { text: '', calls: result.tool_calls ?? [] };
 }
 
 /** The tools declared so far: pi replays them through system messages. */
@@ -251,10 +362,8 @@ async function* streamedText(
         const payload = line.slice(5).trim();
         if (payload && payload !== '[DONE]') {
           try {
-            const chunk = JSON.parse(payload) as { response?: unknown };
-            if (typeof chunk.response === 'string' && chunk.response) {
-              yield chunk.response;
-            }
+            const text = textOfChunk(JSON.parse(payload));
+            if (text) yield text;
           } catch {
             // Not a JSON frame: skip it rather than losing the stream.
           }
@@ -277,7 +386,8 @@ function streamFromBinding(
   binding: WorkersAiBinding,
   model: Model<string>,
   context: TranscriptContext,
-  options: SimpleStreamOptions | undefined
+  options: SimpleStreamOptions | undefined,
+  env: BindingEnv
 ): ReturnType<typeof createAssistantMessageEventStream> {
   const stream = createAssistantMessageEventStream();
   const usage: Usage = {
@@ -293,27 +403,64 @@ function streamFromBinding(
     const partial = messageFor(model, '', usage);
     stream.push({ type: 'start', partial });
 
-    try {
-      const tools = activeTools(context);
+    const tools = activeTools(context);
+
+    /**
+     * Run once and normalise the answer.
+     *
+     * `native` picks the transcript shape: OpenAI's native tool messages when
+     * the model takes them, the text rendering when it does not.
+     */
+    const attempt = async (
+      native: boolean
+    ): Promise<{
+      text: string;
+      calls: NonNullable<WorkersAiResult['tool_calls']>;
+      chunks: string[];
+    }> => {
       const result = await binding.run(model.id, {
-        messages: toChatMessages(context),
+        messages: toChatMessages(context, native),
         ...(tools.length ? { tools } : {}),
+        ...(env.AI_REASONING_EFFORT
+          ? { reasoning_effort: env.AI_REASONING_EFFORT }
+          : {}),
         stream: true,
       });
 
+      // Duck-typed, not `instanceof`: the stream is created in the runtime's own
+      // realm and never satisfies `instanceof ReadableStream` inside the Worker,
+      // which silently sent every answer down the non-stream path.
+      if (typeof (result as { getReader?: unknown }).getReader !== 'function') {
+        const answer = answerOf(result as WorkersAiResult);
+        return { text: answer.text, calls: answer.calls, chunks: [] };
+      }
+
+      const chunks: string[] = [];
+      for await (const chunk of streamedText(
+        result as ReadableStream<Uint8Array>
+      )) {
+        chunks.push(chunk);
+      }
+      return { text: chunks.join(''), calls: [], chunks };
+    };
+
+    try {
+      // Native tool messages first. A model that refuses them is remembered, so
+      // only the first request per model per isolate pays for the discovery.
+      let answer: Awaited<ReturnType<typeof attempt>>;
+      const wantsNative = !nativeToolRejected.has(model.id);
+      try {
+        answer = await attempt(wantsNative);
+      } catch (error) {
+        if (!wantsNative || !isToolShapeError(error)) throw error;
+        nativeToolRejected.add(model.id);
+        answer = await attempt(false);
+      }
+
       let text = '';
-      // Duck-typed, not `instanceof`: the stream the binding returns is created
-      // in the runtime's own realm and does not satisfy `instanceof
-      // ReadableStream` inside the Worker, which silently sent every streamed
-      // answer down the non-stream path (empty text, no error).
-      const isStream =
-        typeof (result as { getReader?: unknown }).getReader === 'function';
-      if (isStream) {
-        const blocks: Array<{ type: 'text'; text: string }> = [];
+      if (answer.chunks.length) {
         let started = false;
-        for await (const chunk of streamedText(
-          result as ReadableStream<Uint8Array>
-        )) {
+        for (const chunk of answer.chunks) {
           if (!started) {
             started = true;
             stream.push({
@@ -323,7 +470,6 @@ function streamFromBinding(
             });
           }
           text += chunk;
-          blocks[0] = { type: 'text', text };
           stream.push({
             type: 'text_delta',
             contentIndex: 0,
@@ -331,14 +477,8 @@ function streamFromBinding(
             partial: messageFor(model, text, usage),
           });
         }
-        stream.push({
-          type: 'text_end',
-          contentIndex: 0,
-          content: text,
-          partial: messageFor(model, text, usage),
-        });
       } else {
-        text = (result as WorkersAiResult).response ?? '';
+        text = answer.text;
         stream.push({ type: 'text_start', contentIndex: 0, partial });
         stream.push({
           type: 'text_delta',
@@ -346,31 +486,32 @@ function streamFromBinding(
           delta: text,
           partial: messageFor(model, text, usage),
         });
-        stream.push({
-          type: 'text_end',
-          contentIndex: 0,
-          content: text,
-          partial: messageFor(model, text, usage),
-        });
       }
+      stream.push({
+        type: 'text_end',
+        contentIndex: 0,
+        content: text,
+        partial: messageFor(model, text, usage),
+      });
 
       // A streamed answer carries text only: Workers AI does not surface tool
       // calls on the stream. When tools are on offer and the stream produced no
       // text, ask once more without streaming so the model's tool calls come
       // back in the JSON body. Text answers keep the streaming path (and the
       // typewriter effect); tool turns cost one extra round-trip.
-      let calls = isStream
-        ? []
-        : ((result as WorkersAiResult).tool_calls ?? []);
+      let calls = answer.calls;
       if (!calls.length && tools.length && !text) {
         const retry = await binding.run(model.id, {
-          messages: toChatMessages(context),
+          messages: toChatMessages(context, !nativeToolRejected.has(model.id)),
           tools,
+          ...(env.AI_REASONING_EFFORT
+            ? { reasoning_effort: env.AI_REASONING_EFFORT }
+            : {}),
         });
         if (
-          !(typeof (retry as { getReader?: unknown }).getReader === 'function')
+          typeof (retry as { getReader?: unknown }).getReader !== 'function'
         ) {
-          calls = (retry as WorkersAiResult).tool_calls ?? [];
+          calls = answerOf(retry as WorkersAiResult).calls;
         }
       }
 
@@ -463,9 +604,9 @@ export function createBindingModels(env: BindingEnv): Models | undefined {
 
   const streams: ProviderStreams = {
     stream: (model, context, options) =>
-      streamFromBinding(binding, model as Model<string>, context, options),
+      streamFromBinding(binding, model as Model<string>, context, options, env),
     streamSimple: (model, context, options) =>
-      streamFromBinding(binding, model as Model<string>, context, options),
+      streamFromBinding(binding, model as Model<string>, context, options, env),
   };
 
   const models = createModels();
