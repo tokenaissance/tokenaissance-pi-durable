@@ -155,3 +155,43 @@ wrapper 被杀、子进程仍在）。`pgrep -fl pnpm` 找到并用 `kill` 清�
 - 每用户最多 2 条连接的限制与 UI 提示
 - 会话列表的真实元数据：现在 `SessionSummary` 的 `title/createdAt/updatedAt/messageCount`
   是占位值（宿主 `PiSessionInfo` 只给 `id/parent/busy`），需要从 entries 派生或加一张映射表
+
+---
+
+## ✅ 沙箱开放后的补验（2026-10-26，Docker 可用）
+
+### 1. `wrangler deploy --dry-run` 全绿 —— 配置链路闭环
+
+`.output/server/wrangler.json` + Docker 镜像真实构建通过：
+
+```
+#12 naming to docker.io/library/shipany-tanstack-sandbox-sandbox:... DONE
+Your Worker has access to the following bindings:
+Binding                              Resource
+env.SESSION (AgentSession)           Durable Object
+env.SANDBOX (Sandbox)                Durable Object
+env.DB (shipany-db)                  D1 Database
+env.ASSETS                           Assets
+The following containers are available:
+- Sandbox (durable_object)
+--dry-run: exiting now.
+```
+
+这同时证明了 `sandbox/Dockerfile` 里的 `FROM cloudflare/sandbox:1.0.3 AS shim` +
+`COPY --from=shim /usr/local/bin/sandbox-shim` 是可用的 donor 取法（tag 与 SDK 1.0.3 对齐）。
+
+**注意**：普通 `pnpm build` 会覆盖 `.output`，之后必须重新 `pnpm cf:build` 才有
+`.output/server/wrangler.json`；否则 dry-run 报 `Could not read file`。
+
+### 2. SSE 服务端补齐 `rotate` / `lag`
+
+`src/routes/api/agent/sessions/$id/events.ts` 从 transform 改成受监督的 pull 循环：
+
+| 结束原因                              | 触发条件                          | 出处            |
+| ------------------------------------- | --------------------------------- | --------------- |
+| `rotate`                              | 连接满 15 分钟                    | 我方 SSE 层     |
+| `lag`                                 | 1 秒内超过 500 帧（消费端跟不上） | 我方 SSE 层     |
+| `error`                               | 宿主关流但没发 `end`，或读取抛错  | 我方 SSE 层兜底 |
+| `stop` / `session_closed` / `retired` | 宿主 `WatchEnd` 原值              | 宿主            |
+
+客户端只对 `rotate` / `lag` 重连（退避 0.5s→8s 带抖动），其余一律视为终态。
