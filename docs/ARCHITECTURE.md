@@ -160,13 +160,14 @@ export interface ToolRuntime {
 
 ## 6. 模板改造点（5 处，其余不动）
 
-| #   | 文件                                                                                                         | 改什么                                                                    | 为什么                                                 |
-| --- | ------------------------------------------------------------------------------------------------------------ | ------------------------------------------------------------------------- | ------------------------------------------------------ |
-| 1   | `exports.cloudflare.ts`（新增）                                                                              | 具名导出 `AgentSession` / `Sandbox`                                       | Nitro 只认这个钩子                                     |
-| 2   | `wrangler.example.jsonc`                                                                                     | 加 `durable_objects` / `containers` / `migrations`                        | `wrangler.jsonc` 被 gitignore，配置必须进 tracked 文件 |
-| 3   | `src/router.tsx` + `src/routes/__root.tsx`                                                                   | router context 带 `queryClient`；`__root` 改 `createRootRouteWithContext` | 现在只有 Provider，loader 拿不到 client                |
-| 4   | `package.json`                                                                                               | 加 `@tanstack/react-router-ssr-query`                                     | `setupRouterSsrQueryIntegration` 来自它（当前未装）    |
-| 5   | `src/hooks/agent-keys.ts`、`use-agent-sessions.ts`、`use-agent-session.ts`、`use-agent-mutations.ts`（新增） | Agent 的取数/变更                                                         | 对齐模板 `hooks/*` 扁平单文件 + api-client 范式        |
+| #   | 文件                                                                                                         | 改什么                                                                                                                                   | 为什么                                                                             |
+| --- | ------------------------------------------------------------------------------------------------------------ | ---------------------------------------------------------------------------------------------------------------------------------------- | ---------------------------------------------------------------------------------- |
+| 1   | `exports.cloudflare.ts`（新增）                                                                              | 具名导出 `AgentSession` / `Sandbox`                                                                                                      | Nitro 只认这个钩子                                                                 |
+| 2   | `wrangler.example.jsonc`                                                                                     | 加 `durable_objects` / `containers` / `migrations`                                                                                       | `wrangler.jsonc` 被 gitignore，配置必须进 tracked 文件                             |
+| 3   | `src/router.tsx` + `src/routes/__root.tsx`                                                                   | router context 带 `queryClient`；`__root` 改 `createRootRouteWithContext`                                                                | 现在只有 Provider，loader 拿不到 client                                            |
+| 4   | `package.json`                                                                                               | 加 `@tanstack/react-router-ssr-query`                                                                                                    | `setupRouterSsrQueryIntegration` 来自它（当前未装）                                |
+| 5   | `src/hooks/agent-keys.ts`、`use-agent-sessions.ts`、`use-agent-session.ts`、`use-agent-mutations.ts`（新增） | Agent 的取数/变更                                                                                                                        | 对齐模板 `hooks/*` 扁平单文件 + api-client 范式                                    |
+| 6   | `package.json`                                                                                               | 升 `wrangler >= 4.148`；加 `@cloudflare/sandbox@1.0.3`、`agents@0.28.0`、`@earendil-works/pi-durable@1.1.0`、`@cloudflare/workers-types` | 模板锁 `wrangler@4.98.0`，其 schema 不认 `containers.images` / `scheduling_policy` |
 
 ```ts
 // src/router.tsx —— 改造后
@@ -232,19 +233,19 @@ queryClient.setQueryData(agentKeys.detail(id), (prev) =>
 
 ## 8. 鉴权与安全（复用模板能力）
 
-| 项       | 做法                                                                                                                                                                                                              |
-| -------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| 身份来源 | **只从会话取**：`getAuth().api.getSession({ headers: request.headers })` → `session.user.id`；**绝不接受客户端传 userId**                                                                                         |
-| DO 定位  | `env.SESSION.getByName(userId)`；DO 名不下发前端                                                                                                                                                                  |
-| 归属校验 | 列表来自 `sessions.list()`；单会话操作前校验归属，不属于返回 404                                                                                                                                                  |
-| 变更保护 | 非 GET 复用 `checkSessionOrigin`（`src/server/admin/auth.ts` 的模式）                                                                                                                                             |
-| 输入校验 | zod：`text.max(32_000)`、`operationId.uuid()`、`sessionId` 限长；API route 里 parse 失败返回 `respErr`                                                                                                            |
-| 限流     | `enforceMinIntervalRateLimit`（模板 `@/lib/rate-limit`）：先按 IP，再按 `session.user.id`                                                                                                                         |
-| SSE 鉴权 | 同源 cookie（`fetch` + `credentials: 'include'`，不用 `EventSource`），禁跨域                                                                                                                                     |
-| 错误信封 | 统一 `respData(data, init)` / `respErr(msg, init)`；模板的 `respJson` 接受 `ResponseInit`，所以状态码要显式传                                                                                                     |
-| 状态码   | `202` 受理；`204` 无内容（model/reset 用 `new Response(null, { status: 204 })`，**不能用 `respData`**，`Response.json` 配 204 会抛错）；`400` 校验失败；`401` 未登录；`404` 非本人会话；`413` 超 32KB；`429` 限流 |
-| Bearer   | 脚本/CLI 可选 `Authorization: Bearer <token>` → 服务端映射 userId；模板 `validateAdminKey` 校验的是 **admin API key**（RBAC），不是用户 token，别直接复用                                                         |
-| SSE      | 默认同源 cookie（`fetch` + `credentials: 'include'`）；`EventSource` 带不了自定义头，不用                                                                                                                         |
+| 项       | 做法                                                                                                                                                                                                         |
+| -------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
+| 身份来源 | **只从会话取**：`getAuth().api.getSession({ headers: request.headers })` → `session.user.id`；**绝不接受客户端传 userId**                                                                                    |
+| DO 定位  | `env.SESSION.getByName(userId)`；DO 名不下发前端                                                                                                                                                             |
+| 归属校验 | 列表来自 `sessions.list()`；单会话操作前校验归属，不属于返回 404                                                                                                                                             |
+| 变更保护 | 非 GET 复用 `checkSessionOrigin`（`src/server/admin/auth.ts` 的模式）                                                                                                                                        |
+| 输入校验 | zod：`text.max(32_000)`、`operationId.uuid()`、`sessionId` 限长；API route 里 parse 失败返回 `respErr`                                                                                                       |
+| 限流     | `enforceMinIntervalRateLimit`（模板 `@/lib/rate-limit`）：先按 IP，再按 `session.user.id`                                                                                                                    |
+| SSE 鉴权 | 同源 cookie（`fetch` + `credentials: 'include'`，不用 `EventSource`），禁跨域                                                                                                                                |
+| 错误信封 | 统一 `respData(data, init)` / `respErr(msg, init)`；模板的 `respJson` 接受 `ResponseInit`，所以状态码要显式传                                                                                                |
+| 状态码   | `202` 受理；`200 {ok:true}` 用于 model/reset（**不要用 204**：模板 `api-client` 固定 `res.json()`，空体会被当成错误）；`400` 校验失败；`401` 未登录；`404` 非本人会话；`413` 超 32KB（按字节判）；`429` 限流 |
+| Bearer   | 脚本/CLI 可选 `Authorization: Bearer <token>` → 服务端映射 userId；模板 `validateAdminKey` 校验的是 **admin API key**（RBAC），不是用户 token，别直接复用                                                    |
+| SSE      | 默认同源 cookie（`fetch` + `credentials: 'include'`）；`EventSource` 带不了自定义头，不用                                                                                                                    |
 
 ---
 
@@ -258,7 +259,7 @@ queryClient.setQueryData(agentKeys.detail(id), (prev) =>
 
 - 组件卸载 / 切会话：`AbortController.abort()`；
 - 服务端 15 分钟轮换（`rotate`），避免长连接占死 DO；
-- 每用户最多 2 条并发 SSE，超出由 UI 提示。
+- 每用户最多 2 条并发 SSE；超出由服务端返回 `429 + Retry-After`，UI 提示重试。
 
 ---
 
@@ -271,25 +272,28 @@ queryClient.setQueryData(agentKeys.detail(id), (prev) =>
 import { createFileRoute } from '@tanstack/react-router';
 import { z } from 'zod';
 
+import type { AgentSession } from '@/core/agent-runtime/agent-session';
 import { getAuth } from '@/core/auth';
 // ── Adapter（server/agent/adapters/session-gateway.ts）───
 import type { SessionGateway } from '@/modules/agent/ports/session-gateway';
 import { respData, respErr } from '@/lib/resp';
 
-import type { SessionGateway } from '../ports/session-gateway';
+import type { SessionGateway, SubmitInput } from '../ports/session-gateway';
 
 // ── Port（modules/agent/ports/session-gateway.ts）─────────
+export interface SubmitInput {
+  sessionId: string;
+  text: string;
+  operationId: string;
+  whenBusy?: 'followUp' | 'steer';
+}
 export interface SessionGateway {
-  submit(i: {
-    sessionId: string;
-    text: string;
-    operationId: string;
-  }): Promise<{ accepted: boolean }>;
+  submit(i: SubmitInput): Promise<{ accepted: boolean; operationId: string }>;
 }
 
 export async function submitPrompt(
   deps: { gateway: SessionGateway },
-  input: { sessionId: string; text: string; operationId: string }
+  input: SubmitInput
 ) {
   const text = input.text.trim();
   if (!text) throw new Error('empty prompt');
@@ -297,14 +301,16 @@ export async function submitPrompt(
 }
 
 export function createSessionGateway(env: Env, userId: string): SessionGateway {
-  const stub = () => env.SESSION.getByName(userId);
-  // DO 的 RPC 方法名以 DESIGN §4.1 为准，不是这里的 submit
-  return { submit: (i) => stub().prompt(i) };
+  const stub = () =>
+    env.SESSION.getByName(userId) as DurableObjectStub<AgentSession>;
+  // DO 方法签名见 DESIGN §4.1：prompt(sid, text, operationId)
+  return { submit: (i) => stub().prompt(i.sessionId, i.text, i.operationId) };
 }
 
 const Body = z.object({
-  text: z.string().min(1).max(32_000),
+  text: z.string().min(1),
   operationId: z.string().uuid(),
+  whenBusy: z.enum(['followUp', 'steer']).optional(),
 });
 
 export const Route = createFileRoute('/api/agent/sessions/$id/prompt')({
@@ -315,10 +321,14 @@ export const Route = createFileRoute('/api/agent/sessions/$id/prompt')({
           headers: request.headers,
         });
         if (!session?.user) return respErr('Unauthorized', { status: 401 });
-        const parsed = Body.safeParse(await request.json());
+        const raw = await request.text();
+        if (new TextEncoder().encode(raw).byteLength > 32 * 1024) {
+          return respErr('Prompt too large', { status: 413 }); // DESIGN §14 验收要求 413
+        }
+        const parsed = Body.safeParse(JSON.parse(raw));
         if (!parsed.success) return respErr('Invalid input', { status: 400 });
-        // env：Cloudflare 下用 `import { env } from 'cloudflare:workers'`（模板 __CF_ENV__ 亦可）
-        const gateway = createSessionGateway(env, session.user.id);
+        // Env 由 `wrangler types` 生成（模板走 __CF_ENV__，见 src/core/db/d1.ts:21-24）
+        const gateway = createSessionGateway(getBindings(), session.user.id);
         return respData(
           await submitPrompt(
             { gateway },
@@ -332,8 +342,9 @@ export const Route = createFileRoute('/api/agent/sessions/$id/prompt')({
 });
 ```
 
-> `204` 端点（`model` / `reset`）返回 `new Response(null, { status: 204 })`；其余成功一律 `respData`。
-> `src/hooks/use-agent-mutations.ts` 用 `apiPost` 调上面的 route，成功后 `invalidateQueries({ queryKey: agentKeys.detail(id) })`。
+> `Env` / `DurableObjectStub` 来自 `@cloudflare/workers-types`（`wrangler types` 生成 worker-configuration.d.ts）。
+> `getBindings()` 是本地辅助：从 `globalThis.__CF_ENV__` 读（模板 `src/server.ts:25` 已 stash），避免再加一套 env 传递。
+> `model` / `reset` 返回 `200 {ok:true}`（`respOk()`）——**不要用 204**：模板 `api-client` 固定 `res.json()`，空体会被当成错误。
 
 ## 11. 反过度设计判定（Musk 五步）
 
@@ -354,6 +365,7 @@ export const Route = createFileRoute('/api/agent/sessions/$id/prompt')({
 ```
 （仓库根）
 ├── exports.cloudflare.ts                 # 新增：DO 具名导出
+├── sandbox/Dockerfile                    # 新增：沙箱镜像（alpine + sandbox-shim），与应用镜像分开
 ├── wrangler.example.jsonc                # 改造：DO / containers / migrations
 ├── src/
 │   ├── core/agent-runtime/

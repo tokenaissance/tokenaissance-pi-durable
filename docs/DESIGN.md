@@ -90,23 +90,24 @@ pi-ai                        ← 模型访问、流式、tool schema
 
 ```ts
 export class AgentSession extends DurableObject<Env> {
+  readonly harness = new PiHarness({
+    harness: ({ storage, context }) =>
+      Harness.open(storage, { models, registry }, context),
+    defaults: { model: ourDefaultModel },
+  });
+  // 普通 DO 没有 this.lifecycle；这是宿主 fixture 的写法
+  readonly lifecycle = Lifecycle.install(this).use(this.harness);
+
   constructor(ctx: DurableObjectState, env: Env) {
     super(ctx, env);
-    this.harness = new PiHarness({
-      harness: ({ storage, context }) =>
-        Harness.open(storage, { models, registry }, context),
-      defaults: { model: ourDefaultModel },
-    });
-    this.lifecycle.use(this.harness); // 把 wake job 挂到 DO 生命周期
   }
-  prompt(text: string, operationId: string) {
-    return this.harness.submit(
-      { type: 'input', content: text },
-      { operationId }
-    );
+
+  prompt(sid: string, text: string, operationId: string) {
+    // submit(input: UserInput, options)：UserInput 是 string 或 content 数组，不是 draft
+    return this.harness.submit(text, { session: sid, operationId });
   }
-  async events(sid: string) {
-    return (await this.harness.session(sid)).events();
+  events(sid: string) {
+    return this.harness.session(sid).events();
   }
 }
 ```
@@ -204,7 +205,8 @@ prepare ──(threshold=blocking / overflow)──► waiting(on:[compaction �
 
 | 时刻                       | 已持久化                                                                                 | 行为                                                                                                 | 用户可见 |
 | -------------------------- | ---------------------------------------------------------------------------------------- | ---------------------------------------------------------------------------------------------------- | -------- |
-| 提交后、模型前             | 只有 submission（`queued`）；**`pi.user` 尚未写入**                                      | alarm 唤醒 → 调度器放置（`placed`）→ 写 `pi.user` → 开跑                                             | 延迟     |
+| 提交（**忙**，入队）       | 只有 submission（`queued`）+ 一条 `pi.inbox`                                             | alarm 唤醒 → 放置（`placed`）→ 写 `pi.user` → 开跑                                                   | 延迟     |
+| 提交（**空闲**）           | 同一次事务：`placed` + `pi.user` + `startRun`                                            | 立刻开跑，不需要等 alarm 放置                                                                        | 无       |
 | 流式中                     | submission + `pi.user` + `pi.live.generation.message`（按 `partialIntervalMs` 节流落库） | 重连拿 snapshot（含 partial 与 retry 退避）                                                          | 文本续上 |
 | assistant 已提交、工具未跑 | `pi.assistant(toolCalls)`                                                                | 重新调度 `pi.tool`                                                                                   | 无感     |
 | 工具执行中                 | `{phase:"execute", arguments, replay}`                                                   | **两个都 safe 才重跑**，否则 failed："was interrupted and may have partially run" **【源码已验证】** | 工具标红 |
@@ -300,11 +302,14 @@ defineTool({
 
 ```jsonc
 // wrangler.jsonc
-"durable_objects": { "bindings": [{ "name": "SANDBOX", "class_name": "Sandbox" }] },
+"durable_objects": { "bindings": [
+  { "name": "SESSION", "class_name": "AgentSession" },
+  { "name": "SANDBOX", "class_name": "Sandbox" }
+] },
 "containers": [{
   "class_name": "Sandbox",
   "scheduling_policy": "durable_object",
-  "images": { "sandbox": { "dockerfile": "./Dockerfile" } }
+  "images": { "sandbox": { "dockerfile": "./sandbox/Dockerfile" } }
 }]
 ```
 
@@ -359,15 +364,15 @@ CMD ["sleep", "infinity"]
 
 ## 10. M3：接入层
 
-| 项       | 约定                                                                                                     |
-| -------- | -------------------------------------------------------------------------------------------------------- |
-| 鉴权     | **better-auth 会话 cookie（同源）**为默认；脚本/CLI 另支持 `Authorization: Bearer <ACCESS_TOKEN>`        |
-| 身份     | cookie → `session.user.id`；Bearer → token 绑定的 userId；DO 名 = `idFromName(userId)`；**DO id 不下发** |
-| 会话归属 | `sessions.list()` 校验 `sid` 属于该用户，否则 404（不泄露存在性）                                        |
-| 幂等     | 客户端生成 `operationId`（UUIDv7），重试复用                                                             |
-| 限流     | 每用户 20 req/min（DO 内内存桶）；`429` + `Retry-After`                                                  |
-| CORS     | 仅同源；SSE 用 `fetch` + `credentials: 'include'`（**不用 EventSource**，它带不了自定义头）              |
-| 审计     | 每次 submit/abort 记 `{userId, sid, operationId, ts}` 到 `console.log`（Workers Logs）                   |
+| 项       | 约定                                                                                                                                                                   |
+| -------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| 鉴权     | **better-auth 会话 cookie（同源）**；脚本/CLI 的 Bearer 留到 M3（需 per-user token，复用 `apikey` 表，**不复用** admin `validateAdminKey`，也不设单一 `ACCESS_TOKEN`） |
+| 身份     | cookie → `session.user.id`；DO 名 = `idFromName(userId)`；**DO id 不下发**                                                                                             |
+| 会话归属 | `sessions.list()` 校验 `sid` 属于该用户，否则 404（不泄露存在性）                                                                                                      |
+| 幂等     | 客户端生成 `operationId`（UUIDv7），重试复用                                                                                                                           |
+| 限流     | API route 用模板 `enforceMinIntervalRateLimit`（先 IP、再 `session.user.id`），429 体是 `{error,message}`；SSE 并发 ≤2 由 DO 限，超出 `429 + Retry-After`              |
+| CORS     | 仅同源；SSE 用 `fetch` + `credentials: 'include'`（**不用 EventSource**，它带不了自定义头）                                                                            |
+| 审计     | 每次 submit/abort 记 `{userId, sid, operationId, ts}` 到 `console.log`（Workers Logs）                                                                                 |
 
 ---
 
@@ -383,8 +388,10 @@ CMD ["sleep", "infinity"]
 | `POST /api/agent/sessions/:sid/abort`   | `{operationId?}`；带 id 时若已 placed 会升级为整会话中止（见 11.1） | `{aborted:boolean}`           |
 | `GET /api/agent/sessions/:sid/messages` | 转录                                                                | `EntryRecord[]`               |
 | `GET /api/agent/sessions/:sid/events`   | SSE                                                                 | `text/event-stream`           |
-| `POST /api/agent/sessions/:sid/model`   | `{provider,id}`                                                     | `204`                         |
-| `POST /api/agent/sessions/:sid/reset`   | `{handoff?}`                                                        | `204`                         |
+| `POST /api/agent/sessions/:sid/model`   | `{provider,id}`                                                     | `200 {ok:true}`               |
+| `POST /api/agent/sessions/:sid/reset`   | `{handoff?}`                                                        | `200 {ok:true}`               |
+
+> 不用 `204`：模板 `api-client` 固定 `res.json()`，空体会被当成错误（见 `ARCHITECTURE.md` §8）。
 
 ### 11.1 语义细节（按 `pi@v1.1.0` + `agents@0.28.0` 源码核对）
 
@@ -420,9 +427,9 @@ CMD ["sleep", "infinity"]
 wrangler.jsonc
   ├─ durable_objects: SESSION(AgentSession) / SANDBOX(Sandbox)
   ├─ migrations v1 new_sqlite_classes: ["AgentSession", "Sandbox"]
-  ├─ containers: SANDBOX(Sandbox)   # 自写 DO，内部 this.ctx.container；不是 @cloudflare/sandbox 的类
+  ├─ containers: SANDBOX(Sandbox)   # 自写 DO；dockerfile 指向 ./sandbox/Dockerfile（不是仓库根应用镜像）
   ├─ vars: PROVIDER / MODEL / FALLBACK_VFS=false
-  └─ secrets: ACCESS_TOKEN / OPENAI_API_KEY | ANTHROPIC_API_KEY
+  └─ secrets: OPENAI_API_KEY | ANTHROPIC_API_KEY
 ```
 
 - **版本锁定**：`pi-durable@1.1.0`、`agents@0.28.0` 精确版本（宿主 API 是 experimental）。
@@ -460,13 +467,13 @@ wrangler.jsonc
 
 ## 15. 未决决策（默认值已给，可直接采纳）
 
-| #   | 决策         | 默认                                                        | 备选                                                  |
-| --- | ------------ | ----------------------------------------------------------- | ----------------------------------------------------- |
-| 1   | DO 粒度      | **1 用户 1 DO**                                             | 1 会话 1 DO（贵、隔离强）                             |
-| 2   | 容器         | **1 用户 1 容器，按 session 分目录**                        | 1 会话 1 容器                                         |
-| 3   | 工作区持久化 | 默认关；启用则用 `DirectoryBackup`（存 R2，可恢复到新容器） | 自己 tar 到 R2                                        |
-| 4   | compaction   | **宿主默认阈值**，不手动暴露                                | 暴露 `/compact` 按钮                                  |
-| 5   | 鉴权         | ~~单用户 ACCESS_TOKEN~~                                     | **已定**：better-auth 会话（多用户）+ Bearer 兼容脚本 |
+| #   | 决策         | 默认                                                        | 备选                                     |
+| --- | ------------ | ----------------------------------------------------------- | ---------------------------------------- |
+| 1   | DO 粒度      | **1 用户 1 DO**                                             | 1 会话 1 DO（贵、隔离强）                |
+| 2   | 容器         | **1 用户 1 容器，按 session 分目录**                        | 1 会话 1 容器                            |
+| 3   | 工作区持久化 | 默认关；启用则用 `DirectoryBackup`（存 R2，可恢复到新容器） | 自己 tar 到 R2                           |
+| 4   | compaction   | **宿主默认阈值**，不手动暴露                                | 暴露 `/compact` 按钮                     |
+| 5   | 鉴权         | **better-auth 会话（多用户）**                              | Bearer 脚本访问（M3，需 per-user token） |
 
 ---
 
