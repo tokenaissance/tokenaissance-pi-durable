@@ -98,21 +98,43 @@ export function createWorkerModels(env: AgentSessionEnv): Models {
     // "No more faux responses queued".
     const script: FauxResponseStep = (context) => {
       faux.appendResponses([script]);
-      // pi-ai hands the assembled transcript: a `toolResult` role exists once
-      // the sandbox has run the tool, which is how the script knows to answer.
-      const sawToolResult = context.messages.some(
+      // One step per tool round, driven by how many results have come back:
+      // write → read → edit → bash → answer. This exercises all four tools and
+      // the ExecutionEnv paths behind them without a model credential.
+      const rounds = context.messages.filter(
         (message) => message.role === 'toolResult'
-      );
-      if (!sawToolResult) {
-        return fauxAssistantMessage(
-          fauxToolCall('write', {
-            path: FAUX_PROBE_PATH,
-            content: 'sandbox round-trip ok',
-          }),
-          { stopReason: 'toolUse' }
-        );
+      ).length;
+
+      switch (rounds) {
+        case 0:
+          return fauxAssistantMessage(
+            fauxToolCall('write', {
+              path: FAUX_PROBE_PATH,
+              content: 'line one\nline two\n',
+            }),
+            { stopReason: 'toolUse' }
+          );
+        case 1:
+          return fauxAssistantMessage(
+            fauxToolCall('read', { path: FAUX_PROBE_PATH }),
+            { stopReason: 'toolUse' }
+          );
+        case 2:
+          return fauxAssistantMessage(
+            fauxToolCall('edit', {
+              path: FAUX_PROBE_PATH,
+              edits: [{ oldText: 'line two', newText: 'line two (edited)' }],
+            }),
+            { stopReason: 'toolUse' }
+          );
+        case 3:
+          return fauxAssistantMessage(
+            fauxToolCall('bash', { command: `cat ${FAUX_PROBE_PATH}` }),
+            { stopReason: 'toolUse' }
+          );
+        default:
+          return fauxAssistantMessage('faux: all four tools round-tripped');
       }
-      return fauxAssistantMessage('faux: tool round-trip complete');
     };
     faux.setResponses([script]);
     models.setProvider(faux.provider);
