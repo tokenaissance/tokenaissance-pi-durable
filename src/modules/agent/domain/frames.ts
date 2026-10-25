@@ -95,6 +95,21 @@ function messageText(message: unknown): string {
     .join('');
 }
 
+/** Text of an assistant message carried by a `message` change. */
+function assistantText(message: unknown): string {
+  if (!message || typeof message !== 'object') return '';
+  const content = (message as { content?: unknown }).content;
+  if (typeof content === 'string') return content;
+  if (!Array.isArray(content)) return '';
+  return content
+    .map((block) =>
+      block && typeof block === 'object' && 'text' in block
+        ? String((block as { text?: unknown }).text ?? '')
+        : ''
+    )
+    .join('');
+}
+
 /** A failed generation records `stopReason: 'error'` plus a human reason. */
 function assistantError(messages: unknown[]): string | undefined {
   for (const message of messages) {
@@ -155,13 +170,19 @@ export function applyFrame(view: AgentView, frame: StreamFrame): AgentView {
             const changes = (event.payload as { changes?: unknown }).changes;
             if (Array.isArray(changes)) {
               for (const change of changes) {
-                if (
-                  change &&
-                  typeof change === 'object' &&
-                  (change as { type?: string }).type === 'text_delta' &&
-                  typeof (change as { delta?: unknown }).delta === 'string'
-                ) {
-                  live += (change as { delta: string }).delta;
+                if (!change || typeof change !== 'object') continue;
+                const type = (change as { type?: unknown }).type;
+                // Providers that stream token by token surface `text_delta`;
+                // pi collapses coarser streams into a whole `message` change.
+                // Both must feed `live`, or the typing indicator only appears
+                // for some providers.
+                if (type === 'text_delta') {
+                  const delta = (change as { delta?: unknown }).delta;
+                  if (typeof delta === 'string') live += delta;
+                } else if (type === 'message') {
+                  const message = (change as { message?: unknown }).message;
+                  const text = assistantText(message);
+                  if (text) live = text;
                 }
               }
             }
