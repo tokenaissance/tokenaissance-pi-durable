@@ -1,0 +1,272 @@
+/**
+ * Sandbox Durable Object — the container host for tool execution.
+ *
+ * Layer: Frameworks & Drivers.
+ *
+ * One object per user (`idFromName(userId)`), one container per object, one
+ * workspace directory per session under `/workspace/<sessionId>` (M2 drawing:
+ * 粒度 = 1 用户 1 个 Sandbox DO / 1 个容器).
+ *
+ * `@cloudflare/sandbox@1.0.3` deliberately ships no DO class: since 1.0 the
+ * application owns the container (`this.ctx.container`) and the package only
+ * provides `Files` / `S3Mount` / `DirectoryBackup` on top of it. So this class
+ * starts and owns the container, and every RPC method is a thin, validated
+ * wrapper — no tool logic lives in this layer.
+ *
+ * Invariants taken from the source-verified M2 drawing:
+ * - `Files` does not sandbox paths, so this object pins `/workspace/<sid>` and
+ *   rejects `..` / absolute escapes on every path argument.
+ * - `container.exec` resolves as soon as the process starts and has no
+ *   `timeout` option, so we build an `AbortController` per call.
+ * - `setInactivityTimeout` is per instance and not inherited: set it after
+ *   `start()` and again from the constructor.
+ */
+
+import { Files } from '@cloudflare/sandbox';
+import { DurableObject } from 'cloudflare:workers';
+
+import type { SandboxEnv } from './env';
+
+/** How long an idle container is kept alive (drawing: 官方示例 10 分钟). */
+const INACTIVITY_TIMEOUT_MS = 10 * 60 * 1000;
+
+/** Default per-command timeout; the platform has none of its own. */
+const DEFAULT_EXEC_TIMEOUT_MS = 120_000;
+
+/** Workspace root; every session gets a directory under it. */
+const WORKSPACE_ROOT = '/workspace';
+
+export interface ExecResult {
+  exitCode: number;
+  stdout: string;
+  stderr: string;
+}
+
+/** Thrown for a path that leaves the session workspace. */
+export class OutsideWorkspaceError extends Error {
+  constructor(path: string) {
+    super(`Path escapes the session workspace: ${path}`);
+    this.name = 'OutsideWorkspaceError';
+  }
+}
+
+export class Sandbox extends DurableObject<SandboxEnv> {
+  constructor(ctx: DurableObjectState, env: SandboxEnv) {
+    super(ctx, env);
+    // A fresh instance starts with no container, but the object may have been
+    // evicted while the container kept running: re-arm the timeout so the
+    // instance we hand out is the instance that gets reclaimed.
+    const container = this.ctx.container;
+    if (container?.running)
+      container.setInactivityTimeout(INACTIVITY_TIMEOUT_MS);
+  }
+
+  /** The container, started on first use in this instance. */
+  private container(): Container | undefined {
+    const container = this.ctx.container;
+    if (!container) return undefined;
+    if (!container.running) {
+      container.start({
+        image: container.images.sandbox,
+        instance: 'lite',
+        enableInternet: false,
+      });
+      container.setInactivityTimeout(INACTIVITY_TIMEOUT_MS);
+    }
+    return container;
+  }
+
+  /** Throws a readable error instead of silently degrading to a local VFS. */
+  private requireContainer(): Container {
+    const container = this.container();
+    if (!container) {
+      throw new Error(
+        'The sandbox container is not configured: declare a `containers` entry for the Sandbox class in wrangler.jsonc'
+      );
+    }
+    return container;
+  }
+
+  private files(): Files {
+    return new Files(this.requireContainer());
+  }
+
+  /** `<root>/<sessionId>`; the id may not itself contain a separator. */
+  workspaceDir(sessionId: string): string {
+    if (
+      !sessionId ||
+      sessionId.includes('/') ||
+      sessionId.includes('\0') ||
+      sessionId === '.' ||
+      sessionId === '..'
+    ) {
+      throw new OutsideWorkspaceError(sessionId);
+    }
+    return `${WORKSPACE_ROOT}/${sessionId}`;
+  }
+
+  /**
+   * Absolute path inside `<root>/<sessionId>`, or a throw.
+   *
+   * `Files` only rejects empty paths and NUL bytes, so the workspace boundary is
+   * enforced here and nowhere else.
+   */
+  workspacePath(sessionId: string, path: string): string {
+    const dir = this.workspaceDir(sessionId);
+    if (path.includes('\0')) throw new OutsideWorkspaceError(path);
+
+    const absolute = path.startsWith('/')
+      ? path
+      : `${dir}/${path.replace(/^\.\//, '')}`;
+    const normalized = normalize(absolute);
+    if (normalized !== dir && !normalized.startsWith(`${dir}/`)) {
+      throw new OutsideWorkspaceError(path);
+    }
+    return normalized;
+  }
+
+  /** Create the workspace if missing. */
+  async ensureWorkspace(sessionId: string): Promise<string> {
+    const dir = this.workspaceDir(sessionId);
+    const files = this.files();
+    try {
+      await files.stat(dir);
+    } catch {
+      await files.mkdir(dir, { recursive: true });
+    }
+    return dir;
+  }
+
+  /**
+   * Run a command in the session workspace.
+   *
+   * `timeoutMs` is enforced with our own abort controller because the platform
+   * has none, and a timed-out process is killed explicitly.
+   */
+  async exec(
+    sessionId: string,
+    argv: string[],
+    opts: { timeoutMs?: number; env?: Record<string, string> } = {}
+  ): Promise<ExecResult> {
+    const dir = await this.ensureWorkspace(sessionId);
+    const container = this.requireContainer();
+
+    const timeoutMs = opts.timeoutMs ?? DEFAULT_EXEC_TIMEOUT_MS;
+    const controller = new AbortController();
+    const timer = setTimeout(() => controller.abort(), timeoutMs);
+    let process: ExecProcess | undefined;
+    try {
+      process = await container.exec(argv, {
+        cwd: dir,
+        env: opts.env,
+        signal: controller.signal,
+      });
+      const { exitCode, stdout, stderr } = await process.output();
+      return {
+        exitCode,
+        stdout: new TextDecoder().decode(stdout),
+        stderr: new TextDecoder().decode(stderr),
+      };
+    } catch (error) {
+      if (controller.signal.aborted) {
+        // The abort alone does not necessarily stop the child; kill it too.
+        try {
+          process?.kill();
+        } catch {
+          // Already gone.
+        }
+        return {
+          exitCode: 124,
+          stdout: '',
+          stderr: `Command timed out after ${timeoutMs}ms`,
+        };
+      }
+      throw error;
+    } finally {
+      clearTimeout(timer);
+    }
+  }
+
+  /** Read a file. Upstream answers with a plain `Response`: no ranges, no headers. */
+  async readFile(
+    sessionId: string,
+    path: string
+  ): Promise<{ body: Uint8Array; size: number }> {
+    const response = await this.files().readFile(
+      this.workspacePath(sessionId, path)
+    );
+    const body = new Uint8Array(await response.arrayBuffer());
+    return { body, size: body.byteLength };
+  }
+
+  async writeFile(
+    sessionId: string,
+    path: string,
+    content: string | Uint8Array
+  ): Promise<void> {
+    await this.files().writeFile(this.workspacePath(sessionId, path), content);
+  }
+
+  async stat(
+    sessionId: string,
+    path: string
+  ): Promise<{ type: string; size: number }> {
+    const info = await this.files().stat(this.workspacePath(sessionId, path));
+    return { type: String(info.type), size: Number(info.size) };
+  }
+
+  async readDirectory(
+    sessionId: string,
+    path: string
+  ): Promise<Array<{ name: string; type: string }>> {
+    const entries = await this.files().readDirectory(
+      this.workspacePath(sessionId, path)
+    );
+    return entries.map((entry) => ({
+      name: entry.name,
+      type: String(entry.type),
+    }));
+  }
+
+  async mkdir(sessionId: string, path: string): Promise<void> {
+    await this.files().mkdir(this.workspacePath(sessionId, path), {
+      recursive: true,
+    });
+  }
+
+  async remove(sessionId: string, path: string): Promise<void> {
+    await this.files().remove(this.workspacePath(sessionId, path), {
+      recursive: true,
+    });
+  }
+
+  /**
+   * Rename inside one directory tree. Cross-filesystem moves fail with EXDEV
+   * upstream, so callers that edit a file must stage a sibling temp file first.
+   */
+  async rename(sessionId: string, from: string, to: string): Promise<void> {
+    await this.files().rename(
+      this.workspacePath(sessionId, from),
+      this.workspacePath(sessionId, to)
+    );
+  }
+
+  /** Stop the container; the next call restarts it from the image. */
+  async destroy(): Promise<void> {
+    if (this.ctx.container?.running) this.ctx.container.destroy();
+  }
+}
+
+/** Collapse `.` and `..` without touching the filesystem. */
+function normalize(path: string): string {
+  const out: string[] = [];
+  for (const segment of path.split('/')) {
+    if (segment === '' || segment === '.') continue;
+    if (segment === '..') {
+      out.pop();
+      continue;
+    }
+    out.push(segment);
+  }
+  return `/${out.join('/')}`;
+}

@@ -43,4 +43,52 @@
   // Other optional bindings — uncomment when needed:
   // "kv_namespaces":  [{ "binding": "CACHE",  "id": "..." }],
   // "r2_buckets":     [{ "binding": "BUCKET", "bucket_name": "..." }]
+  
+  // ── Agent Durable Objects ──────────────────────────────────────────────────
+  // Layer: Frameworks & Drivers
+  // DO classes exported in exports.cloudflare.ts. `script_name` is omitted: a
+  // binding to a class in this same Worker does not need it, and a stale value
+  // fails the deploy.
+  "durable_objects": {
+    "bindings": [
+      {
+        "name": "SESSION",
+        "class_name": "AgentSession",
+      },
+      {
+        "name": "SANDBOX",
+        "class_name": "Sandbox",
+      },
+    ],
+  },
+
+  // ── Sandbox Container (tool execution) ──────────────────────────────────
+  // scheduling_policy "durable_object" + `images` require wrangler >= 4.148;
+  // 4.98 rejects both. The container itself is started by the Sandbox DO
+  // (`ctx.container.start`), which is why the image is named here but nothing
+  // else about the runtime is configured in this file.
+  // Dockerfile at ./sandbox/Dockerfile — path is written relative to where the
+  // config ends up, not to this template: Nitro copies it into
+  // .output/server/wrangler.json, so `../../sandbox/Dockerfile` is the project
+  // root's sandbox/Dockerfile from there.
+  "containers": [
+    {
+      "class_name": "Sandbox",
+      "scheduling_policy": "durable_object",
+      "images": {
+        "sandbox": {
+          "dockerfile": "../../sandbox/Dockerfile",
+        },
+      },
+    },
+  ],
+  
+  // ── Migrations ─────────────────────────────────────────────────────────
+  // First deployment: both AgentSession and Sandbox DOs get SQLite storage
+  "migrations": [
+    {
+      "tag": "v1",
+      "new_sqlite_classes": ["AgentSession", "Sandbox"],
+    },
+  ],
 }

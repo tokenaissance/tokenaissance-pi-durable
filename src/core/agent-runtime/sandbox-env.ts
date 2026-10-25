@@ -1,0 +1,456 @@
+/**
+ * pi's `ExecutionEnv` over a Sandbox Durable Object.
+ *
+ * Layer: Frameworks & Drivers.
+ *
+ * This is the tool-execution boundary pi already defines for us — `ExecutionEnv`
+ * is `FileSystem & Shell`, and `HarnessOptions.env` is where it is injected.
+ * Implementing it (instead of inventing a `ToolRuntime` port) means pi's own
+ * `CodingTools` — read / write / edit / bash — run unchanged against the
+ * container.
+ *
+ * Every method is an RPC to the Sandbox object, which owns the container;
+ * `AgentSession` never touches `ctx.container` itself. Each call returns pi's
+ * `Result<T, FileError>` rather than throwing, because that is the contract the
+ * tools consume.
+ *
+ * Two realities of the host shape this file (M2 drawing, 已实测):
+ * - `Files` has no Range read, so positional reads read the whole file and slice.
+ * - There is no filesystem watcher, no temp-file handle API, and no directory
+ *   reader, so those members report `not_supported` instead of pretending.
+ */
+
+import {
+  err,
+  FileError,
+  ok,
+  type BinaryReader,
+  type DirReader,
+  type ExecutionEnv,
+  type FileInfo,
+  type FileKind,
+  type FileWatcher,
+  type Result,
+  type ShellExecOptions,
+  type ShellExecResult,
+  type TextLineReader,
+  type WatchChange,
+  type WatchTarget,
+} from '@earendil-works/pi-durable/env';
+
+/** pi passes chord's `Context`; nothing here reads it. */
+type Context = unknown;
+
+/** What `Sandbox` exposes over RPC; kept narrow on purpose. */
+export interface SandboxStub {
+  ensureWorkspace(sessionId: string): Promise<string>;
+  workspaceDir(sessionId: string): string;
+  exec(
+    sessionId: string,
+    argv: string[],
+    opts?: { timeoutMs?: number; env?: Record<string, string> }
+  ): Promise<{ exitCode: number; stdout: string; stderr: string }>;
+  readFile(
+    sessionId: string,
+    path: string
+  ): Promise<{ body: Uint8Array; size: number }>;
+  writeFile(
+    sessionId: string,
+    path: string,
+    content: string | Uint8Array
+  ): Promise<void>;
+  stat(
+    sessionId: string,
+    path: string
+  ): Promise<{ type: string; size: number }>;
+  readDirectory(
+    sessionId: string,
+    path: string
+  ): Promise<Array<{ name: string; type: string }>>;
+  mkdir(sessionId: string, path: string): Promise<void>;
+  remove(sessionId: string, path: string): Promise<void>;
+  rename(sessionId: string, from: string, to: string): Promise<void>;
+}
+
+export class ContainerExecutionEnv implements ExecutionEnv {
+  readonly id: string;
+  cwd: string;
+
+  constructor(
+    private readonly sandbox: SandboxStub,
+    private readonly sessionId: string,
+    id: string
+  ) {
+    this.id = id;
+    this.cwd = `/workspace/${sessionId}`;
+  }
+
+  // ── Paths (pure, no RPC) ─────────────────────────────────────────────────
+
+  async absolutePath(
+    path: string,
+    _context: Context
+  ): Promise<Result<string, FileError>> {
+    return ok(this.resolve(path));
+  }
+
+  async joinPath(
+    parts: string[],
+    _context: Context
+  ): Promise<Result<string, FileError>> {
+    return ok(normalize(parts.join('/')));
+  }
+
+  private resolve(path: string): string {
+    return normalize(path.startsWith('/') ? path : `${this.cwd}/${path}`);
+  }
+
+  // ── Reads ────────────────────────────────────────────────────────────────
+
+  async readTextFile(
+    path: string,
+    _context: Context
+  ): Promise<Result<string, FileError>> {
+    const read = await this.readBytes(path);
+    if (!read.ok) return read;
+    return ok(new TextDecoder().decode(read.value));
+  }
+
+  async readBinaryFile(
+    path: string,
+    _context: Context
+  ): Promise<Result<Uint8Array, FileError>> {
+    return this.readBytes(path);
+  }
+
+  async readTextLines(
+    path: string,
+    options: { maxLines?: number } | undefined,
+    context: Context
+  ): Promise<Result<string[], FileError>> {
+    const read = await this.readTextFile(path, context);
+    if (!read.ok) return read;
+    const lines = read.value.split('\n');
+    // A trailing newline yields one empty final element that is not a line.
+    if (lines.length > 0 && lines[lines.length - 1] === '') lines.pop();
+    return ok(options?.maxLines ? lines.slice(0, options.maxLines) : lines);
+  }
+
+  async openTextLineReader(
+    path: string,
+    context: Context
+  ): Promise<Result<TextLineReader, FileError>> {
+    const read = await this.readTextLines(path, undefined, context);
+    if (!read.ok) return read;
+    const lines = read.value;
+    let index = 0;
+    return ok({
+      next: async () => {
+        if (index >= lines.length) return ok(undefined);
+        const line = lines[index++];
+        return ok({ text: line, number: index });
+      },
+      close: async () => {},
+    } as unknown as TextLineReader);
+  }
+
+  /**
+   * Positional reads over a whole-file fetch: the container host has no Range
+   * support, so `read()` slices what `readFile` already returned.
+   */
+  async openBinaryReader(
+    path: string,
+    _options: { noFollow?: boolean } | undefined,
+    context: Context
+  ): Promise<Result<BinaryReader, FileError>> {
+    const info = await this.fileInfo(path, context);
+    if (!info.ok) return info;
+    return ok({
+      info: async () => info,
+      read: async (offset: number, length: number) => {
+        const read = await this.readBytes(path);
+        if (!read.ok) return read;
+        return ok(read.value.slice(offset, offset + length));
+      },
+      scanLines: async () => ok({ lines: [], truncated: false } as never),
+      close: async () => {},
+    } as unknown as BinaryReader);
+  }
+
+  private async readBytes(
+    path: string
+  ): Promise<Result<Uint8Array, FileError>> {
+    try {
+      const { body } = await this.sandbox.readFile(
+        this.sessionId,
+        this.resolve(path)
+      );
+      return ok(body);
+    } catch (error) {
+      return err(toFileError(error, path));
+    }
+  }
+
+  // ── Mutations ────────────────────────────────────────────────────────────
+
+  async writeFile(
+    path: string,
+    content: string | Uint8Array,
+    _context: Context
+  ): Promise<Result<void, FileError>> {
+    const target = this.resolve(path);
+    try {
+      // `writeFile` requires the parent to exist; create it first so the tool
+      // contract ("write this path") holds for new directories too.
+      const parent = target.slice(0, target.lastIndexOf('/')) || '/';
+      await this.sandbox.mkdir(this.sessionId, parent).catch(() => {});
+      await this.sandbox.writeFile(this.sessionId, target, content);
+      return ok(undefined);
+    } catch (error) {
+      return err(toFileError(error, path));
+    }
+  }
+
+  async appendFile(
+    path: string,
+    content: string | Uint8Array,
+    context: Context
+  ): Promise<Result<void, FileError>> {
+    const existing = await this.readTextFile(path, context);
+    const current = existing.ok ? existing.value : '';
+    const addition =
+      typeof content === 'string' ? content : new TextDecoder().decode(content);
+    return this.writeFile(path, current + addition, context);
+  }
+
+  async truncateFile(
+    path: string,
+    size: number,
+    context: Context
+  ): Promise<Result<void, FileError>> {
+    const read = await this.readBytes(path);
+    if (!read.ok) return read;
+    return this.writeFile(path, read.value.slice(0, size), context);
+  }
+
+  /** Nothing to flush: writes are not buffered on this side. */
+  async flushFile(
+    _path: string,
+    _context: Context
+  ): Promise<Result<void, FileError>> {
+    return ok(undefined);
+  }
+
+  async renameFile(
+    sourcePath: string,
+    destinationPath: string,
+    _context: Context
+  ): Promise<Result<void, FileError>> {
+    try {
+      await this.sandbox.rename(
+        this.sessionId,
+        this.resolve(sourcePath),
+        this.resolve(destinationPath)
+      );
+      return ok(undefined);
+    } catch (error) {
+      return err(toFileError(error, sourcePath));
+    }
+  }
+
+  async remove(
+    path: string,
+    _options: { recursive?: boolean; force?: boolean } | undefined,
+    _context: Context
+  ): Promise<Result<void, FileError>> {
+    try {
+      await this.sandbox.remove(this.sessionId, this.resolve(path));
+      return ok(undefined);
+    } catch (error) {
+      return err(toFileError(error, path));
+    }
+  }
+
+  async createDir(
+    path: string,
+    _options: { recursive?: boolean } | undefined,
+    _context: Context
+  ): Promise<Result<void, FileError>> {
+    try {
+      await this.sandbox.mkdir(this.sessionId, this.resolve(path));
+      return ok(undefined);
+    } catch (error) {
+      return err(toFileError(error, path));
+    }
+  }
+
+  // ── Metadata ─────────────────────────────────────────────────────────────
+
+  async fileInfo(
+    path: string,
+    _context: Context
+  ): Promise<Result<FileInfo, FileError>> {
+    const target = this.resolve(path);
+    try {
+      const info = await this.sandbox.stat(this.sessionId, target);
+      return ok({
+        name: target.slice(target.lastIndexOf('/') + 1),
+        path: target,
+        kind: toFileKind(info.type),
+        size: Number(info.size),
+        mtimeMs: 0,
+      });
+    } catch (error) {
+      return err(toFileError(error, path));
+    }
+  }
+
+  async listDir(
+    path: string,
+    _context: Context
+  ): Promise<Result<FileInfo[], FileError>> {
+    const target = this.resolve(path);
+    try {
+      const entries = await this.sandbox.readDirectory(this.sessionId, target);
+      return ok(
+        entries.map((entry) => ({
+          name: entry.name,
+          path: `${target}/${entry.name}`,
+          kind: toFileKind(entry.type),
+          size: 0,
+          mtimeMs: 0,
+        }))
+      );
+    } catch (error) {
+      return err(toFileError(error, path));
+    }
+  }
+
+  async exists(
+    path: string,
+    context: Context
+  ): Promise<Result<boolean, FileError>> {
+    const info = await this.fileInfo(path, context);
+    if (info.ok) return ok(true);
+    return info.error.code === 'not_found' ? ok(false) : info;
+  }
+
+  /** A container has one root and no symlinked namespaces worth resolving. */
+  async canonicalPath(
+    path: string,
+    _context: Context
+  ): Promise<Result<string, FileError>> {
+    return ok(this.resolve(path));
+  }
+
+  // ── Shell ────────────────────────────────────────────────────────────────
+
+  async exec(
+    command: string | readonly string[],
+    options: ShellExecOptions | undefined,
+    _context: Context
+  ): Promise<
+    Result<
+      ShellExecResult,
+      import('@earendil-works/pi-durable/env').ExecutionError
+    >
+  > {
+    const { err: execErr } = await import('@earendil-works/pi-durable/env');
+    const argv =
+      typeof command === 'string' ? ['bash', '-lc', command] : [...command];
+    try {
+      const result = await this.sandbox.exec(this.sessionId, argv, {
+        timeoutMs: options?.timeout,
+        env: options?.env,
+      });
+      options?.onOutput?.(
+        result.stdout,
+        undefined as never,
+        {
+          stream: 'stdout',
+          bytes: result.stdout.length,
+        } as never
+      );
+      return ok({ exitCode: result.exitCode });
+    } catch (error) {
+      return execErr({
+        code: 'unknown',
+        message: error instanceof Error ? error.message : String(error),
+      } as never);
+    }
+  }
+
+  async cleanup(_context: Context): Promise<void> {}
+
+  // ── Not supported on this host ───────────────────────────────────────────
+
+  async watch(
+    _targets: readonly WatchTarget[],
+    _onChange: (change: WatchChange) => void,
+    _context: Context
+  ): Promise<Result<FileWatcher, FileError>> {
+    return err(unsupported());
+  }
+
+  async openDirReader(
+    _path: string,
+    _context: Context
+  ): Promise<Result<DirReader, FileError>> {
+    return err(unsupported());
+  }
+
+  async createTempDir(
+    _prefix: string | undefined,
+    _context: Context
+  ): Promise<Result<string, FileError>> {
+    return err(unsupported());
+  }
+
+  async createTempFile(
+    _options: unknown,
+    _context: Context
+  ): Promise<Result<string, FileError>> {
+    return err(unsupported());
+  }
+}
+
+function unsupported(): FileError {
+  return new FileError(
+    'not_supported',
+    'The sandbox host does not provide this'
+  );
+}
+
+function toFileKind(type: string): FileKind {
+  if (type === 'directory' || type === 'dir') return 'directory';
+  if (type === 'symlink' || type === 'link') return 'symlink';
+  return 'file';
+}
+
+/** Map container errors onto pi's `FileError` codes the tools branch on. */
+function toFileError(error: unknown, path: string): FileError {
+  const message = error instanceof Error ? error.message : String(error);
+  const code = /ENOENT|not found|no such file/i.test(message)
+    ? 'not_found'
+    : /EACCES|permission/i.test(message)
+      ? 'permission_denied'
+      : /EISDIR|is a directory/i.test(message)
+        ? 'is_directory'
+        : /ENOTDIR|not a directory/i.test(message)
+          ? 'not_directory'
+          : 'unknown';
+  return new FileError(code, `${path}: ${message}`);
+}
+
+function normalize(path: string): string {
+  const out: string[] = [];
+  for (const segment of path.split('/')) {
+    if (segment === '' || segment === '.') continue;
+    if (segment === '..') {
+      out.pop();
+      continue;
+    }
+    out.push(segment);
+  }
+  return `/${out.join('/')}`;
+}
