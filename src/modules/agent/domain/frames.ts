@@ -17,17 +17,36 @@ export interface AgentView {
 
 export const emptyView: AgentView = { entries: [], live: '' };
 
-/** pi entry record → the flat shape the UI renders. */
+/**
+ * pi entry record → the flat shape the UI renders.
+ *
+ * The text does **not** live in `data` — pi keeps model-visible content in
+ * `model: Message[]` (pi-ai's own message shape), with `data` reserved for
+ * application payloads. Verified against rows in pi_entries:
+ *
+ *   {"model":[{"role":"user","content":"say hi","timestamp":1792955399890}],
+ *    "kind":"pi.user","id":13,"conversationId":7}
+ *
+ * so a message's text is `content` when it is a string, or the concatenated
+ * `text` of its blocks when it is an array.
+ */
 export function toTranscriptEntry(entry: {
   kind: string;
+  model?: unknown;
   data?: unknown;
 }): TranscriptEntry {
-  const data = (entry.data ?? {}) as Record<string, unknown>;
-  const text = typeof data.text === 'string' ? data.text : '';
-  const timestamp =
-    typeof data.timestamp === 'string'
-      ? data.timestamp
-      : new Date(0).toISOString();
+  const messages = Array.isArray(entry.model) ? entry.model : [];
+  const record = (entry.data ?? {}) as Record<string, unknown>;
+
+  const text = messages.map(messageText).join('');
+  const timestamp = messageTimestamp(messages) ?? new Date(0).toISOString();
+  const toolCallId =
+    typeof record.toolCallId === 'string'
+      ? record.toolCallId
+      : typeof (messages[0] as { toolCallId?: unknown })?.toolCallId ===
+          'string'
+        ? ((messages[0] as { toolCallId: string }).toolCallId as string)
+        : '';
 
   switch (entry.kind) {
     case 'pi.user':
@@ -37,17 +56,45 @@ export function toTranscriptEntry(entry: {
     case 'pi.system':
       return { kind: 'system', timestamp, message: text };
     case 'pi.reset':
-      return { kind: 'reset', timestamp, handoff: text || undefined };
-    case 'pi.tool-result':
       return {
-        kind: 'tool-result',
+        kind: 'reset',
         timestamp,
-        toolCallId: typeof data.toolCallId === 'string' ? data.toolCallId : '',
-        result: text,
+        handoff:
+          text ||
+          (typeof record.handoff === 'string' ? record.handoff : undefined),
       };
+    case 'pi.tool-result':
+      return { kind: 'tool-result', timestamp, toolCallId, result: text };
     default:
       return { kind: 'system', timestamp, message: text };
   }
+}
+
+/** One pi-ai message → its text: a string content, or its text blocks. */
+function messageText(message: unknown): string {
+  if (!message || typeof message !== 'object') return '';
+  const content = (message as { content?: unknown }).content;
+  if (typeof content === 'string') return content;
+  if (!Array.isArray(content)) return '';
+  return content
+    .map((block) => {
+      if (typeof block === 'string') return block;
+      if (block && typeof block === 'object') {
+        const text = (block as { text?: unknown }).text;
+        if (typeof text === 'string') return text;
+      }
+      return '';
+    })
+    .join('');
+}
+
+/** First numeric `timestamp` (ms) among the messages, as ISO. */
+function messageTimestamp(messages: unknown[]): string | null {
+  for (const message of messages) {
+    const at = (message as { timestamp?: unknown })?.timestamp;
+    if (typeof at === 'number' && at > 0) return new Date(at).toISOString();
+  }
+  return null;
 }
 
 /**

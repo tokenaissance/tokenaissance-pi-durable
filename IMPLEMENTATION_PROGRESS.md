@@ -212,3 +212,52 @@ The following containers are available:
 **未验到的部分**：真正的会话链路（`/api/agent/sessions` 成功返回 → DO 实例化 →
 `PiHarness.open` → SQLite 存储）需要登录态。本地 D1 没有 better-auth 表，
 要么 `wrangler d1 migrations apply`，要么临时指向 file sqlite，这一步没做。
+
+### 4. 登录态端到端打通（真实 DO + PiHarness 在 workerd 上跑通）
+
+前置（都是本地环境，不是代码改动）：
+
+- `pnpm db:generate` → `drizzle/0000_flaky_kang.sql`
+- `wrangler d1 migrations apply shipany-db --local --persist-to .wrangler/state`（77 条语句）
+- dev server 必须用同一 `--persist-to .wrangler/state`，否则读到另一个空库（表现为 `no such table: config`）
+- `--var VITE_APP_URL:http://127.0.0.1:8787`：模板里的 `<worker>.<subdomain>` 占位符会让 better-auth 报
+  `Invalid base URL`
+
+结果：
+
+```
+POST /api/auth/sign-up/email             200  token + user
+GET  /api/agent/sessions                 200  {"code":0,"data":[{"id":"1",...}]}
+POST /api/agent/sessions                 200  {"data":{"id":"7"}}
+POST /api/agent/sessions/7/messages      200  {"accepted":true,"operationId":"op-smoke-1"}
+GET  /api/agent/sessions/7/messages      200  [{"kind":"user","timestamp":"2026-10-25T19:09:59.890Z","text":"say hi"}, ...]
+```
+
+DO 的 SQLite 里是 **9 张 `pi_` 前缀表**，与设计一致：
+
+```
+pi_conversations, pi_document_revisions, pi_documents, pi_durable_metadata,
+pi_durable_schema, pi_entries, pi_record_ids, pi_submissions, pi_tasks
+```
+
+另有 `_cf_ALARM`，证明 `Lifecycle` 的 alarm 唤醒路径已注册。
+
+**冒烟抓到第二个真 bug（已修）**：转录文本全是空字符串、时间是 1970。
+原因是我按 `data.text` 取值，而 pi 的真实行结构是：
+
+```json
+{
+  "model": [
+    { "role": "user", "content": "say hi", "timestamp": 1792955399890 }
+  ],
+  "kind": "pi.user",
+  "id": 13,
+  "conversationId": 7
+}
+```
+
+即文本在 `model: Message[]`（pi-ai 的消息形状），`data` 只放应用自有载荷。
+已改为从 message 的 `content`（字符串）或 `content[]` 的 text block 拼接，时间戳取 message 的 `timestamp`(ms)。
+
+**仍未通的**：assistant 文本为空，因为本地没有 `CLOUDFLARE_API_KEY` / `CLOUDFLARE_ACCOUNT_ID`，
+generation 以 unanswered 结束。补上这两个变量即可验证完整一轮。
