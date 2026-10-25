@@ -28,6 +28,12 @@ import {
   BINDING_PROVIDER_ID,
   createBindingModels,
 } from './workers-ai-binding';
+import {
+  createGatewayBindingModels,
+  GATEWAY_DEFAULT_MODEL_ID,
+  GATEWAY_PROVIDER_FLAG,
+  GATEWAY_PROVIDER_ID,
+} from './workers-ai-gateway';
 
 /** Fallback when `AI_MODEL` is unset. Any id in the provider's catalog works. */
 export const DEFAULT_MODEL_ID = '@cf/meta/llama-3.3-70b-instruct-fp8-fast';
@@ -74,6 +80,14 @@ export function createAuthContext(env: AgentSessionEnv): AuthContext {
  */
 export function createWorkerModels(env: AgentSessionEnv): Models {
   const models = createModels({ authContext: createAuthContext(env) });
+
+  if (env.AI_PROVIDER === GATEWAY_PROVIDER_FLAG) {
+    // AI Gateway over the binding: caching, retries, logs and routing without a
+    // stored token. Throws with a specific message when misconfigured.
+    return createGatewayBindingModels(
+      env as unknown as Parameters<typeof createGatewayBindingModels>[0]
+    );
+  }
 
   if (env.AI_PROVIDER === BINDING_PROVIDER_FLAG) {
     const binding = createBindingModels(env);
@@ -149,6 +163,12 @@ export function createWorkerModels(env: AgentSessionEnv): Models {
 export function defaultModel(env: AgentSessionEnv): ModelRef {
   if (env.AI_PROVIDER === FAUX_PROVIDER_ID) {
     return { provider: FAUX_PROVIDER_ID, id: FAUX_MODEL_ID };
+  }
+  if (env.AI_PROVIDER === GATEWAY_PROVIDER_FLAG) {
+    return {
+      provider: GATEWAY_PROVIDER_ID,
+      id: env.AI_MODEL ?? GATEWAY_DEFAULT_MODEL_ID,
+    };
   }
   if (env.AI_PROVIDER === BINDING_PROVIDER_FLAG) {
     return {

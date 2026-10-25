@@ -32,7 +32,13 @@ export interface AgentSessionEnv extends SandboxEnv {
    */
   readonly AI_PROVIDER?: string;
 
-  /** The `ai` binding, required when `AI_PROVIDER=bound`. */
+  /**
+   * The AI Gateway's name, required when `AI_PROVIDER=gateway`. The gateway is
+   * reached over the `ai` binding, so no API token is involved.
+   */
+  readonly CLOUDFLARE_GATEWAY_ID?: string;
+
+  /** The `ai` binding, required when `AI_PROVIDER=bound` or `gateway`. */
   readonly AI?: import('./workers-ai-binding').WorkersAiBinding;
 }
 
