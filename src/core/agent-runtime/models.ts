@@ -22,6 +22,12 @@ import {
 import { cloudflareWorkersAIProvider } from '@earendil-works/pi-ai/providers/cloudflare-workers-ai';
 
 import type { AgentSessionEnv } from './env';
+import {
+  BINDING_DEFAULT_MODEL_ID,
+  BINDING_PROVIDER_FLAG,
+  BINDING_PROVIDER_ID,
+  createBindingModels,
+} from './workers-ai-binding';
 
 /** Fallback when `AI_MODEL` is unset. Any id in the provider's catalog works. */
 export const DEFAULT_MODEL_ID = '@cf/meta/llama-3.3-70b-instruct-fp8-fast';
@@ -69,6 +75,18 @@ export function createAuthContext(env: AgentSessionEnv): AuthContext {
 export function createWorkerModels(env: AgentSessionEnv): Models {
   const models = createModels({ authContext: createAuthContext(env) });
 
+  if (env.AI_PROVIDER === BINDING_PROVIDER_FLAG) {
+    const binding = createBindingModels(env);
+    if (!binding) {
+      // Fail loudly: without the binding there is no credential either, so a
+      // silent fallback would surface later as an unexplained empty answer.
+      throw new Error(
+        'AI_PROVIDER=bound needs an `ai` binding: add { "ai": { "binding": "AI" } } to wrangler.jsonc'
+      );
+    }
+    return binding;
+  }
+
   if (env.AI_PROVIDER === FAUX_PROVIDER_ID) {
     const faux = fauxProvider({
       provider: FAUX_PROVIDER_ID,
@@ -109,6 +127,12 @@ export function createWorkerModels(env: AgentSessionEnv): Models {
 export function defaultModel(env: AgentSessionEnv): ModelRef {
   if (env.AI_PROVIDER === FAUX_PROVIDER_ID) {
     return { provider: FAUX_PROVIDER_ID, id: FAUX_MODEL_ID };
+  }
+  if (env.AI_PROVIDER === BINDING_PROVIDER_FLAG) {
+    return {
+      provider: BINDING_PROVIDER_ID,
+      id: env.AI_MODEL ?? BINDING_DEFAULT_MODEL_ID,
+    };
   }
   return { provider: MODEL_PROVIDER_ID, id: env.AI_MODEL ?? DEFAULT_MODEL_ID };
 }
