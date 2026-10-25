@@ -72,16 +72,16 @@ export { Sandbox } from './src/core/agent-runtime/sandbox';
 
 ## 3. 四层映射（对齐模板现状）
 
-| 层                       | 目录                                                                                                                                  | 内容                                                                                                               | 允许依赖                                                                                        |
-| ------------------------ | ------------------------------------------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------ | ----------------------------------------------------------------------------------------------- |
-| **Entities**             | `src/modules/agent/domain/`                                                                                                           | `SessionSummary`、`TranscriptEntry`、`StreamFrame`、`ToolCall`、`Usage`；不变量（`queued/placed/done/unanswered`） | 无（纯 TS）                                                                                     |
-| **Use Cases**            | `src/modules/agent/use-cases/`                                                                                                        | `submitPrompt`、`abortSession`、`listSessions`、`forkSession`、`readTranscript`                                    | 只依赖 `domain` + `ports`                                                                       |
-| **Interface Adapters**   | `src/server/agent/`（API route 的编排 + gateway 实现）、`src/hooks/agent/`（Query keys/queries/mutations）、`src/routes/api/agent/**` | `SessionGateway` 实现、SSE 帧映射                                                                                  | ports + domain + api-client + TanStack + `@/core`（**仅组合根**：注入 DO 命名空间与 `getAuth`） |
-| **Frameworks & Drivers** | `src/core/agent-runtime/`、`src/core/{auth,db}`、`src/server.ts`、`exports.cloudflare.ts`                                             | TanStack Start/Nitro、better-auth、Drizzle、DO、PiHarness、Sandbox、pi-ai                                          | 任意                                                                                            |
+| 层                       | 目录                                                                                                                                                                        | 内容                                                                                                               | 允许依赖                                                                                        |
+| ------------------------ | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------ | ----------------------------------------------------------------------------------------------- |
+| **Entities**             | `src/modules/agent/domain/`                                                                                                                                                 | `SessionSummary`、`TranscriptEntry`、`StreamFrame`、`ToolCall`、`Usage`；不变量（`queued/placed/done/unanswered`） | 无（纯 TS）                                                                                     |
+| **Use Cases**            | `src/modules/agent/use-cases/`                                                                                                                                              | `submitPrompt`、`abortSession`、`listSessions`、`forkSession`、`readTranscript`                                    | 只依赖 `domain` + `ports`                                                                       |
+| **Interface Adapters**   | `src/server/agent/`（API route 的编排 + gateway 实现）、`src/hooks/agent-keys.ts` / `use-agent-*.ts`（Query keys/queries/mutations，扁平单文件）、`src/routes/api/agent/**` | `SessionGateway` 实现、SSE 帧映射                                                                                  | ports + domain + api-client + TanStack + `@/core`（**仅组合根**：注入 DO 命名空间与 `getAuth`） |
+| **Frameworks & Drivers** | `src/core/agent-runtime/`、`src/core/{auth,db}`、`src/server.ts`、`exports.cloudflare.ts`                                                                                   | TanStack Start/Nitro、better-auth、Drizzle、DO、PiHarness、Sandbox、pi-ai                                          | 任意                                                                                            |
 
 **模板约束（AGENTS.md）**：
 
-- `src/modules/*` **只能** import `@/core`、`@/config`、`@/lib`、`drizzle-orm` —— 所以 React/Query 相关代码放 `src/hooks/agent/`，不进 modules；
+- `src/modules/*` **只能** import `@/core`、`@/config`、`@/lib`、`drizzle-orm` —— 所以 React/Query 相关代码放 `src/hooks/`（扁平单文件），不进 modules；
 - 组件不 import `@/modules/*`、`@/core/db` —— 通过 API route + `@/lib/api-client`；
 - API route 统一返回 `respData` / `respErr` 信封。
 
@@ -90,7 +90,7 @@ export { Sandbox } from './src/core/agent-runtime/sandbox';
 ## 4. 依赖规则（单向）
 
 ```
-src/routes/api/agent/**  ·  src/hooks/agent/**          (Adapters / Controllers)
+src/routes/api/agent/**  ·  src/hooks/use-agent-*.ts   (Adapters / Controllers)
               │
               ▼
 src/server/agent/**  ──►  src/modules/agent/use-cases  ──►  src/modules/agent/ports
@@ -103,7 +103,7 @@ src/server/agent/**  ──►  src/modules/agent/use-cases  ──►  src/modu
 
 1. `domain` 不 import 任何外部包；
 2. `use-cases` 不 import `cloudflare:workers`、`@cloudflare/sandbox`、`drizzle-orm`、`react-query`；
-3. `hooks/agent` 不 import `core/agent-runtime`（只经 API route 拿数据）；
+3. `src/hooks/use-agent-*.ts` 不 import `core/agent-runtime`（只经 API route 拿数据）；
 4. `core/agent-runtime` 只被 **`src/server/agent/adapters`（组合根）** 与 `exports.cloudflare.ts` 引用；组合根允许 import `@/core`，但 use-case 层不行。
 
 ---
@@ -160,13 +160,13 @@ export interface ToolRuntime {
 
 ## 6. 模板改造点（5 处，其余不动）
 
-| #   | 文件                                                  | 改什么                                                                    | 为什么                                                 |
-| --- | ----------------------------------------------------- | ------------------------------------------------------------------------- | ------------------------------------------------------ |
-| 1   | `exports.cloudflare.ts`（新增）                       | 具名导出 `AgentSession` / `Sandbox`                                       | Nitro 只认这个钩子                                     |
-| 2   | `wrangler.example.jsonc`                              | 加 `durable_objects` / `containers` / `migrations`                        | `wrangler.jsonc` 被 gitignore，配置必须进 tracked 文件 |
-| 3   | `src/router.tsx` + `src/routes/__root.tsx`            | router context 带 `queryClient`；`__root` 改 `createRootRouteWithContext` | 现在只有 Provider，loader 拿不到 client                |
-| 4   | `package.json`                                        | 加 `@tanstack/react-router-ssr-query`                                     | `setupRouterSsrQueryIntegration` 来自它（当前未装）    |
-| 5   | `src/hooks/agent/{keys,queries,mutations}.ts`（新增） | Agent 的取数/变更                                                         | 对齐模板 `hooks/*` + api-client 范式                   |
+| #   | 文件                                                                                                         | 改什么                                                                    | 为什么                                                 |
+| --- | ------------------------------------------------------------------------------------------------------------ | ------------------------------------------------------------------------- | ------------------------------------------------------ |
+| 1   | `exports.cloudflare.ts`（新增）                                                                              | 具名导出 `AgentSession` / `Sandbox`                                       | Nitro 只认这个钩子                                     |
+| 2   | `wrangler.example.jsonc`                                                                                     | 加 `durable_objects` / `containers` / `migrations`                        | `wrangler.jsonc` 被 gitignore，配置必须进 tracked 文件 |
+| 3   | `src/router.tsx` + `src/routes/__root.tsx`                                                                   | router context 带 `queryClient`；`__root` 改 `createRootRouteWithContext` | 现在只有 Provider，loader 拿不到 client                |
+| 4   | `package.json`                                                                                               | 加 `@tanstack/react-router-ssr-query`                                     | `setupRouterSsrQueryIntegration` 来自它（当前未装）    |
+| 5   | `src/hooks/agent-keys.ts`、`use-agent-sessions.ts`、`use-agent-session.ts`、`use-agent-mutations.ts`（新增） | Agent 的取数/变更                                                         | 对齐模板 `hooks/*` 扁平单文件 + api-client 范式        |
 
 ```ts
 // src/router.tsx —— 改造后
@@ -200,9 +200,9 @@ export function getRouter() {
 
 | 关注点    | 规则                                                                               | 落位                                          |
 | --------- | ---------------------------------------------------------------------------------- | --------------------------------------------- |
-| Query key | 数组 + 工厂 + 层级                                                                 | `src/hooks/agent/keys.ts`                     |
-| Query     | `queryOptions` + loader 里 `ensureQueryData`                                       | `src/hooks/agent/queries.ts`                  |
-| Mutation  | `useMutation` + 精准失效                                                           | `src/hooks/agent/mutations.ts`                |
+| Query key | 数组 + 工厂 + 层级                                                                 | `src/hooks/agent-keys.ts`                     |
+| Query     | `queryOptions` + loader 里 `ensureQueryData`                                       | `src/hooks/use-agent-sessions.ts`             |
+| Mutation  | `useMutation` + 精准失效                                                           | `src/hooks/use-agent-mutations.ts`            |
 | HTTP      | `apiGet` / `apiPost`，**组件不裸 fetch**                                           | `@/lib/api-client`                            |
 | API       | `createFileRoute('/api/agent/...')({ server: { handlers } })` + `respData/respErr` | `src/routes/api/agent/**`                     |
 | SSE       | 不能走 server function；API route 返回 streaming Response                          | `src/routes/api/agent/sessions/$id/events.ts` |
@@ -210,7 +210,7 @@ export function getRouter() {
 | 预加载    | `defaultPreloadStaleTime: 0`                                                       | `src/router.tsx`                              |
 
 ```ts
-// src/hooks/agent/keys.ts
+// src/hooks/agent-keys.ts
 export const agentKeys = {
   all: ['agent'] as const,
   sessions: () => [...agentKeys.all, 'sessions'] as const,
@@ -333,7 +333,7 @@ export const Route = createFileRoute('/api/agent/sessions/$id/prompt')({
 ```
 
 > `204` 端点（`model` / `reset`）返回 `new Response(null, { status: 204 })`；其余成功一律 `respData`。
-> `hooks/agent/mutations.ts` 用 `apiPost` 调上面的 route，成功后 `invalidateQueries({ queryKey: agentKeys.detail(id) })`。
+> `src/hooks/use-agent-mutations.ts` 用 `apiPost` 调上面的 route，成功后 `invalidateQueries({ queryKey: agentKeys.detail(id) })`。
 
 ## 11. 反过度设计判定（Musk 五步）
 
@@ -367,7 +367,7 @@ export const Route = createFileRoute('/api/agent/sessions/$id/prompt')({
 │   ├── server/agent/
 │   │   ├── auth.ts                       # requireUser()：会话 → userId
 │   │   └── adapters/{session-gateway,sse}.ts
-│   ├── hooks/agent/{keys,queries,mutations}.ts
+│   ├── hooks/agent-keys.ts + use-agent-{sessions,session,mutations}.ts
 │   └── routes/
 │       ├── _app/sessions.$id.tsx         # 会话页（复用 AppLayout）
 │       └── api/agent/sessions/$id/{prompt,abort,messages,events}.ts
@@ -378,7 +378,7 @@ export const Route = createFileRoute('/api/agent/sessions/$id/prompt')({
 ## 13. 里程碑
 
 1. **M0（已完成）**：模板 + 保留上游历史的 `dev` 分支、`docs/`、`pnpm install`；
-2. **M1**：`exports.cloudflare.ts` + `agent-runtime/agent-session.ts`（PiHarness + `session.events()`）+ SSE route + `hooks/agent`；
+2. **M1**：`exports.cloudflare.ts` + `agent-runtime/agent-session.ts`（PiHarness + `session.events()`）+ SSE route + `src/hooks/use-agent-*.ts`；
 3. **M2**：`agent-runtime/tools.ts`（sandbox）+ `ToolRuntime`；
 4. **M3**：限流 / 审计 / 会话列表页 / `_app` 布局。
 
