@@ -171,27 +171,36 @@ export class AgentSession extends DurableObject<Env> {
    * The client's only stream source: the host snapshot, then one batch per
    * commit, then an `end` frame carrying the host's own `WatchEnd.reason`.
    *
-   * Backpressure is the caller's job: a client that stops reading stops us at
-   * the stream's high-water mark instead of filling memory.
+   * The frames are encoded here rather than at the route, because this value
+   * crosses an RPC boundary and RPC streams bytes, not objects: a plain
+   * `ReadableStream<StreamFrame>` type-checks and then fails at runtime with
+   * "Draining read encountered a value that cannot be converted to bytes".
+   * Encoding to SSE text keeps the route a pure pipe, which is what the design
+   * drawing calls the adapter.
    */
-  async watch(sessionId: string): Promise<ReadableStream<StreamFrame>> {
+  async watch(sessionId: string): Promise<ReadableStream<Uint8Array>> {
     const events = await this.harness.session(sessionId).events();
+    const encoder = new TextEncoder();
     let closed = false;
 
-    return new ReadableStream<StreamFrame>({
+    return new ReadableStream<Uint8Array>({
       start: (controller) => {
-        controller.enqueue({
+        const push = (frame: StreamFrame) => {
+          if (closed) return;
+          controller.enqueue(
+            encoder.encode(
+              `event: ${frame.kind}\ndata: ${JSON.stringify(frame)}\n\n`
+            )
+          );
+        };
+
+        push({
           kind: 'snapshot',
           data: {
             entries: events.snapshot.entries.map(toTranscriptEntry),
             usage: toUsage(events.snapshot.usage),
           },
         });
-
-        const push = (frame: StreamFrame) => {
-          if (closed) return;
-          controller.enqueue(frame);
-        };
 
         void events.start(async (batch) => {
           push({
@@ -207,8 +216,8 @@ export class AgentSession extends DurableObject<Env> {
 
         void events.closed.then((end) => {
           if (closed) return;
-          closed = true;
           push({ kind: 'end', reason: toEndReason(end.reason) });
+          closed = true;
           controller.close();
         });
       },

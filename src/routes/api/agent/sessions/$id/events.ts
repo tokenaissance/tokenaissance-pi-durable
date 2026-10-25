@@ -2,44 +2,42 @@ import { createFileRoute } from '@tanstack/react-router';
 import { sessionGatewayFor } from '@/server/agent/session-gateway';
 
 import { getAuth } from '@/core/auth';
-import type { StreamFrame } from '@/modules/agent/domain';
 import { respErr } from '@/lib/resp';
 
 /**
  * How long one connection may live before the client is asked to reconnect.
- * A rotation bounds how long a single Worker invocation holds a DO stream, and
- * caps how much a half-dead connection can miss.
+ * A rotation bounds how long a single Worker invocation holds a DO stream.
  */
 const ROTATE_MS = 15 * 60 * 1000;
 
 /**
- * Backlog guard. If frames arrive faster than this inside one second, the
- * consumer is not keeping up (slow network, backgrounded tab), so we end with
- * `lag` and let the client reconnect into a fresh snapshot instead of buffering
- * without bound.
+ * Backlog guard: this many host chunks inside one second means the consumer is
+ * not draining (slow network, backgrounded tab), so we end with `lag` and let it
+ * reconnect into a fresh snapshot instead of buffering without bound.
  */
 const LAG_WINDOW_MS = 1_000;
-const LAG_MAX_FRAMES = 500;
+const LAG_MAX_CHUNKS = 500;
 
 const encoder = new TextEncoder();
 
-function encode(frame: StreamFrame): Uint8Array {
+function endFrame(reason: string): Uint8Array {
   return encoder.encode(
-    `event: ${frame.kind}\ndata: ${JSON.stringify(frame)}\n\n`
+    `event: end\ndata: ${JSON.stringify({ kind: 'end', reason })}\n\n`
   );
 }
 
 /**
  * `text/event-stream` for one conversation.
  *
- * The DO hands us a `ReadableStream<StreamFrame>`; this route is a codec plus a
- * supervisor. It never inspects or rewrites frames — `snapshot` still means
- * "rebuild", `batch` "append", `end` "close" on the client.
+ * The DO already emits SSE text as bytes — RPC can only stream bytes, so frame
+ * encoding happens there — which leaves this route a pipe plus a supervisor. It
+ * never parses or rewrites frames: the client still treats `snapshot` as a
+ * rebuild, `batch` as an append and `end` as the close signal.
  *
  * Two end reasons originate *here* rather than in the host (which only emits
  * stopped/cancelled/session_closed/retired/listener_error):
- * - `rotate` — the connection hit ROTATE_MS and should be re-established.
- * - `lag` — frames arrived faster than the consumer drained them.
+ * - `rotate` — the connection hit ROTATE_MS.
+ * - `lag` — chunks arrived faster than the consumer drained them.
  * The client reconnects on both and treats every host reason as final.
  *
  * Same-origin cookie auth: `EventSource` cannot send credentials headers, so the
@@ -67,17 +65,24 @@ async function GET({
   const startedAt = Date.now();
 
   let closed = false;
-  let recentFrames: number[] = [];
+  let recentChunks: number[] = [];
+
+  const closeWith = (
+    controller: ReadableStreamDefaultController<Uint8Array>,
+    reason: string
+  ) => {
+    closed = true;
+    controller.enqueue(endFrame(reason));
+    controller.close();
+    void reader.cancel();
+  };
 
   const body = new ReadableStream<Uint8Array>({
     async pull(controller) {
       if (closed) return;
 
       if (Date.now() - startedAt >= ROTATE_MS) {
-        closed = true;
-        controller.enqueue(encode({ kind: 'end', reason: 'rotate' }));
-        controller.close();
-        await reader.cancel();
+        closeWith(controller, 'rotate');
         return;
       }
 
@@ -85,31 +90,24 @@ async function GET({
         const { value, done } = await reader.read();
         if (closed) return;
         if (done) {
-          // The host closed without an `end` frame (listener retired, session
-          // closed). Tell the client so it stops waiting on a dead stream.
-          closed = true;
-          controller.enqueue(encode({ kind: 'end', reason: 'error' }));
-          controller.close();
+          // The host closed without an `end` frame, so tell the client rather
+          // than leaving it waiting on a dead stream.
+          closeWith(controller, 'error');
           return;
         }
 
         const now = Date.now();
-        recentFrames = recentFrames.filter((at) => now - at < LAG_WINDOW_MS);
-        recentFrames.push(now);
-        if (recentFrames.length > LAG_MAX_FRAMES) {
-          closed = true;
-          controller.enqueue(encode({ kind: 'end', reason: 'lag' }));
-          controller.close();
-          await reader.cancel();
+        recentChunks = recentChunks.filter((at) => now - at < LAG_WINDOW_MS);
+        recentChunks.push(now);
+        if (recentChunks.length > LAG_MAX_CHUNKS) {
+          closeWith(controller, 'lag');
           return;
         }
 
-        controller.enqueue(encode(value));
+        controller.enqueue(value);
       } catch {
         if (closed) return;
-        closed = true;
-        controller.enqueue(encode({ kind: 'end', reason: 'error' }));
-        controller.close();
+        closeWith(controller, 'error');
       }
     },
     async cancel(reason) {
@@ -119,8 +117,8 @@ async function GET({
     },
   });
 
-  // Defence in depth: if the request is aborted while `pull` is awaiting the
-  // host, cancel the reader so the DO stops producing.
+  // Defence in depth: if the request is aborted while `pull` awaits the host,
+  // cancel the reader so the DO stops producing.
   request.signal.addEventListener('abort', () => {
     void reader.cancel('client aborted');
   });

@@ -100,15 +100,17 @@ export interface SessionGateway {
    * Only source of stream frames for client SSE.
    * Adapter (SSE route) converts to HTTP 200 + text/event-stream.
    *
-   * A `ReadableStream`, not an `AsyncIterable`: this call crosses a Durable
-   * Object RPC boundary, which cannot return an async iterator, and the SSE
-   * route wants something it can pipe. Cancelling the stream stops the host
-   * listener.
+   * A byte stream, not a stream of frame objects: this call crosses a Durable
+   * Object RPC boundary, and RPC can only stream bytes. The frames therefore
+   * arrive already encoded as SSE text, which is exactly what the route pipes
+   * and what the browser parses. (Returning `ReadableStream<StreamFrame>`
+   * compiles fine and fails at runtime with "Draining read encountered a value
+   * that cannot be converted to bytes".) Cancelling stops the host listener.
    *
    * DESIGN.md §8.2:
    * - First frame: snapshot (full state)
    * - Subsequent: batches (incremental)
    * - Final: end frame with reason
    */
-  watch(sessionId: string): Promise<ReadableStream<StreamFrame>>;
+  watch(sessionId: string): Promise<ReadableStream<Uint8Array>>;
 }
