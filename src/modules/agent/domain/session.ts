@@ -48,6 +48,12 @@ export type TranscriptEntry =
       timestamp: string;
       text: string;
       toolCalls?: ToolCall[];
+      /**
+       * Set when the host ended the generation in error (bad credentials, a
+       * provider outage, an aborted run). Without it a failed turn renders as
+       * an empty bubble.
+       */
+      error?: string;
     }
   | {
       kind: 'tool-result';

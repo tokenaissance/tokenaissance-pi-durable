@@ -261,3 +261,41 @@ pi_durable_schema, pi_entries, pi_record_ids, pi_submissions, pi_tasks
 
 **仍未通的**：assistant 文本为空，因为本地没有 `CLOUDFLARE_API_KEY` / `CLOUDFLARE_ACCOUNT_ID`，
 generation 以 unanswered 结束。补上这两个变量即可验证完整一轮。
+
+### 5. 完整一轮打通：生成 → 工具 → 容器 → 再生成
+
+用 `AI_PROVIDER=faux`（pi-ai 自带的确定性 provider）绕开缺失的模型凭证：
+
+```
+POST /api/agent/sessions                → {"id":"33"}
+POST /api/agent/sessions/33/messages    → {"accepted":true}
+
+GET  /api/agent/sessions/33/messages    →
+  {"kind":"user",      "text":"prove the sandbox round-trip"}
+  {"kind":"assistant", "text":""}                                  ← 模型决定调工具
+  {"kind":"tool-result","result":"Successfully wrote to probe.txt"} ← 容器里真的写盘
+  {"kind":"assistant", "text":"faux: tool round-trip complete"}     ← 拿到工具结果后再生成
+```
+
+这一条链把以下环节全部串通并验证：
+
+```
+HTTP route → DO RPC → PiHarness generation (pi-ai)
+          → tool intent → ContainerExecutionEnv（我们自己实现）
+          → RPC → Sandbox DO → ctx.container → Files.writeFile
+          → tool result 落库 → 下一轮 generation → 最终回答
+```
+
+**再抓两个真问题（均来自实跑，不是推演）**：
+
+1. faux 脚本只排一步：第一轮生成消费掉后，工具轮之后的第二次生成报
+   `No more faux responses queued`，assistant 变成错误。修法是脚本在返回前
+   `appendResponses([self])` 自我续队。
+2. `stopReason: "error"` + `errorMessage` 被映射层丢掉 —— 生成失败在 UI 上只是一个空气泡。
+   已在 domain 的 assistant entry 增加可选 `error`，映射层从 message 上取，页面渲染成红框。
+
+### 6. 仍未验证的
+
+- 真实模型（`CLOUDFLARE_API_KEY` + `CLOUDFLARE_ACCOUNT_ID` 或换成其他 provider）走通一轮
+- `read` / `edit` / `bash` 四个工具的其余三个（本轮只跑了 `write`）
+- 浏览器端 SSE 实际连线（`fetch` 流 + `setQueryData`）——路由层已冒烟，页面层未点开

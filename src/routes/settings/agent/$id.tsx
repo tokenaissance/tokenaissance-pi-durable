@@ -48,6 +48,16 @@ function AgentSessionPage() {
           ) : null}
 
           {view.entries.map((entry, index) => {
+            if (entry.kind === 'assistant' && entry.error) {
+              return (
+                <div
+                  key={`err-${index}`}
+                  className="max-w-[80%] rounded-lg bg-red-50 px-3 py-2 text-sm text-red-800"
+                >
+                  {entry.error}
+                </div>
+              );
+            }
             if (entry.kind === 'user' || entry.kind === 'assistant') {
               const isUser = entry.kind === 'user';
               return (

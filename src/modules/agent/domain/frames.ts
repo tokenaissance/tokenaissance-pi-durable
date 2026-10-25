@@ -51,8 +51,15 @@ export function toTranscriptEntry(entry: {
   switch (entry.kind) {
     case 'pi.user':
       return { kind: 'user', timestamp, text };
-    case 'pi.assistant':
-      return { kind: 'assistant', timestamp, text };
+    case 'pi.assistant': {
+      const failure = assistantError(messages);
+      return {
+        kind: 'assistant',
+        timestamp,
+        text,
+        ...(failure ? { error: failure } : {}),
+      };
+    }
     case 'pi.system':
       return { kind: 'system', timestamp, message: text };
     case 'pi.reset':
@@ -86,6 +93,19 @@ function messageText(message: unknown): string {
       return '';
     })
     .join('');
+}
+
+/** A failed generation records `stopReason: 'error'` plus a human reason. */
+function assistantError(messages: unknown[]): string | undefined {
+  for (const message of messages) {
+    const record = message as { stopReason?: unknown; errorMessage?: unknown };
+    if (record?.stopReason === 'error') {
+      return typeof record.errorMessage === 'string' && record.errorMessage
+        ? record.errorMessage
+        : 'Generation failed';
+    }
+  }
+  return undefined;
 }
 
 /** First numeric `timestamp` (ms) among the messages, as ISO. */
