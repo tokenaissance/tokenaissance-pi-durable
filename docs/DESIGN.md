@@ -221,7 +221,7 @@ prepare ──(threshold=blocking / overflow)──► waiting(on:[compaction �
 ### 8.1 端点
 
 ```
-GET /api/sessions/:sid/events?since=<lastEventId>
+GET /api/agent/sessions/:sid/events?since=<lastEventId>
 Authorization: Bearer <token>
 Accept: text/event-stream
 ```
@@ -372,18 +372,18 @@ CMD ["sleep", "infinity"]
 
 ## 11. API
 
-| 方法 & 路径                       | 语义                                                                | 返回                          |
-| --------------------------------- | ------------------------------------------------------------------- | ----------------------------- |
-| `GET /api/sessions`               | 列表                                                                | `PiSessionInfo[]`             |
-| `POST /api/sessions`              | 新建                                                                | `{id}`                        |
-| `POST /api/sessions/:sid/fork`    | 从某会话分叉                                                        | `{id}`                        |
-| `POST /api/sessions/:sid/prompt`  | `{text, operationId, whenBusy?: "followUp" \| "steer"}`             | `202 {accepted, operationId}` |
-| `POST /api/sessions/:sid/steer`   | 运行中插话                                                          | `202`                         |
-| `POST /api/sessions/:sid/abort`   | `{operationId?}`；带 id 时若已 placed 会升级为整会话中止（见 11.1） | `{aborted:boolean}`           |
-| `GET /api/sessions/:sid/messages` | 转录                                                                | `EntryRecord[]`               |
-| `GET /api/sessions/:sid/events`   | SSE                                                                 | `text/event-stream`           |
-| `POST /api/sessions/:sid/model`   | `{provider,id}`                                                     | `204`                         |
-| `POST /api/sessions/:sid/reset`   | `{handoff?}`                                                        | `204`                         |
+| 方法 & 路径                             | 语义                                                                | 返回                          |
+| --------------------------------------- | ------------------------------------------------------------------- | ----------------------------- |
+| `GET /api/agent/sessions`               | 列表                                                                | `PiSessionInfo[]`             |
+| `POST /api/agent/sessions`              | 新建                                                                | `{id}`                        |
+| `POST /api/agent/sessions/:sid/fork`    | 从某会话分叉                                                        | `{id}`                        |
+| `POST /api/agent/sessions/:sid/prompt`  | `{text, operationId, whenBusy?: "followUp" \| "steer"}`             | `202 {accepted, operationId}` |
+| `POST /api/agent/sessions/:sid/steer`   | 运行中插话                                                          | `202`                         |
+| `POST /api/agent/sessions/:sid/abort`   | `{operationId?}`；带 id 时若已 placed 会升级为整会话中止（见 11.1） | `{aborted:boolean}`           |
+| `GET /api/agent/sessions/:sid/messages` | 转录                                                                | `EntryRecord[]`               |
+| `GET /api/agent/sessions/:sid/events`   | SSE                                                                 | `text/event-stream`           |
+| `POST /api/agent/sessions/:sid/model`   | `{provider,id}`                                                     | `204`                         |
+| `POST /api/agent/sessions/:sid/reset`   | `{handoff?}`                                                        | `204`                         |
 
 ### 11.1 语义细节（按 `pi@v1.1.0` + `agents@0.28.0` 源码核对）
 
