@@ -133,12 +133,22 @@ export function applyFrame(view: AgentView, frame: StreamFrame): AgentView {
       let { entries, live } = view;
       for (const event of frame.data) {
         switch (event.type) {
-          case 'entry_appended': {
+          case 'entry_appended':
+          case 'message_end': {
+            // pi announces a committed entry as `message_end` (the payload
+            // carries the entry) and, for entries that are not messages, as
+            // `entry_appended`. A batch never contains `entry_appended` for a
+            // message, so handling only that event leaves the live view frozen
+            // even though the frames arrive.
             const entry = (event.payload as { entry?: unknown }).entry;
-            if (entry)
-              entries = [...entries, toTranscriptEntry(entry as never)];
-            // The committed entry replaces whatever streamed for it.
-            live = '';
+            if (entry) {
+              entries = appendUnique(
+                entries,
+                toTranscriptEntry(entry as never)
+              );
+              // The committed entry replaces whatever streamed for it.
+              live = '';
+            }
             break;
           }
           case 'message_update': {
@@ -169,6 +179,39 @@ export function applyFrame(view: AgentView, frame: StreamFrame): AgentView {
 
     case 'end':
       return view;
+  }
+}
+
+/**
+ * Append unless an identical entry is already present.
+ *
+ * A reconnect replays a snapshot and then resumes batches, so the same commit
+ * can be seen twice; without this the conversation grows duplicate bubbles.
+ * Entries carry no id in this projection, and pi never writes two different
+ * entries with the same kind, timestamp and body.
+ */
+function appendUnique(
+  entries: TranscriptEntry[],
+  entry: TranscriptEntry
+): TranscriptEntry[] {
+  const same = (a: TranscriptEntry, b: TranscriptEntry) =>
+    a.kind === b.kind && a.timestamp === b.timestamp && bodyOf(a) === bodyOf(b);
+  return entries.some((existing) => same(existing, entry))
+    ? entries
+    : [...entries, entry];
+}
+
+function bodyOf(entry: TranscriptEntry): string {
+  switch (entry.kind) {
+    case 'user':
+    case 'assistant':
+      return entry.text;
+    case 'system':
+      return entry.message;
+    case 'tool-result':
+      return entry.result;
+    case 'reset':
+      return entry.handoff ?? '';
   }
 }
 

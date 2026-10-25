@@ -21,8 +21,11 @@ export const agentViewQueryOptions = (id: string) =>
     },
     // Staleness is driven by stream frames, not by refetching: a refetch here
     // would fight the stream for ownership of the same data.
+    //
+    // No `initialData`: TanStack treats initial data as fresh for `staleTime`,
+    // and with Infinity that means the queryFn never runs and the transcript
+    // stays empty forever. The empty view is a render fallback instead.
     staleTime: Infinity,
-    initialData: emptyView,
   });
 
 export function useAgentView(id: string): AgentView {
