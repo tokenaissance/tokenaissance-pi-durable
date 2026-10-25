@@ -244,7 +244,7 @@ queryClient.setQueryData(agentKeys.detail(id), (prev) =>
 | SSE 鉴权 | 同源 cookie（`fetch` + `credentials: 'include'`，不用 `EventSource`），禁跨域                                                                                                                                |
 | 错误信封 | 统一 `respData(data, init)` / `respErr(msg, init)`；模板的 `respJson` 接受 `ResponseInit`，所以状态码要显式传                                                                                                |
 | 状态码   | `202` 受理；`200 {ok:true}` 用于 model/reset（**不要用 204**：模板 `api-client` 固定 `res.json()`，空体会被当成错误）；`400` 校验失败；`401` 未登录；`404` 非本人会话；`413` 超 32KB（按字节判）；`429` 限流 |
-| Bearer   | 脚本/CLI 可选 `Authorization: Bearer <token>` → 服务端映射 userId；模板 `validateAdminKey` 校验的是 **admin API key**（RBAC），不是用户 token，别直接复用                                                    |
+| Bearer   | **M3 再做**：脚本/CLI 需要 per-user token（复用 `apikey` 表），服务端映射 userId；**不复用** admin `validateAdminKey`，也不设单一 `ACCESS_TOKEN`                                                             |
 | SSE      | 默认同源 cookie（`fetch` + `credentials: 'include'`）；`EventSource` 带不了自定义头，不用                                                                                                                    |
 
 ---
