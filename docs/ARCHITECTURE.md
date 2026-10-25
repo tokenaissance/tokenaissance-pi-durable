@@ -72,12 +72,12 @@ export { Sandbox } from './src/core/agent-runtime/sandbox';
 
 ## 3. 四层映射（对齐模板现状）
 
-| 层                       | 目录                                                                                                                                  | 内容                                                                                                               | 允许依赖                               |
-| ------------------------ | ------------------------------------------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------ | -------------------------------------- |
-| **Entities**             | `src/modules/agent/domain/`                                                                                                           | `SessionSummary`、`TranscriptEntry`、`StreamFrame`、`ToolCall`、`Usage`；不变量（`queued/placed/done/unanswered`） | 无（纯 TS）                            |
-| **Use Cases**            | `src/modules/agent/use-cases/`                                                                                                        | `submitPrompt`、`abortSession`、`listSessions`、`forkSession`、`readTranscript`                                    | 只依赖 `domain` + `ports`              |
-| **Interface Adapters**   | `src/server/agent/`（API route 的编排 + gateway 实现）、`src/hooks/agent/`（Query keys/queries/mutations）、`src/routes/api/agent/**` | `SessionGateway` 实现、SSE 帧映射                                                                                  | ports + domain + api-client + TanStack |
-| **Frameworks & Drivers** | `src/core/agent-runtime/`、`src/core/{auth,db}`、`src/server.ts`、`exports.cloudflare.ts`                                             | TanStack Start/Nitro、better-auth、Drizzle、DO、PiHarness、Sandbox、pi-ai                                          | 任意                                   |
+| 层                       | 目录                                                                                                                                  | 内容                                                                                                               | 允许依赖                                                                                        |
+| ------------------------ | ------------------------------------------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------ | ----------------------------------------------------------------------------------------------- |
+| **Entities**             | `src/modules/agent/domain/`                                                                                                           | `SessionSummary`、`TranscriptEntry`、`StreamFrame`、`ToolCall`、`Usage`；不变量（`queued/placed/done/unanswered`） | 无（纯 TS）                                                                                     |
+| **Use Cases**            | `src/modules/agent/use-cases/`                                                                                                        | `submitPrompt`、`abortSession`、`listSessions`、`forkSession`、`readTranscript`                                    | 只依赖 `domain` + `ports`                                                                       |
+| **Interface Adapters**   | `src/server/agent/`（API route 的编排 + gateway 实现）、`src/hooks/agent/`（Query keys/queries/mutations）、`src/routes/api/agent/**` | `SessionGateway` 实现、SSE 帧映射                                                                                  | ports + domain + api-client + TanStack + `@/core`（**仅组合根**：注入 DO 命名空间与 `getAuth`） |
+| **Frameworks & Drivers** | `src/core/agent-runtime/`、`src/core/{auth,db}`、`src/server.ts`、`exports.cloudflare.ts`                                             | TanStack Start/Nitro、better-auth、Drizzle、DO、PiHarness、Sandbox、pi-ai                                          | 任意                                                                                            |
 
 **模板约束（AGENTS.md）**：
 
@@ -104,7 +104,7 @@ src/server/agent/**  ──►  src/modules/agent/use-cases  ──►  src/modu
 1. `domain` 不 import 任何外部包；
 2. `use-cases` 不 import `cloudflare:workers`、`@cloudflare/sandbox`、`drizzle-orm`、`react-query`；
 3. `hooks/agent` 不 import `core/agent-runtime`（只经 API route 拿数据）；
-4. `core/agent-runtime` 只被 `src/server/agent/adapters` 与 `exports.cloudflare.ts` 引用，不被 modules 反向依赖。
+4. `core/agent-runtime` 只被 **`src/server/agent/adapters`（组合根）** 与 `exports.cloudflare.ts` 引用；组合根允许 import `@/core`，但 use-case 层不行。
 
 ---
 
@@ -185,9 +185,7 @@ export function getRouter() {
     defaultPreload: 'intent',
     defaultPreloadStaleTime: 0, // 交给 Query 的 staleTime，避免双重缓存
     scrollRestoration: true,
-    rewrite: {
-      /* 保留模板现有 paraglide rewrite */
-    } as never,
+    // rewrite / defaultPreload 等其余项**保持模板原样**（模板的 paraglide rewrite 不能删）
   });
   setupRouterSsrQueryIntegration({ router, queryClient });
   return router;
@@ -234,16 +232,19 @@ queryClient.setQueryData(agentKeys.detail(id), (prev) =>
 
 ## 8. 鉴权与安全（复用模板能力）
 
-| 项       | 做法                                                                                                                      |
-| -------- | ------------------------------------------------------------------------------------------------------------------------- |
-| 身份来源 | **只从会话取**：`getAuth().api.getSession({ headers: request.headers })` → `session.user.id`；**绝不接受客户端传 userId** |
-| DO 定位  | `env.SESSION.getByName(userId)`；DO 名不下发前端                                                                          |
-| 归属校验 | 列表来自 `sessions.list()`；单会话操作前校验归属，不属于返回 404                                                          |
-| 变更保护 | 非 GET 复用 `checkSessionOrigin`（`src/server/admin/auth.ts` 的模式）                                                     |
-| 输入校验 | zod：`text.max(32_000)`、`operationId.uuid()`、`sessionId` 限长；API route 里 parse 失败返回 `respErr`                    |
-| 限流     | `enforceMinIntervalRateLimit`（模板 `@/lib/rate-limit`）：先按 IP，再按 `session.user.id`                                 |
-| SSE 鉴权 | 同源 cookie（`fetch` + `credentials: 'include'`，不用 `EventSource`），禁跨域                                             |
-| 错误信封 | 统一 `respData` / `respErr`，前端 `api-client` 抛 `ApiError`                                                              |
+| 项       | 做法                                                                                                                                                                                                              |
+| -------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| 身份来源 | **只从会话取**：`getAuth().api.getSession({ headers: request.headers })` → `session.user.id`；**绝不接受客户端传 userId**                                                                                         |
+| DO 定位  | `env.SESSION.getByName(userId)`；DO 名不下发前端                                                                                                                                                                  |
+| 归属校验 | 列表来自 `sessions.list()`；单会话操作前校验归属，不属于返回 404                                                                                                                                                  |
+| 变更保护 | 非 GET 复用 `checkSessionOrigin`（`src/server/admin/auth.ts` 的模式）                                                                                                                                             |
+| 输入校验 | zod：`text.max(32_000)`、`operationId.uuid()`、`sessionId` 限长；API route 里 parse 失败返回 `respErr`                                                                                                            |
+| 限流     | `enforceMinIntervalRateLimit`（模板 `@/lib/rate-limit`）：先按 IP，再按 `session.user.id`                                                                                                                         |
+| SSE 鉴权 | 同源 cookie（`fetch` + `credentials: 'include'`，不用 `EventSource`），禁跨域                                                                                                                                     |
+| 错误信封 | 统一 `respData(data, init)` / `respErr(msg, init)`；模板的 `respJson` 接受 `ResponseInit`，所以状态码要显式传                                                                                                     |
+| 状态码   | `202` 受理；`204` 无内容（model/reset 用 `new Response(null, { status: 204 })`，**不能用 `respData`**，`Response.json` 配 204 会抛错）；`400` 校验失败；`401` 未登录；`404` 非本人会话；`413` 超 32KB；`429` 限流 |
+| Bearer   | 脚本/CLI 可选 `Authorization: Bearer <token>` → 服务端映射 userId；模板 `validateAdminKey` 校验的是 **admin API key**（RBAC），不是用户 token，别直接复用                                                         |
+| SSE      | 默认同源 cookie（`fetch` + `credentials: 'include'`）；`EventSource` 带不了自定义头，不用                                                                                                                         |
 
 ---
 
@@ -261,20 +262,30 @@ queryClient.setQueryData(agentKeys.detail(id), (prev) =>
 
 ---
 
-## 10. 最小代码样例（可运行，≤50 行）
+## 10. 最小代码样例（≤50 行）
 
 ```ts
-// ── Use Case（modules/agent/use-cases/submit-prompt.ts）───
+// ── Use Case（modules/agent/use-cases/submit-prompt.ts）──
 
-// ── API Route（routes/api/agent/sessions/$id/prompt.ts）───
+// ── API Route（routes/api/agent/sessions/$id/prompt.ts）──
 import { createFileRoute } from '@tanstack/react-router';
 import { z } from 'zod';
 
-// ── Adapter（server/agent/adapters/session-gateway.ts）────
+import { getAuth } from '@/core/auth';
+// ── Adapter（server/agent/adapters/session-gateway.ts）───
 import type { SessionGateway } from '@/modules/agent/ports/session-gateway';
 import { respData, respErr } from '@/lib/resp';
 
 import type { SessionGateway } from '../ports/session-gateway';
+
+// ── Port（modules/agent/ports/session-gateway.ts）─────────
+export interface SessionGateway {
+  submit(i: {
+    sessionId: string;
+    text: string;
+    operationId: string;
+  }): Promise<{ accepted: boolean }>;
+}
 
 export async function submitPrompt(
   deps: { gateway: SessionGateway },
@@ -285,16 +296,10 @@ export async function submitPrompt(
   return deps.gateway.submit({ ...input, text });
 }
 
-export function createSessionGateway(
-  env: { SESSION: DurableObjectNamespace<AgentSession> },
-  userId: string
-): SessionGateway {
+export function createSessionGateway(env: Env, userId: string): SessionGateway {
   const stub = () => env.SESSION.getByName(userId);
-  return {
-    submit: (i) => stub().submit(i), // 同进程 RPC，无 HTTP
-    list: () => stub().list(),
-    // …其余按 §5 的接口补齐
-  } as SessionGateway;
+  // DO 的 RPC 方法名以 DESIGN §4.1 为准，不是这里的 submit
+  return { submit: (i) => stub().prompt(i) };
 }
 
 const Body = z.object({
@@ -309,40 +314,26 @@ export const Route = createFileRoute('/api/agent/sessions/$id/prompt')({
         const session = await getAuth().api.getSession({
           headers: request.headers,
         });
-        if (!session?.user) return respErr('Unauthorized');
+        if (!session?.user) return respErr('Unauthorized', { status: 401 });
         const parsed = Body.safeParse(await request.json());
-        if (!parsed.success) return respErr('Invalid input');
-        const gateway = createSessionGateway(
-          await getBindings(),
-          session.user.id
-        );
+        if (!parsed.success) return respErr('Invalid input', { status: 400 });
+        // env：Cloudflare 下用 `import { env } from 'cloudflare:workers'`（模板 __CF_ENV__ 亦可）
+        const gateway = createSessionGateway(env, session.user.id);
         return respData(
           await submitPrompt(
             { gateway },
             { sessionId: params.id, ...parsed.data }
-          )
+          ),
+          { status: 202 }
         );
       },
     },
   },
 });
-
-// ── Hook（hooks/agent/mutations.ts）───────────────────────
-export function useSubmitPrompt(sessionId: string) {
-  const qc = useQueryClient();
-  return useMutation({
-    mutationFn: (text: string) =>
-      apiPost(`/api/agent/sessions/${sessionId}/prompt`, {
-        text,
-        operationId: crypto.randomUUID(),
-      }),
-    onSuccess: () =>
-      qc.invalidateQueries({ queryKey: agentKeys.detail(sessionId) }),
-  });
-}
 ```
 
----
+> `204` 端点（`model` / `reset`）返回 `new Response(null, { status: 204 })`；其余成功一律 `respData`。
+> `hooks/agent/mutations.ts` 用 `apiPost` 调上面的 route，成功后 `invalidateQueries({ queryKey: agentKeys.detail(id) })`。
 
 ## 11. 反过度设计判定（Musk 五步）
 

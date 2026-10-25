@@ -222,17 +222,18 @@ prepare ──(threshold=blocking / overflow)──► waiting(on:[compaction �
 
 ```
 GET /api/agent/sessions/:sid/events?since=<lastEventId>
-Authorization: Bearer <token>
+Cookie: <better-auth 会话>            # 默认；同源 fetch + credentials:'include'
+# 脚本/CLI 可选：Authorization: Bearer <token>（服务端映射到 userId）
 Accept: text/event-stream
 ```
 
 ### 8.2 帧格式（与宿主事件一一对应）
 
-| SSE event  | data                                                                      | 来源                        |
-| ---------- | ------------------------------------------------------------------------- | --------------------------- |
-| `snapshot` | `{entries, run, generation, tools, compactions, inbox, agent, usage}`     | `AgentEventStream.snapshot` |
-| `batch`    | `AgentEvent[]`（`message_update`、`tool_execution_*`、`entry_appended`…） | `start(listener)`           |
-| `end`      | `{reason}`                                                                | `run_end` / `stop()` / 超时 |
+| SSE event  | data                                                                      | 来源                                                                                     |
+| ---------- | ------------------------------------------------------------------------- | ---------------------------------------------------------------------------------------- |
+| `snapshot` | `{entries, run, generation, tools, compactions, inbox, agent, usage}`     | `AgentEventStream.snapshot`                                                              |
+| `batch`    | `AgentEvent[]`（`message_update`、`tool_execution_*`、`entry_appended`…） | `start(listener)`                                                                        |
+| `end`      | `{reason}`                                                                | `stop()` / `rotate` / `lag` / 超时（**`run_end` 不是 end 原因**，它是 `batch` 里的事件） |
 
 客户端规则：收到 `snapshot` **丢弃并重建**本地视图；`batch` 增量追加；`end` 收尾。
 
@@ -417,8 +418,9 @@ CMD ["sleep", "infinity"]
 
 ```
 wrangler.jsonc
-  ├─ durable_objects: SESSION(AgentSession) / migrations v1 new_sqlite_classes
-  ├─ containers: SANDBOX(@cloudflare/sandbox)
+  ├─ durable_objects: SESSION(AgentSession) / SANDBOX(Sandbox)
+  ├─ migrations v1 new_sqlite_classes: ["AgentSession", "Sandbox"]
+  ├─ containers: SANDBOX(Sandbox)   # 自写 DO，内部 this.ctx.container；不是 @cloudflare/sandbox 的类
   ├─ vars: PROVIDER / MODEL / FALLBACK_VFS=false
   └─ secrets: ACCESS_TOKEN / OPENAI_API_KEY | ANTHROPIC_API_KEY
 ```
