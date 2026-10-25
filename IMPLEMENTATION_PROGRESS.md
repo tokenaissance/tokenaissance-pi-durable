@@ -115,3 +115,43 @@ wrapper 被杀、子进程仍在）。`pgrep -fl pnpm` 找到并用 `kill` 清�
 | --------------------------------- | ------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
 | M2 容器层（已实测）               | `AeaaxTJiI58` | 追加"校正（实施核对）"块：sandbox 1.0 不导出 DO 类；Files 实名（无 `listDir`，是 `readDirectory`）；读无 Range；工具改用 pi 的 ExecutionEnv；wrangler 的 `images`/`cpu_ms`/dockerfile 路径三条事实 |
 | 四层 × TanStack 落位（单 Worker） | `6s76gV9tF2K` | `ToolRuntime` 框 → `ExecutionEnv（pi 自带）`；`agent-runtime/tools.ts` → `sandbox-env.ts`；`implements（同进程 RPC）` → `跨 DO RPC`；底部加校正说明                                                |
+
+---
+
+## ✅ 第 4 步：Interface Adapters（routes + hooks + SSR Query）
+
+| 文件                                                       | 内容                                                                                                                                                  |
+| ---------------------------------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `src/router.tsx`                                           | `context: { queryClient }` + `setupRouterSsrQueryIntegration`；`defaultPreloadStaleTime: 0`（预加载只温缓存，不另存一份）；paraglide rewrite 原样保留 |
+| `src/routes/__root.tsx`                                    | `createRootRouteWithContext<{ queryClient }>`，Provider 改用 `Route.useRouteContext()`，不再自己 `getQueryClient()`                                   |
+| `src/server/agent/session-gateway.ts`                      | 组合根：从 `globalThis.__CF_ENV__`（`src/server.ts` 的既有约定）取 `SESSION`，`idFromName(userId).get()`；缺绑定时给可读错误                          |
+| `src/routes/api/agent/sessions.ts`                         | GET 列表 / POST 新建                                                                                                                                  |
+| `src/routes/api/agent/sessions/$id/messages.ts`            | GET 转录 / POST 提交（`operationId` 必填，缺失即 400）                                                                                                |
+| `src/routes/api/agent/sessions/$id/abort.ts`               | POST 中止单个操作或整会话                                                                                                                             |
+| `src/routes/api/agent/sessions/$id/events.ts`              | SSE 编解码：`ReadableStream<StreamFrame>` → 每帧一个 `event:`；`request.signal` 中止时 cancel 掉宿主 listener                                         |
+| `src/hooks/agent-keys.ts`                                  | key 工厂（`['agent','sessions']` / `['agent','messages',id]`）                                                                                        |
+| `src/hooks/use-agent-sessions.ts` / `use-agent-session.ts` | `queryOptions`（loader 与组件共用定义）；转录 `staleTime: Infinity`，因为数据由流驱动、refetch 会和流抢所有权                                         |
+| `src/hooks/use-agent-mutations.ts`                         | create / submit / abort；submit 用 `getUuid()` 生成 `operationId` 保证重试幂等，且不失效任何 key（转录由流写）                                        |
+
+### 这一步踩到的真实版本坑（已修）
+
+`@tanstack/react-router-ssr-query@1.167.3` 的 peer 要求是
+`query-core >= 5.102` + `react-router >= 1.170.33`，而模板是 query `5.101` / router `1.170.11`
+→ 构建直接报 `"dehydrateQuery" is not exported by @tanstack/query-core`。
+处置：`ssr-query` 订到 `1.167.2`（peer 只要求 router `>=1.127.0`），`react-query` +
+`react-query-devtools` 升到 `^5.104.5`。**注意**：光升 query 不够，光降 ssr-query 也不够，
+两个条件必须同时满足。
+
+### 验证
+
+`tsc --noEmit` 0 error；`pnpm build` 通过；`pnpm cf:build` 通过，bundle 仍导出
+`AgentSession` / `Sandbox` / default。
+
+### 尚未做（第 5 步及以后）
+
+- 页面层：会话列表页 / 对话页 + SSE 消费（`fetch` + `credentials:'include'`，不用 `EventSource`），
+  帧经 `queryClient.setQueryData(agentKeys.messages(id), applyFrames)` 写入
+- SSE 层的 `rotate`（15 分钟轮换）/ `lag`（积压超限）+ 退避重连（0.5s ×2，上限 8s 带抖动）
+- 每用户最多 2 条连接的限制与 UI 提示
+- 会话列表的真实元数据：现在 `SessionSummary` 的 `title/createdAt/updatedAt/messageCount`
+  是占位值（宿主 `PiSessionInfo` 只给 `id/parent/busy`），需要从 entries 派生或加一张映射表
