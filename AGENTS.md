@@ -125,6 +125,8 @@ Key entry files:
 - `src/router.tsx` — exports `getRouter`; its `rewrite` runs Paraglide `deLocalizeUrl`/`localizeUrl` so routes stay locale-free while URLs gain the `/zh` prefix.
 - `src/routes/__root.tsx` — HTML shell (`QueryClientProvider` + `ReactQueryDevtools` in dev, fonts via `@fontsource` + a Google Fonts `<link>` for Noto Serif SC, `ThemeProvider`/`Toaster`/`GoogleOneTap`/`Analytics`, hreflang `<link>`s, `notFoundComponent`).
 - `src/routeTree.gen.ts` — generated; never edit by hand.
+- `docs/ARCHITECTURE.md` — **source of truth for the agent architecture**: four-layer layout, Ports, TanStack placement, auth and SSE contract. Read it before changing anything under `src/core/agent-runtime/`, `src/modules/agent/`, `src/hooks/agent/` or `src/routes/api/agent/`.
+- `docs/DESIGN.md` — runtime protocol and acceptance: pi-durable hosting, SSE frames, tool execution semantics, the 17-item checklist and the verification ledger.
 
 ## Module System
 
