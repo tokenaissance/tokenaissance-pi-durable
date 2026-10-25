@@ -1,9 +1,9 @@
 /// <reference types="vite/client" />
 import type { ReactNode } from 'react';
-import { QueryClientProvider } from '@tanstack/react-query';
+import { QueryClientProvider, type QueryClient } from '@tanstack/react-query';
 import { ReactQueryDevtools } from '@tanstack/react-query-devtools';
 import {
-  createRootRoute,
+  createRootRouteWithContext,
   HeadContent,
   Outlet,
   Scripts,
@@ -27,7 +27,6 @@ import {
   THEME_COOKIE,
 } from '@/config/appearance';
 import { parseCookieConsent } from '@/lib/cookie-consent';
-import { getQueryClient } from '@/lib/query-client';
 import { getLocale, locales, localizeUrl } from '@/paraglide/runtime.js';
 import { useAppearance } from '@/hooks/use-appearance';
 import { useCookieConsent } from '@/hooks/use-cookie-consent';
@@ -117,7 +116,9 @@ const getAnalyticsConfigs = createServerFn().handler(async () => {
   };
 });
 
-export const Route = createRootRoute({
+export const Route = createRootRouteWithContext<{
+  queryClient: QueryClient;
+}>()({
   loader: () => getAnalyticsConfigs(),
   head: () => {
     // head() runs on the SSR server AND again on the client during hydration.
@@ -160,9 +161,12 @@ function RootComponent() {
   const consent = useCookieConsent(analytics?.cookieConsent ?? null);
   // With the banner on, ad scripts wait for an explicit "accept".
   const adsAllowed = !consentEnabled || consent === 'accepted';
+  // The router owns the client (created in getRouter); reading it from context
+  // keeps SSR and hydration on one instance instead of two.
+  const { queryClient } = Route.useRouteContext();
 
   return (
-    <QueryClientProvider client={getQueryClient()}>
+    <QueryClientProvider client={queryClient}>
       <ThemeProvider
         attribute="class"
         defaultTheme={analytics?.colorMode ?? DEFAULT_COLOR_MODE}
