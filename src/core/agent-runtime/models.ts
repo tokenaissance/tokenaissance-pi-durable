@@ -12,7 +12,11 @@
 
 import {
   createModels,
+  fauxAssistantMessage,
+  fauxProvider,
+  fauxToolCall,
   type AuthContext,
+  type FauxResponseStep,
   type Models,
 } from '@earendil-works/pi-ai';
 import { cloudflareWorkersAIProvider } from '@earendil-works/pi-ai/providers/cloudflare-workers-ai';
@@ -23,6 +27,19 @@ import type { AgentSessionEnv } from './env';
 export const DEFAULT_MODEL_ID = '@cf/meta/llama-3.3-70b-instruct-fp8-fast';
 
 export const MODEL_PROVIDER_ID = 'cloudflare-workers-ai';
+
+/**
+ * The deterministic provider used when `AI_PROVIDER=faux`.
+ *
+ * It exists so the whole loop — generation, a tool intent, the sandbox, the
+ * tool result, the follow-up generation — can be exercised on a machine with no
+ * model credentials. It is never selected unless the operator asks for it.
+ */
+export const FAUX_PROVIDER_ID = 'faux';
+export const FAUX_MODEL_ID = 'faux-deterministic';
+
+/** Marker file the faux script reads to prove the sandbox round-trip. */
+const FAUX_PROBE_PATH = 'probe.txt';
 
 export interface ModelRef {
   readonly provider: string;
@@ -51,11 +68,47 @@ export function createAuthContext(env: AgentSessionEnv): AuthContext {
  */
 export function createWorkerModels(env: AgentSessionEnv): Models {
   const models = createModels({ authContext: createAuthContext(env) });
+
+  if (env.AI_PROVIDER === FAUX_PROVIDER_ID) {
+    const faux = fauxProvider({
+      provider: FAUX_PROVIDER_ID,
+      models: [{ id: FAUX_MODEL_ID, name: 'Faux deterministic model' }],
+    });
+    // A queued factory is consumed by the generation that calls it, so it
+    // re-arms itself before answering — otherwise a second generation (the one
+    // after a tool round) finds an empty queue and fails with
+    // "No more faux responses queued".
+    const script: FauxResponseStep = (context) => {
+      faux.appendResponses([script]);
+      // pi-ai hands the assembled transcript: a `toolResult` role exists once
+      // the sandbox has run the tool, which is how the script knows to answer.
+      const sawToolResult = context.messages.some(
+        (message) => message.role === 'toolResult'
+      );
+      if (!sawToolResult) {
+        return fauxAssistantMessage(
+          fauxToolCall('write', {
+            path: FAUX_PROBE_PATH,
+            content: 'sandbox round-trip ok',
+          }),
+          { stopReason: 'toolUse' }
+        );
+      }
+      return fauxAssistantMessage('faux: tool round-trip complete');
+    };
+    faux.setResponses([script]);
+    models.setProvider(faux.provider);
+    return models;
+  }
+
   models.setProvider(cloudflareWorkersAIProvider());
   return models;
 }
 
 /** The model a new session starts with (DESIGN.md §4.1 `defaults.model`). */
 export function defaultModel(env: AgentSessionEnv): ModelRef {
+  if (env.AI_PROVIDER === FAUX_PROVIDER_ID) {
+    return { provider: FAUX_PROVIDER_ID, id: FAUX_MODEL_ID };
+  }
   return { provider: MODEL_PROVIDER_ID, id: env.AI_MODEL ?? DEFAULT_MODEL_ID };
 }

@@ -24,6 +24,12 @@ export interface AgentSessionEnv extends SandboxEnv {
   readonly CLOUDFLARE_ACCOUNT_ID?: string;
   /** Model id on `cloudflare-workers-ai`; the default below is the fallback. */
   readonly AI_MODEL?: string;
+  /**
+   * `faux` swaps in pi-ai's deterministic provider so the generation + tool
+   * loop can be verified without model credentials. Anything else (or unset)
+   * uses Cloudflare Workers AI.
+   */
+  readonly AI_PROVIDER?: string;
 }
 
 /**
