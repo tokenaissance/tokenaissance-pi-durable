@@ -157,6 +157,11 @@ export class ContainerExecutionEnv implements ExecutionEnv {
   /**
    * Positional reads over a whole-file fetch: the container host has no Range
    * support, so `read()` slices what `readFile` already returned.
+   *
+   * `scanLines` is not optional decoration — pi's read tool derives every byte
+   * range it later reads from it (selection start and end, first-line length,
+   * total line count). A made-up shape makes the tool compute garbage offsets
+   * and fail with an unrelated-looking error.
    */
   async openBinaryReader(
     path: string,
@@ -165,14 +170,24 @@ export class ContainerExecutionEnv implements ExecutionEnv {
   ): Promise<Result<BinaryReader, FileError>> {
     const info = await this.fileInfo(path, context);
     if (!info.ok) return info;
+
+    const load = async (): Promise<Result<Uint8Array, FileError>> =>
+      this.readBytes(path);
+
     return ok({
       info: async () => info,
-      read: async (offset: number, length: number) => {
-        const read = await this.readBytes(path);
-        if (!read.ok) return read;
-        return ok(read.value.slice(offset, offset + length));
+      read: async (position: number, length: number) => {
+        const loaded = await load();
+        if (!loaded.ok) return loaded;
+        const from = Math.max(0, Math.trunc(position) || 0);
+        const to = Math.max(from, from + Math.max(0, Math.trunc(length) || 0));
+        return ok(loaded.value.slice(from, to));
       },
-      scanLines: async () => ok({ lines: [], truncated: false } as never),
+      scanLines: async (options: { startLine: number; endLine?: number }) => {
+        const loaded = await load();
+        if (!loaded.ok) return loaded;
+        return ok(scanLines(loaded.value, options));
+      },
       close: async () => {},
     } as unknown as BinaryReader);
   }
@@ -453,4 +468,58 @@ function normalize(path: string): string {
     out.push(segment);
   }
   return `/${out.join('/')}`;
+}
+
+/**
+ * Locate a line selection in a byte buffer using pi's own conventions:
+ * `startLine`/`endLine` are 0-based and the selection is `[startLine, endLine)`,
+ * `newlines` counts the whole file, and `end` excludes the newline that
+ * terminates the last selected line.
+ */
+function scanLines(
+  buffer: Uint8Array,
+  options: { startLine: number; endLine?: number }
+): {
+  newlines: number;
+  start: number;
+  end: number;
+  firstLineEnd: number;
+  lastLineStart: number;
+  selectedBytes: number;
+  firstLineBytes: number;
+} {
+  const starts: number[] = [0];
+  for (let index = 0; index < buffer.length; index += 1) {
+    if (buffer[index] === 0x0a) starts.push(index + 1);
+  }
+  const newlines = starts.length - 1;
+  const totalLines = newlines + 1;
+
+  const startLine = Math.max(0, Math.trunc(options.startLine) || 0);
+  const requestedEnd =
+    options.endLine === undefined
+      ? totalLines
+      : Math.max(startLine, Math.trunc(options.endLine) || 0);
+  const endLine = Math.min(requestedEnd, totalLines);
+
+  const lineStart = (line: number) =>
+    line >= totalLines ? buffer.length : starts[line];
+  const lineEnd = (line: number) =>
+    line >= newlines ? buffer.length : starts[line + 1] - 1;
+
+  const start = lineStart(startLine);
+  const lastSelected = Math.max(startLine, endLine - 1);
+  const lastLineStart = lineStart(lastSelected);
+  const end = endLine <= startLine ? start : lineEnd(lastSelected);
+  const firstLineEnd = lineEnd(startLine);
+
+  return {
+    newlines,
+    start,
+    end,
+    firstLineEnd,
+    lastLineStart,
+    selectedBytes: Math.max(0, end - start),
+    firstLineBytes: Math.max(0, firstLineEnd - start),
+  };
 }
