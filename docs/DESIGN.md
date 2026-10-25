@@ -142,14 +142,14 @@ export class AgentSession extends DurableObject<Env> {
 ### 5.1 宿主表（`pi_` 前缀，自动加）
 
 | 表                                 | 内容                                              |
-| ---------------------------------- | ------------------------------------------------- | --- |
+| ---------------------------------- | ------------------------------------------------- |
 | `entries`                          | 转录；带 `head`（DAG）与 `commit_seq`（原子多写） |
 | `tasks`                            | 任务与状态机 checkpoint                           |
 | `submissions`                      | `request_id` 幂等 + 状态                          |
 | `documents` / `document_revisions` | 结构化文档与 revision 历史                        |
 | `durable_metadata` / `record_ids`  | id/seq 分配                                       |
 | `conversations`                    | 会话记录（fork 归属）                             |
-| `durable_schema`                   | 迁移记账（前缀后是 `pi_durable_schema`）          |     |
+| `durable_schema`                   | 迁移记账（前缀后是 `pi_durable_schema`）          |
 
 前缀机制 **【源码已验证】**：`openPiSessionStore` 默认 `pi_`，重写表名与索引名，禁止 `_cf_` 开头。
 

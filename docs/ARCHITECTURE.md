@@ -234,19 +234,19 @@ queryClient.setQueryData(agentKeys.detail(id), (prev) =>
 
 ## 8. 鉴权与安全（复用模板能力）
 
-| 项       | 做法                                                                                                                                                                                                         |
-| -------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ | --- |
-| 身份来源 | **只从会话取**：`getAuth().api.getSession({ headers: request.headers })` → `session.user.id`；**绝不接受客户端传 userId**                                                                                    |
-| DO 定位  | `env.SESSION.getByName(userId)`；DO 名不下发前端                                                                                                                                                             |
-| 归属校验 | 列表来自 `sessions.list()`；单会话操作前校验归属，不属于返回 404                                                                                                                                             |
-| 变更保护 | 非 GET 复用 `checkSessionOrigin`（`src/server/admin/auth.ts` 的模式）                                                                                                                                        |
-| 输入校验 | `text` 用 `.trim().min(1)`（**字符上限不再另设**）；`operationId.uuid()`；`sessionId` `.max(64)`；**大小按字节判**：>32×1024 → 413；parse 失败 → 400                                                         |     |
-| 限流     | `enforceMinIntervalRateLimit`（模板 `@/lib/rate-limit`）：先按 IP，再按 `session.user.id`                                                                                                                    |
-| SSE 鉴权 | 同源 cookie（`fetch` + `credentials: 'include'`，不用 `EventSource`），禁跨域                                                                                                                                |
-| 错误信封 | 统一 `respData(data, init)` / `respErr(msg, init)`；模板的 `respJson` 接受 `ResponseInit`，所以状态码要显式传                                                                                                |
-| 状态码   | `202` 受理；`200 {ok:true}` 用于 model/reset（**不要用 204**：模板 `api-client` 固定 `res.json()`，空体会被当成错误）；`400` 校验失败；`401` 未登录；`404` 非本人会话；`413` 超 32KB（按字节判）；`429` 限流 |
-| Bearer   | **M3 再做**：脚本/CLI 需要 per-user token（复用 `apikey` 表），服务端映射 userId；**不复用** admin `validateAdminKey`，也不设单一 `ACCESS_TOKEN`                                                             |
-| SSE      | 默认同源 cookie（`fetch` + `credentials: 'include'`）；`EventSource` 带不了自定义头，不用                                                                                                                    |
+| 项       | 做法                                                                                                                                                                                                                                                                            |
+| -------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| 身份来源 | **只从会话取**：`getAuth().api.getSession({ headers: request.headers })` → `session.user.id`；**绝不接受客户端传 userId**                                                                                                                                                       |
+| DO 定位  | `env.SESSION.getByName(userId)`；DO 名不下发前端                                                                                                                                                                                                                                |
+| 归属校验 | 列表来自 `sessions.list()`；单会话操作前校验归属，不属于返回 404                                                                                                                                                                                                                |
+| 变更保护 | 非 GET 复用 `checkSessionOrigin`（`src/server/admin/auth.ts` 的模式）                                                                                                                                                                                                           |
+| 输入校验 | `text` 用 `.trim().min(1)`（**字符上限不再另设**）；`operationId.uuid()`；`sessionId` `.max(64)`；**大小按字节判**：>32×1024 → 413；parse 失败 → 400                                                                                                                            |
+| 限流     | `enforceMinIntervalRateLimit`（模板 `@/lib/rate-limit`）：先按 IP，再按 `session.user.id`                                                                                                                                                                                       |
+| SSE 鉴权 | 同源 cookie（`fetch` + `credentials: 'include'`，不用 `EventSource`），禁跨域                                                                                                                                                                                                   |
+| 错误信封 | 统一 `respData(data, init)` / `respErr(msg, init)`；状态码显式传。**例外**：限流 429 由 `enforceMinIntervalRateLimit` 直接返回 `{error:'too_many_requests', message}` + `Retry-After`，路由 `if (limited) return limited` 原样透传，不套 `respErr`；SSE 并发 429 同属非信封响应 |
+| 状态码   | `202` 受理；`200 {ok:true}` 用于 model/reset（**不要用 204**：模板 `api-client` 固定 `res.json()`，空体会被当成错误）；`400` 校验失败；`401` 未登录；`404` 非本人会话；`413` 超 32KB（按字节判）；`429` 限流                                                                    |
+| Bearer   | **M3 再做**：脚本/CLI 需要 per-user token（复用 `apikey` 表），服务端映射 userId；**不复用** admin `validateAdminKey`，也不设单一 `ACCESS_TOKEN`                                                                                                                                |
+| SSE      | 默认同源 cookie（`fetch` + `credentials: 'include'`）；`EventSource` 带不了自定义头，不用                                                                                                                                                                                       |
 
 ---
 
