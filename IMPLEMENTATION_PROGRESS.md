@@ -299,3 +299,24 @@ HTTP route → DO RPC → PiHarness generation (pi-ai)
 - 真实模型（`CLOUDFLARE_API_KEY` + `CLOUDFLARE_ACCOUNT_ID` 或换成其他 provider）走通一轮
 - `read` / `edit` / `bash` 四个工具的其余三个（本轮只跑了 `write`）
 - 浏览器端 SSE 实际连线（`fetch` 流 + `setQueryData`）——路由层已冒烟，页面层未点开
+
+### 7. 浏览器端 SSE 直播（真实点开页面验证）
+
+在此之前所有验证都是命令行。用 ego-browser 真开页面（本地 wrangler dev + faux provider），
+连着发现三个只有浏览器才暴露的问题：
+
+| #   | 现象                                                                                                        | 根因                                                                                                              | 修法                                                                                                         |
+| --- | ----------------------------------------------------------------------------------------------------------- | ----------------------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------ |
+| 1   | 页面转录永远空白                                                                                            | `initialData: emptyView` + `staleTime: Infinity` → TanStack 认为种子数据永远新鲜，`queryFn` 根本不跑              | 去掉 `initialData`，用渲染兜底                                                                               |
+| 2   | 路由 200 但客户端收不到帧；服务端日志 `Draining read encountered a value that cannot be converted to bytes` | Port 写成 `ReadableStream<StreamFrame>` —— DO RPC **只能流字节**，对象流一被 drain 就炸（图纸本来写的就是字节流） | `watch()` 返回 `ReadableStream<Uint8Array>`，在 DO 里就把帧编码成 SSE 文本；路由退化为管道 + rotate/lag 监督 |
+| 3   | 帧到了、缓存也更新了、UI 不动                                                                               | pi 的 batch 里提交条目是 **`message_end`**，`entry_appended` 只用于非消息条目；reducer 只认后者                   | `applyFrame` 同时处理 `message_end`，并加 `appendUnique` 去重（重连会重放快照再续 batch）                    |
+
+最后的实测证据（页面不刷新，直接在输入框发送）：
+
+```
+at load:   snapshot->23              domLen 682
+after send: batch->24 (message_start,message_end,...)   domLen 730
+            batch->25 (message_start,message_end,...)   visible: true  answers: 11
+```
+
+条目数 23 → 24 → 25 同步增长、DOM 变长、新提问即时可见——SSE 直播链路端到端成立。
