@@ -385,3 +385,23 @@ if (message.role === 'toolResult') continue; // 工具结果被丢弃
   但不是严格逐 token）
 - 原生 `tool_calls` 消息格式（assistant `tool_calls` + `role:'tool'`）只在支持它的
   端点上可用，当前走文本化表示
+
+### 11. 三条通路（provider 选型定稿）
+
+| `AI_PROVIDER` | 凭证                                           | 解析由谁做                                           | 网关能力                      | 状态             |
+| ------------- | ---------------------------------------------- | ---------------------------------------------------- | ----------------------------- | ---------------- |
+| 未设          | `CLOUDFLARE_API_KEY` + `CLOUDFLARE_ACCOUNT_ID` | pi-ai (`cloudflare-workers-ai` → openai-completions) | 无                            | 可用             |
+| `bound`       | 无（`ai` 绑定）                                | **本仓手写**（两种流帧形状 + 工具协商）              | 无                            | 已验证           |
+| `gateway`     | 无（`ai` 绑定）+ `CLOUDFLARE_GATEWAY_ID`       | pi-ai (`openai-completions`)                         | **有**（缓存/重试/日志/路由） | 编译通过，待真机 |
+
+`gateway` 走的是 pi-ai 的绑定直通：`env.AI.fetch` 服务
+`workers-binding.ai/ai-gateway/gateways/{gateway}/workers-ai/...`，身份由 binding 通道携带，
+所以**不需要 API token 也能拿到 AI Gateway 的能力**。
+
+要点：binding 调用是预认证的，必须发哨兵头
+`cf-aig-authorization: Bearer cloudflare-gateway-binding`，同时把适配器自动加的
+`Authorization` / `x-api-key` 置为 null —— 否则网关会把它们当成 BYOK 密钥覆盖自己的配置。
+
+**未验证**：`gateway` 需要真实存在的网关名，本机没有创建（创建需要 token，正是我们想避免的），
+所以只到「编译 + 打包通过」。拿到网关名后一条命令即可验：
+`AI_PROVIDER=gateway CLOUDFLARE_GATEWAY_ID=<name> pnpm dev:cf`
