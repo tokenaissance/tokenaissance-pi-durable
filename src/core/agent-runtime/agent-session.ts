@@ -27,10 +27,11 @@ import { PiHarness } from 'agents/harness/pi';
 import { Lifecycle } from 'agents/lifecycle';
 import { DurableObject } from 'cloudflare:workers';
 
-import type {
-  SessionSummary,
-  StreamFrame,
-  TranscriptEntry,
+import {
+  toTranscriptEntry,
+  type SessionSummary,
+  type StreamFrame,
+  type TranscriptEntry,
 } from '@/modules/agent/domain';
 import type { SessionGateway } from '@/modules/agent/ports';
 
@@ -196,7 +197,9 @@ export class AgentSession extends DurableObject<Env> {
           push({
             kind: 'batch',
             data: batch.map((event) => ({
-              type: event.type === 'run_end' ? 'run_end' : 'entry_appended',
+              // The host discriminator goes through untouched; the reducer
+              // on the client only acts on the types it knows.
+              type: event.type,
               payload: event,
             })),
           });
@@ -218,38 +221,6 @@ export class AgentSession extends DurableObject<Env> {
 }
 
 /** pi entry → the flat transcript shape the UI renders. */
-function toTranscriptEntry(entry: {
-  kind: string;
-  data?: unknown;
-}): TranscriptEntry {
-  const data = (entry.data ?? {}) as Record<string, unknown>;
-  const text = typeof data.text === 'string' ? data.text : '';
-  const timestamp =
-    typeof data.timestamp === 'string'
-      ? data.timestamp
-      : new Date(0).toISOString();
-
-  switch (entry.kind) {
-    case 'pi.user':
-      return { kind: 'user', timestamp, text };
-    case 'pi.assistant':
-      return { kind: 'assistant', timestamp, text };
-    case 'pi.system':
-      return { kind: 'system', timestamp, message: text };
-    case 'pi.reset':
-      return { kind: 'reset', timestamp, handoff: text || undefined };
-    case 'pi.tool-result':
-      return {
-        kind: 'tool-result',
-        timestamp,
-        toolCallId: typeof data.toolCallId === 'string' ? data.toolCallId : '',
-        result: text,
-      };
-    default:
-      return { kind: 'system', timestamp, message: text };
-  }
-}
-
 function toUsage(usage: unknown) {
   const value = (usage ?? {}) as Record<string, number>;
   const inputTokens = value.inputTokens ?? 0;

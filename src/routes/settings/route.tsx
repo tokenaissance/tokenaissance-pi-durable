@@ -1,5 +1,6 @@
 import { createFileRoute, Outlet } from '@tanstack/react-router';
 import {
+  Bot,
   Coins,
   CreditCard,
   Home,
@@ -60,6 +61,12 @@ function SettingsLayout() {
       icon: Receipt,
       group: accountGroup,
       show: features.payments,
+    },
+    {
+      href: '/settings/agent',
+      label: m['settings.nav.agent'](),
+      icon: Bot,
+      group: contentGroup,
     },
     {
       href: '/settings/apikeys',

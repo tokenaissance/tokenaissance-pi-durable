@@ -16,3 +16,11 @@ export type {
 } from './session';
 
 export { createOperationId } from './session';
+
+export {
+  applyFrame,
+  applyFrames,
+  emptyView,
+  toTranscriptEntry,
+  type AgentView,
+} from './frames';

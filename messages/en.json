@@ -1292,5 +1292,17 @@
   "settings.payments.status_refunding": "Refunding",
   "settings.payments.status_refunded": "Refunded",
   "settings.payments.status_failed": "Failed",
-  "settings.tickets.status_all": "All statuses"
+  "settings.tickets.status_all": "All statuses",
+  "settings.nav.agent": "Agent",
+  "settings.agent.title": "Agent sessions",
+  "settings.agent.subtitle": "One conversation per session; tools run in your sandbox.",
+  "settings.agent.new": "New session",
+  "settings.agent.empty": "No sessions yet.",
+  "settings.agent.open": "Open",
+  "settings.agent.placeholder": "Ask the agent to do something…",
+  "settings.agent.send": "Send",
+  "settings.agent.stop": "Stop",
+  "settings.agent.limit": "This tab is over the stream limit. Close another tab to reconnect.",
+  "settings.agent.you": "You",
+  "settings.agent.assistant": "Agent"
 }

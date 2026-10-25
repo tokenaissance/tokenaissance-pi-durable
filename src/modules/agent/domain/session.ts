@@ -121,12 +121,23 @@ export type StreamFrame =
   | {
       kind: 'batch';
       data: Array<{
+        /**
+         * The host's own AgentEvent discriminator, passed through unchanged.
+         * Only the ones the reducer acts on are listed; anything else is
+         * carried for the UI to ignore.
+         */
         type:
+          | 'message_start'
           | 'message_update'
           | 'tool_execution_start'
           | 'tool_execution_end'
           | 'entry_appended'
-          | 'run_end';
+          | 'submission'
+          | 'run_start'
+          | 'run_end'
+          | 'turn_start'
+          | 'turn_end'
+          | (string & {});
         payload: unknown;
       }>;
     }

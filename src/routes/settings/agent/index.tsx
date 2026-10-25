@@ -1,0 +1,75 @@
+import { createFileRoute } from '@tanstack/react-router';
+import { Plus } from 'lucide-react';
+
+import { Link } from '@/core/i18n/navigation';
+import { m } from '@/paraglide/messages.js';
+import { useCreateAgentSession } from '@/hooks/use-agent-mutations';
+import { useAgentSessions } from '@/hooks/use-agent-sessions';
+import { buttonVariants } from '@/components/ui/button';
+import {
+  Card,
+  CardContent,
+  CardDescription,
+  CardHeader,
+  CardTitle,
+} from '@/components/ui/card';
+
+function AgentListPage() {
+  const sessions = useAgentSessions();
+  const create = useCreateAgentSession();
+
+  return (
+    <div className="space-y-6">
+      <div className="flex items-start justify-between gap-4">
+        <div>
+          <h1 className="text-2xl font-semibold">
+            {m['settings.agent.title']()}
+          </h1>
+          <p className="text-muted-foreground text-sm">
+            {m['settings.agent.subtitle']()}
+          </p>
+        </div>
+        <button
+          type="button"
+          className={buttonVariants()}
+          disabled={create.isPending}
+          onClick={() => create.mutate()}
+        >
+          <Plus className="mr-2 size-4" />
+          {m['settings.agent.new']()}
+        </button>
+      </div>
+
+      {sessions.data?.length ? (
+        <div className="grid gap-3">
+          {sessions.data.map((session) => (
+            <Card key={session.id}>
+              <CardHeader className="flex-row items-center justify-between gap-4 space-y-0">
+                <div>
+                  <CardTitle className="text-base">{session.title}</CardTitle>
+                  <CardDescription>{session.id}</CardDescription>
+                </div>
+                <Link
+                  href={`/settings/agent/${session.id}`}
+                  className={buttonVariants({ variant: 'outline', size: 'sm' })}
+                >
+                  {m['settings.agent.open']()}
+                </Link>
+              </CardHeader>
+            </Card>
+          ))}
+        </div>
+      ) : (
+        <Card>
+          <CardContent className="text-muted-foreground py-10 text-center text-sm">
+            {m['settings.agent.empty']()}
+          </CardContent>
+        </Card>
+      )}
+    </div>
+  );
+}
+
+export const Route = createFileRoute('/settings/agent/')({
+  component: AgentListPage,
+});

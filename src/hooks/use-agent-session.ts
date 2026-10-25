@@ -1,21 +1,31 @@
-// One conversation's transcript. The SSE stream writes into this same key
-// through setQueryData, so the page never keeps a second copy of the view.
+// One conversation's view: the transcript plus the text still streaming into
+// it. The SSE hook writes into this same key, so the page keeps no local copy.
 import { queryOptions, useQuery } from '@tanstack/react-query';
 
-import type { TranscriptEntry } from '@/modules/agent/domain';
+import {
+  emptyView,
+  type AgentView,
+  type TranscriptEntry,
+} from '@/modules/agent/domain';
 import { apiGet } from '@/lib/api-client';
 import { agentKeys } from '@/hooks/agent-keys';
 
-export const agentMessagesQueryOptions = (id: string) =>
+export const agentViewQueryOptions = (id: string) =>
   queryOptions({
     queryKey: agentKeys.messages(id),
-    queryFn: () =>
-      apiGet<TranscriptEntry[]>(`/api/agent/sessions/${id}/messages`),
+    queryFn: async (): Promise<AgentView> => {
+      const entries = await apiGet<TranscriptEntry[]>(
+        `/api/agent/sessions/${id}/messages`
+      );
+      return { entries, live: '' };
+    },
     // Staleness is driven by stream frames, not by refetching: a refetch here
     // would fight the stream for ownership of the same data.
     staleTime: Infinity,
+    initialData: emptyView,
   });
 
-export function useAgentMessages(id: string) {
-  return useQuery({ ...agentMessagesQueryOptions(id), enabled: !!id });
+export function useAgentView(id: string): AgentView {
+  const { data } = useQuery({ ...agentViewQueryOptions(id), enabled: !!id });
+  return data ?? emptyView;
 }

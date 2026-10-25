@@ -1292,5 +1292,17 @@
   "settings.payments.status_refunding": "退款中",
   "settings.payments.status_refunded": "已退款",
   "settings.payments.status_failed": "支付失败",
-  "settings.tickets.status_all": "全部状态"
+  "settings.tickets.status_all": "全部状态",
+  "settings.nav.agent": "Agent",
+  "settings.agent.title": "Agent 会话",
+  "settings.agent.subtitle": "一个会话一段对话；工具在你的沙箱里执行。",
+  "settings.agent.new": "新建会话",
+  "settings.agent.empty": "还没有会话。",
+  "settings.agent.open": "打开",
+  "settings.agent.placeholder": "让 agent 做点什么…",
+  "settings.agent.send": "发送",
+  "settings.agent.stop": "停止",
+  "settings.agent.limit": "本标签页超出了连接上限，关掉另一个标签页后可重连。",
+  "settings.agent.you": "你",
+  "settings.agent.assistant": "Agent"
 }
