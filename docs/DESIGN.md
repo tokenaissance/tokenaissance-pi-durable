@@ -102,9 +102,14 @@ export class AgentSession extends DurableObject<Env> {
     super(ctx, env);
   }
 
-  prompt(sid: string, text: string, operationId: string) {
+  prompt(
+    sid: string,
+    text: string,
+    operationId: string,
+    whenBusy?: 'followUp' | 'steer'
+  ) {
     // submit(input: UserInput, options)：UserInput 是 string 或 content 数组，不是 draft
-    return this.harness.submit(text, { session: sid, operationId });
+    return this.harness.submit(text, { session: sid, operationId, whenBusy });
   }
   events(sid: string) {
     return this.harness.session(sid).events();
@@ -225,7 +230,7 @@ prepare ──(threshold=blocking / overflow)──► waiting(on:[compaction �
 ```
 GET /api/agent/sessions/:sid/events?since=<lastEventId>
 Cookie: <better-auth 会话>            # 默认；同源 fetch + credentials:'include'
-# 脚本/CLI 可选：Authorization: Bearer <token>（服务端映射到 userId）
+# 脚本/CLI 的 Bearer 留到 M3（需 per-user token，复用 apikey；不复用 admin key）
 Accept: text/event-stream
 ```
 

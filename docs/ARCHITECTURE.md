@@ -60,7 +60,7 @@ export { Sandbox } from './src/core/agent-runtime/sandbox';
   { "name": "SANDBOX", "class_name": "Sandbox" }
 ]},
 "containers": [{ "class_name": "Sandbox", "scheduling_policy": "durable_object",
-                 "images": { "sandbox": { "dockerfile": "./Dockerfile" } } }],
+                 "images": { "sandbox": { "dockerfile": "./sandbox/Dockerfile" } } }],
 "migrations": [{ "tag": "v1", "new_sqlite_classes": ["AgentSession", "Sandbox"] }]
 ```
 
@@ -120,6 +120,7 @@ export interface SessionGateway {
     sessionId: string;
     text: string;
     operationId: string;
+    whenBusy?: 'followUp' | 'steer';
   }): Promise<{ accepted: boolean; operationId: string }>;
   steer(input: {
     sessionId: string;
@@ -158,7 +159,7 @@ export interface ToolRuntime {
 
 ---
 
-## 6. 模板改造点（5 处，其余不动）
+## 6. 模板改造点（6 处，其余不动）
 
 | #   | 文件                                                                                                         | 改什么                                                                                                                                   | 为什么                                                                             |
 | --- | ------------------------------------------------------------------------------------------------------------ | ---------------------------------------------------------------------------------------------------------------------------------------- | ---------------------------------------------------------------------------------- |
@@ -263,52 +264,68 @@ queryClient.setQueryData(agentKeys.detail(id), (prev) =>
 
 ---
 
-## 10. 最小代码样例（≤50 行）
+## 10. 最小代码样例（≤50 行，按文件拆分）
 
 ```ts
-// ── Use Case（modules/agent/use-cases/submit-prompt.ts）──
-
-// ── API Route（routes/api/agent/sessions/$id/prompt.ts）──
-import { createFileRoute } from '@tanstack/react-router';
-import { z } from 'zod';
-
-import type { AgentSession } from '@/core/agent-runtime/agent-session';
-import { getAuth } from '@/core/auth';
-// ── Adapter（server/agent/adapters/session-gateway.ts）───
-import type { SessionGateway } from '@/modules/agent/ports/session-gateway';
-import { respData, respErr } from '@/lib/resp';
-
-import type { SessionGateway, SubmitInput } from '../ports/session-gateway';
-
 // ── Port（modules/agent/ports/session-gateway.ts）─────────
+export type WhenBusy = 'followUp' | 'steer';
 export interface SubmitInput {
   sessionId: string;
   text: string;
   operationId: string;
-  whenBusy?: 'followUp' | 'steer';
+  whenBusy?: WhenBusy;
 }
 export interface SessionGateway {
   submit(i: SubmitInput): Promise<{ accepted: boolean; operationId: string }>;
 }
+```
+
+```ts
+// ── Use Case（modules/agent/use-cases/submit-prompt.ts）──
+import type { SessionGateway, SubmitInput } from '../ports/session-gateway';
 
 export async function submitPrompt(
   deps: { gateway: SessionGateway },
   input: SubmitInput
 ) {
-  const text = input.text.trim();
-  if (!text) throw new Error('empty prompt');
-  return deps.gateway.submit({ ...input, text });
+  return deps.gateway.submit({ ...input, text: input.text.trim() });
 }
+```
+
+```ts
+// ── Adapter（server/agent/adapters/session-gateway.ts）───
+import type { AgentSession } from '@/core/agent-runtime/agent-session';
+import type { SessionGateway } from '@/modules/agent/ports/session-gateway';
 
 export function createSessionGateway(env: Env, userId: string): SessionGateway {
   const stub = () =>
     env.SESSION.getByName(userId) as DurableObjectStub<AgentSession>;
-  // DO 方法签名见 DESIGN §4.1：prompt(sid, text, operationId)
-  return { submit: (i) => stub().prompt(i.sessionId, i.text, i.operationId) };
+  return {
+    submit: async (i) => {
+      const r = await stub().prompt(
+        i.sessionId,
+        i.text,
+        i.operationId,
+        i.whenBusy
+      );
+      return { accepted: r.accepted, operationId: r.operationId }; // 不透出 session
+    },
+  };
 }
+```
+
+```ts
+// ── API Route（routes/api/agent/sessions/$id/prompt.ts）──
+import { createFileRoute } from '@tanstack/react-router';
+import { createSessionGateway } from '@/server/agent/adapters/session-gateway';
+import { z } from 'zod';
+
+import { getAuth } from '@/core/auth';
+import { submitPrompt } from '@/modules/agent/use-cases/submit-prompt';
+import { respData, respErr } from '@/lib/resp';
 
 const Body = z.object({
-  text: z.string().min(1),
+  text: z.string().trim().min(1),
   operationId: z.string().uuid(),
   whenBusy: z.enum(['followUp', 'steer']).optional(),
 });
@@ -323,11 +340,16 @@ export const Route = createFileRoute('/api/agent/sessions/$id/prompt')({
         if (!session?.user) return respErr('Unauthorized', { status: 401 });
         const raw = await request.text();
         if (new TextEncoder().encode(raw).byteLength > 32 * 1024) {
-          return respErr('Prompt too large', { status: 413 }); // DESIGN §14 验收要求 413
+          return respErr('Prompt too large', { status: 413 });
         }
-        const parsed = Body.safeParse(JSON.parse(raw));
+        let body: unknown;
+        try {
+          body = JSON.parse(raw);
+        } catch {
+          return respErr('Invalid input', { status: 400 });
+        }
+        const parsed = Body.safeParse(body);
         if (!parsed.success) return respErr('Invalid input', { status: 400 });
-        // Env 由 `wrangler types` 生成（模板走 __CF_ENV__，见 src/core/db/d1.ts:21-24）
         const gateway = createSessionGateway(getBindings(), session.user.id);
         return respData(
           await submitPrompt(
@@ -342,9 +364,9 @@ export const Route = createFileRoute('/api/agent/sessions/$id/prompt')({
 });
 ```
 
-> `Env` / `DurableObjectStub` 来自 `@cloudflare/workers-types`（`wrangler types` 生成 worker-configuration.d.ts）。
-> `getBindings()` 是本地辅助：从 `globalThis.__CF_ENV__` 读（模板 `src/server.ts:25` 已 stash），避免再加一套 env 传递。
-> `model` / `reset` 返回 `200 {ok:true}`（`respOk()`）——**不要用 204**：模板 `api-client` 固定 `res.json()`，空体会被当成错误。
+> `Env` / `DurableObjectStub` 来自 `wrangler types` 生成的 `worker-configuration.d.ts`；
+> `getBindings()` 从 `globalThis.__CF_ENV__` 读（模板 `src/server.ts:25` 已 stash）。
+> `model` / `reset` 用 `respData({ ok: true })` 返回 200 —— **不要用 `respOk()`**（它不带 `data`，客户端拿到 `undefined`），也不要用 204（`api-client` 固定 `res.json()`）。
 
 ## 11. 反过度设计判定（Musk 五步）
 
