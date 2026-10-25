@@ -353,3 +353,35 @@ AI_PROVIDER=bound pnpm dev:cf
 **已知限制**：绑定的实现是"整段 await 再一次性吐 delta"，所以 UI 上没有逐字动画
 （`live` 区域不会滚动），但事件协议、工具轮、转录都正常。要逐字可以改用
 `env.AI.run(..., { stream: true })` 读 SSE 再逐块 push。
+
+### 9. 四项收尾（第一轮"无限重复调用"的根因是适配层）
+
+| 需求               | 结果 | 证据                                                                                       |
+| ------------------ | ---- | ------------------------------------------------------------------------------------------ |
+| 打字机效果         | ✅   | 绑定以 `stream: true` 解析 SSE 帧推 `text_delta`；页面 DOM 长度 798→941→1075 递增          |
+| read / edit / bash | ✅   | faux 四连脚本：write → read → edit → bash，4 条 tool-result 全成功，`cat` 显示编辑已生效   |
+| 真实模型调工具     | ✅   | llama-3.3 实际调 `write` 写入 note3.txt，随后给出总结（1 轮，无循环）                      |
+| 会话列表元数据     | ✅   | 标题=首条用户消息、updatedAt=末条 entry 时间、messageCount=user+assistant 轮数，按最近排序 |
+
+**关于"llama-3.3 为什么会无限重复调用"** —— 不是模型的问题，是我的映射函数：
+
+```ts
+// 旧实现（错的）
+if (message.role === 'toolResult') continue; // 工具结果被丢弃
+// assistant 如果只有 toolCall 块、没有文本 → 也被丢弃
+```
+
+于是每轮发给模型的历史都只剩 `[system, user]`，**输入完全相同 → 输出完全相同**，
+17 轮一模一样。修正后把工具状态渲染进转录（assistant 轮记录"调用了哪个工具"，
+结果以 user 轮返回），既修好循环，也绕开了 llama 拒绝 OpenAI `tool_calls` / `role:'tool'`
+字段的问题（`oneOf at '/' not met`）。
+
+**熔断被明确移除**：曾经加过 `MAX_TOOL_ROUNDS` 上限，用户要求删掉——它会掩盖映射 bug
+而非修复。删除后实测仍是 1 轮工具调用即收敛。
+
+### 10. 仍未做的
+
+- 逐字粒度的 `live` 在"整条 message change"路径下是整段替换（视觉上仍是渐进的，
+  但不是严格逐 token）
+- 原生 `tool_calls` 消息格式（assistant `tool_calls` + `role:'tool'`）只在支持它的
+  端点上可用，当前走文本化表示
