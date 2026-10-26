@@ -148,6 +148,41 @@ export class AgentSession extends DurableObject<Env> {
     return { id: session.id };
   }
 
+  /**
+   * Per-user budget, counted inside the object.
+   *
+   * The route-level `enforceMinIntervalRateLimit` is an in-isolate map, and on
+   * edge two requests land on different isolates with different empty maps — a
+   * burst of submissions all returned 202 there. This object *is* the user (one
+   * per user id), so a timestamp kept here is global for that user regardless of
+   * which isolate served the request.
+   *
+   * The read-then-write is safe because a Durable Object runs one request at a
+   * time; concurrent calls queue on the object, not inside it.
+   */
+  async claimQuota(
+    kind: string,
+    intervalMs: number
+  ): Promise<{ allowed: boolean; retryAfterSeconds?: number }> {
+    const key = `quota:${kind}`;
+    const now = Date.now();
+    const last = await this.ctx.storage.get<number>(key);
+    if (typeof last === 'number') {
+      const elapsed = now - last;
+      if (elapsed >= 0 && elapsed < intervalMs) {
+        return {
+          allowed: false,
+          retryAfterSeconds: Math.max(
+            1,
+            Math.ceil((intervalMs - elapsed) / 1000)
+          ),
+        };
+      }
+    }
+    await this.ctx.storage.put(key, now);
+    return { allowed: true };
+  }
+
   async submit(input: {
     sessionId: string;
     text: string;

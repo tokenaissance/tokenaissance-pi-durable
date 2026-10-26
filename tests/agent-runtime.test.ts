@@ -186,3 +186,15 @@ test('the quota key is per user, not per cookie', () => {
   const ipSecond = limitAgentRequest(makeRequest('9.9.9.9'), 'test-ip', 60_000);
   assert.equal(ipSecond?.status, 429);
 });
+
+test('a denied claim answers 429 with retry-after, like the template limiter', async () => {
+  const { quotaResponse } = await import('@/server/agent/limits');
+  const response = quotaResponse(2);
+  assert.equal(response.status, 429);
+  assert.equal(response.headers.get('retry-after'), '2');
+  const body = (await response.json()) as { error: string };
+  assert.equal(body.error, 'too_many_requests');
+
+  // A fractional or zero wait still produces a positive header.
+  assert.equal(quotaResponse(0.2).headers.get('retry-after'), '1');
+});

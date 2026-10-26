@@ -1,5 +1,10 @@
 import { createFileRoute } from '@tanstack/react-router';
-import { AGENT_QUOTA, limitAgentRequest } from '@/server/agent/limits';
+import {
+  AGENT_QUOTA,
+  claimUserQuota,
+  limitAgentRequest,
+  quotaResponse,
+} from '@/server/agent/limits';
 import { sessionGatewayFor } from '@/server/agent/session-gateway';
 
 import { getAuth } from '@/core/auth';
@@ -65,14 +70,16 @@ async function GET({
     return respErr(error instanceof Error ? error.message : 'Unauthorized');
   }
   if (!session?.user) return respErr('Unauthorized');
-
-  const userLimited = limitAgentRequest(
+  // Per-user budget, claimed in the object (global for this user across
+  // isolates). Falls back to the in-isolate map during a rollout.
+  const quotaLimited = await claimUserQuota(
+    sessionGatewayFor(session.user.id),
     request,
     'watch',
     AGENT_QUOTA.watch,
     session.user.id
   );
-  if (userLimited) return userLimited;
+  if (quotaLimited) return quotaLimited;
 
   const frames = await sessionGatewayFor(session.user.id).watch(params.id);
   const reader = frames.getReader();

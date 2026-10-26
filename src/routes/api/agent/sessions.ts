@@ -1,5 +1,10 @@
 import { createFileRoute } from '@tanstack/react-router';
-import { AGENT_QUOTA, limitAgentRequest } from '@/server/agent/limits';
+import {
+  AGENT_QUOTA,
+  claimUserQuota,
+  limitAgentRequest,
+  quotaResponse,
+} from '@/server/agent/limits';
 import { sessionGatewayFor } from '@/server/agent/session-gateway';
 
 import { getAuth } from '@/core/auth';
@@ -11,14 +16,6 @@ async function GET({ request }: { request: Request }) {
     const session = await getAuth().api.getSession({
       headers: request.headers,
     });
-    // Per account too: one user cannot sidestep the IP bucket by switching networks.
-    const userLimited = limitAgentRequest(
-      request,
-      'sessions',
-      AGENT_QUOTA.createSession,
-      session.user.id
-    );
-    if (userLimited) return userLimited;
 
     if (!session?.user) return respErr('Unauthorized');
 
@@ -43,6 +40,16 @@ async function POST({ request }: { request: Request }) {
       headers: request.headers,
     });
     if (!session?.user) return respErr('Unauthorized');
+    // Per-user budget, claimed in the object (global for this user across
+    // isolates). Falls back to the in-isolate map during a rollout.
+    const quotaLimited = await claimUserQuota(
+      sessionGatewayFor(session.user.id),
+      request,
+      'create',
+      AGENT_QUOTA.createSession,
+      session.user.id
+    );
+    if (quotaLimited) return quotaLimited;
 
     const created = await sessionGatewayFor(session.user.id).create();
     // Audit: the admin timeline shows who started an agent session.

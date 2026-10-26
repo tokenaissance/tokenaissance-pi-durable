@@ -20,6 +20,20 @@ import type { SessionSummary, StreamFrame, TranscriptEntry } from '../domain';
 
 export interface SessionGateway {
   /**
+   * Claim one unit of a per-user budget.
+   *
+   * Counted inside the Durable Object, which is the only place that is one-per-user
+   * across isolates. The route-level limiter is an in-isolate map and does not
+   * survive a burst that Cloudflare spreads over several instances.
+   *
+   * `allowed: false` carries the seconds to wait, for the `retry-after` header.
+   */
+  claimQuota(
+    kind: string,
+    intervalMs: number
+  ): Promise<{ allowed: boolean; retryAfterSeconds?: number }>;
+
+  /**
    * List all sessions for the current user
    */
   list(): Promise<SessionSummary[]>;

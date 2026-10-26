@@ -40,3 +40,54 @@ export function limitAgentRequest(
     ...(userId ? { extraKey: userId } : {}),
   });
 }
+
+/**
+ * The 429 for a denied claim, shaped like the template's limiter so clients (and
+ * the smoke test) see one contract.
+ */
+export function quotaResponse(retryAfterSeconds: number): Response {
+  const seconds = Math.max(1, Math.ceil(retryAfterSeconds));
+  return Response.json(
+    {
+      error: 'too_many_requests',
+      message: `Please retry after ${seconds}s.`,
+    },
+    {
+      status: 429,
+      headers: {
+        'cache-control': 'no-store',
+        'retry-after': String(seconds),
+      },
+    }
+  );
+}
+
+/**
+ * Claim the per-user budget, falling back to the in-isolate map.
+ *
+ * A Durable Object that was already warm keeps the class code it loaded, so for a
+ * while after adding a method here the object answers
+ * `The RPC receiver does not implement the method "claimQuota"`. That is a normal
+ * rollout window, not a bug worth a 500: the tighter in-isolate bucket still bounds
+ * this instance, and the next activation of the object uses the new code.
+ */
+export async function claimUserQuota(
+  gateway: {
+    claimQuota(
+      kind: string,
+      intervalMs: number
+    ): Promise<{ allowed: boolean; retryAfterSeconds?: number }>;
+  },
+  request: Request,
+  kind: string,
+  intervalMs: number,
+  userId: string
+): Promise<Response | null> {
+  try {
+    const claim = await gateway.claimQuota(kind, intervalMs);
+    return claim.allowed ? null : quotaResponse(claim.retryAfterSeconds ?? 1);
+  } catch (error) {
+    if (!/does not implement the method/i.test(String(error))) throw error;
+    return limitAgentRequest(request, kind, intervalMs, userId);
+  }
+}
