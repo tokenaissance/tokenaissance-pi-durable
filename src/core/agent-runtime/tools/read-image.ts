@@ -38,6 +38,9 @@ function toBase64(bytes: Uint8Array): string {
 export function createReadImageTool(): ToolRegistration {
   return defineTool({
     name: 'read_image',
+    // Reading a file changes nothing, so an interrupted call may rerun after
+    // recovery — unlike `bash`, whose side effects are unknown.
+    replay: 'safe',
     description:
       'Open an image from the workspace and look at it. Supports png, jpg, jpeg, gif, webp and avif up to 2 MB. Use it when the user asks what an image shows, or to check an image you just produced; do not use `cat` or `read` on an image.',
     parameters: {
