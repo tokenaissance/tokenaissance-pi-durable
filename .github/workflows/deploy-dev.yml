@@ -73,11 +73,19 @@ jobs:
         run: |
           set -e
           base="https://dev-new.tokenaissance.com"
+          health=""
           for i in $(seq 1 20); do
-            code=$(curl -s -o /dev/null -w '%{http_code}' --max-time 20 "$base/api/health" || true)
-            if [ "$code" = "200" ]; then
-              echo "health: 200"; exit 0
-            fi
-            echo "health: $code (attempt $i)"; sleep 5
+            health=$(curl -sf --max-time 20 "$base/api/health" || true)
+            if printf '%s' "$health" | grep -q '"ok":true'; then break; fi
+            echo "health not ready (attempt $i)"; sleep 5
           done
-          echo "::error::dev health did not return 200"; exit 1
+          echo "$health"
+          printf '%s' "$health" | grep -q '"ok":true' \
+            || { echo "::error::dev health is not ok"; exit 1; }
+          # A deploy can succeed while losing a binding; ask the Worker, not the CLI.
+          for key in database sessions sandbox; do
+            printf '%s' "$health" | grep -q "\"$key\":true" \
+              || { echo "::error::binding $key is missing after deploy"; exit 1; }
+          done
+          printf '%s' "$health" | grep -q '"version":"[0-9a-f-]\{36\}"' \
+            || { echo "::error::version_metadata is missing after deploy"; exit 1; }
