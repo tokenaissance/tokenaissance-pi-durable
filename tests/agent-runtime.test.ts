@@ -9,6 +9,10 @@ import { limitAgentRequest } from '@/server/agent/limits';
 
 import { toBindingUrl } from '@/core/agent-runtime/workers-ai-gateway';
 import { applyFrame, toTranscriptEntry } from '@/modules/agent/domain/frames';
+import {
+  checkConversationCap,
+  MAX_LIVE_CONVERSATIONS,
+} from '@/modules/agent/domain/limits';
 
 test('gateway URL rewrite keeps the provider segment and the query', () => {
   assert.equal(
@@ -223,4 +227,15 @@ test('an assistant entry carries its tool calls, with the id that pairs the resu
     entry.toolCalls?.map((call) => [call.id, call.name]),
     [['call-1', 'write']]
   );
+});
+
+test('the conversation cap refuses at the limit and allows below it', () => {
+  assert.deepEqual(checkConversationCap(0), { allowed: true });
+  assert.deepEqual(checkConversationCap(MAX_LIVE_CONVERSATIONS - 1), {
+    allowed: true,
+  });
+  assert.deepEqual(checkConversationCap(MAX_LIVE_CONVERSATIONS), {
+    allowed: false,
+    limit: MAX_LIVE_CONVERSATIONS,
+  });
 });

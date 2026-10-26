@@ -34,6 +34,7 @@ import {
   type TranscriptEntry,
   type Usage,
 } from '@/modules/agent/domain';
+import { checkConversationCap } from '@/modules/agent/domain/limits';
 import type { SessionGateway } from '@/modules/agent/ports';
 
 import type { Env } from './env';
@@ -166,6 +167,21 @@ export class AgentSession extends DurableObject<Env> {
   }
 
   async create(): Promise<{ id: string }> {
+    // Bounded growth: archived conversations keep their rows (no host delete), so
+    // the live count is what the cap can act on.
+    const archivedBefore = await this.ctx.storage.list<number>({
+      prefix: 'deleted:',
+    });
+    const live = (await this.harness.sessions.list()).filter(
+      (info) => !archivedBefore.has(`deleted:${info.id}`)
+    );
+    const cap = checkConversationCap(live.length);
+    if (!cap.allowed) {
+      throw new Error(
+        `Conversation limit reached (${cap.limit}). Delete a conversation to start a new one.`
+      );
+    }
+
     const session = await this.harness.sessions.create();
     // A conversation has no entries yet, and pi's session info carries no
     // timestamps, so without this an empty session derives 1970 for both times

@@ -34,6 +34,10 @@ object's SQLite**.
 dialog says the session leaves the list and the transcript remains
 (`settings.agent.delete_hint`), and `docs/DEPLOY_AGENT.md` repeats it.
 
+**Retention consequence:** a deleted conversation's rows live indefinitely, and the
+live-conversation cap (`MAX_LIVE_CONVERSATIONS`) is the only bound on growth. See
+`docs/DATA_RETENTION.md` for the store-by-store picture and the purge options.
+
 **What would let us retire the workaround**
 
 ```ts
