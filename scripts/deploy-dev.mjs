@@ -44,10 +44,8 @@ baked.vars = { ...baked.vars, ...dev.vars };
 baked.d1_databases = dev.d1_databases;
 // Without this the dev build inherits production's custom domain and takes it over.
 baked.routes = dev.routes;
-// Structure: the DO classes, their migrations and the container. These live in the
-// config file, not in the build output — CI writes only the dev config, so a build
-// there merges nothing and the deploy would otherwise ship a Worker with no
-// `durable_objects` binding at all ("The SESSION Durable Object binding is missing").
+// Structure: the patcher guarantees these are in `wrangler.dev.jsonc`, and the build
+// output in CI carries none of them (no production config is present there).
 baked.durable_objects = dev.durable_objects;
 baked.migrations = dev.migrations;
 baked.containers = dev.containers;

@@ -22,6 +22,23 @@ const REQUIRED = {
   version_metadata: { binding: 'CF_VERSION_METADATA' },
   // Browser Rendering, used by the fetch_url tool.
   browser: { binding: 'BROWSER' },
+  // The structure of this Worker: the two Durable Object classes, their migration and
+  // the container. Identical in every environment, and losing them deploys a Worker
+  // that answers "The SESSION Durable Object binding is missing".
+  durable_objects: {
+    bindings: [
+      { name: 'SESSION', class_name: 'AgentSession' },
+      { name: 'SANDBOX', class_name: 'Sandbox' },
+    ],
+  },
+  migrations: [{ tag: 'v1', new_sqlite_classes: ['AgentSession', 'Sandbox'] }],
+  containers: [
+    {
+      class_name: 'Sandbox',
+      scheduling_policy: 'durable_object',
+      images: { sandbox: { dockerfile: '../../sandbox/Dockerfile' } },
+    },
+  ],
 };
 
 /** Comments out of a JSONC string, leaving string contents untouched. */
