@@ -88,8 +88,8 @@ AI Gateway with no stored API token. Deployed at
   model on the gateway route.
 - Sandbox image bases pinned by digest, so `wrangler dev` stops resolving tags
   against Docker Hub (startup 60–90 s → ~10 s).
-- D1 renamed `shipany-db` → `pi-durable-db`; Worker and package renamed
-  `shipany-tanstack` → `tokenaissance-pi-durable`.
+- D1 renamed `tokenaissance-db` → `pi-durable-db`; Worker and package renamed
+  `tokenaissance-pi-durable` → `tokenaissance-pi-durable`.
 - `exec` timeout is 30 s per command; a submission answers `202` because it is
   accepted, not answered.
 

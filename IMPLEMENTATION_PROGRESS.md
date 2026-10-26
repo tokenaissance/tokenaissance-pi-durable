@@ -165,12 +165,12 @@ wrapper 被杀、子进程仍在）。`pgrep -fl pnpm` 找到并用 `kill` 清�
 `.output/server/wrangler.json` + Docker 镜像真实构建通过：
 
 ```
-#12 naming to docker.io/library/shipany-tanstack-sandbox-sandbox:... DONE
+#12 naming to docker.io/library/tokenaissance-pi-durable-sandbox-sandbox:... DONE
 Your Worker has access to the following bindings:
 Binding                              Resource
 env.SESSION (AgentSession)           Durable Object
 env.SANDBOX (Sandbox)                Durable Object
-env.DB (shipany-db)                  D1 Database
+env.DB (tokenaissance-db)                  D1 Database
 env.ASSETS                           Assets
 The following containers are available:
 - Sandbox (durable_object)
@@ -700,7 +700,7 @@ edge 上的 binding passthrough 行为与 dev 一致。
    output 44），模型把 "again" 理解为"再来一遍"，于是复读了上一轮。属模型语义，
    不是代码缺陷。
 
-旧 Worker `shipany-tanstack` 已删除（`wrangler delete --name shipany-tanstack`）：
+旧 Worker `tokenaissance-pi-durable` 已删除（`wrangler delete --name tokenaissance-pi-durable`）：
 旧域名现在返回 404，新域名 200。注意删除 Worker **不会**删除它绑定的 D1——
 `pi-durable-db` 完好，所以改名不会丢数据。
 

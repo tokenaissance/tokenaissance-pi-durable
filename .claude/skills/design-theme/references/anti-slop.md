@@ -1,7 +1,7 @@
 <!--
 Vendored from https://github.com/leonxlnx/taste-skill (MIT License, (c) 2026 Leonxlnx).
 
-ShipAny adaptation notes — these OVERRIDE the sections below where they conflict:
+Tokenaissance adaptation notes — these OVERRIDE the sections below where they conflict:
 - IGNORE Section 2 (design-system map), Section 3 (Next.js/RSC architecture), and
   Appendix A (install commands). This template mandates TanStack Start + shadcn/ui
   (Base Nova) + Tailwind 4 oklch tokens in src/styles/globals.css. Never install

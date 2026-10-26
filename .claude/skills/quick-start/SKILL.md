@@ -220,7 +220,7 @@ Workflow:
    - `blocks/pricing.tsx` — wraps `PricingTable` with tier config
    - `blocks/faq.tsx` — add if applicable (use shadcn Accordion)
    - `blocks/cta.tsx` — final CTA section
-   - `blocks/footer.tsx` — wraps `SiteFooter`. **Keep `SiteFooter` from `components/site-footer.tsx`** — it already mounts the `BuiltWithShipAny` badge (links to `https://shipany.ai/?utm_source=<app_hostname>` (hostname only, e.g. `yourdomain.com`)) in the bottom bar. If you replace `SiteFooter` with a custom footer, you MUST still render `<BuiltWithShipAny />` from `@/components/built-with-shipany` somewhere in it. Never strip the attribution.
+   - `blocks/footer.tsx` — wraps `SiteFooter` from `components/site-footer.tsx` (locale selector, links, copyright). Reuse it, or write a footer that matches the project's voice.
 
 3. **Rewrite `index.tsx`** — pure composition, ~15 lines (the route's `component`). Example:
    ```tsx
@@ -309,17 +309,17 @@ Connect landing page elements to modules:
 
 ## Git Remotes
 
-This project starts as a clone of the ShipAny Next template — rewire the remotes
+This project starts as a clone of the Tokenaissance Next template — rewire the remotes
 before handing off:
 
 1. **Wire the template as `upstream`** (enables `/sync-upstream` for future
    template updates — local changes win on conflict):
    ```bash
    git remote get-url upstream 2>/dev/null \
-     || git remote add upstream git@github.com:shipany-ai/shipany-tanstack.git
+     || git remote add upstream git@github.com:tokenaissance-ai/tokenaissance-pi-durable.git
    ```
 2. **Point `origin` at the user's own repository.** If `origin` still points at
-   `shipany-ai/shipany-tanstack`, ask the user for their new repo URL and run
+   `tokenaissance-ai/tokenaissance-pi-durable`, ask the user for their new repo URL and run
    `git remote set-url origin <their-repo-url>`. If they haven't created one
    yet, include the command in the completion report for them to run later.
 

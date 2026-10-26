@@ -1,13 +1,13 @@
 ---
 name: new-module
-description: "Create a new business module with service layer and API routes following the ShipAny module pattern. Use when the user needs new backend functionality — a new service, a new data model, a new API. Triggers on: 'add a module for...', 'I need backend for...', 'create a service for...'"
+description: "Create a new business module with service layer and API routes following the Tokenaissance module pattern. Use when the user needs new backend functionality — a new service, a new data model, a new API. Triggers on: 'add a module for...', 'I need backend for...', 'create a service for...'"
 argument-hint: "<module name and what it does>"
 user-invocable: true
 ---
 
 # New Module — $ARGUMENTS
 
-Create a new module following the ShipAny module pattern.
+Create a new module following the Tokenaissance module pattern.
 
 ## Step 1: Analyze Requirements
 

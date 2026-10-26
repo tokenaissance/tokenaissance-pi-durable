@@ -194,14 +194,14 @@ production changes.
 
 ---
 
-## 2026-10-17: ShipAny attribution markers
+## 2026-10-17: Tokenaissance attribution markers
 
-- Every response now carries `X-Powered-By: ShipAny`, and every page has
-  `<meta name="generator" content="ShipAny">`. Both identify the stack, much
+- Every response now carries `X-Powered-By: Tokenaissance`, and every page has
+  `<meta name="generator" content="Tokenaissance">`. Both identify the stack, much
   like WordPress's generator tag.
-- The footer's "Built with ShipAny" badge inherits the surrounding text
+- The footer's "Built with Tokenaissance" badge inherits the surrounding text
   color, and `SiteFooter` takes `builtWith="pill" | "text"`.
-- `LICENSE` clarifies that the "Built with ShipAny" link is optional: keep,
+- `LICENSE` clarifies that the "Built with Tokenaissance" link is optional: keep,
   restyle, move or remove it. Only copyright notices in the source code must
   stay.
 

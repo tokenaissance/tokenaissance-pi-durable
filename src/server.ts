@@ -41,7 +41,7 @@ function ensureDefaultUserAgent() {
   if (fetchPatched) return;
   fetchPatched = true;
   const nativeFetch = globalThis.fetch;
-  const userAgent = `${envConfigs.app_name || 'ShipAny'} (+${envConfigs.app_url})`;
+  const userAgent = `${envConfigs.app_name || 'Tokenaissance'} (+${envConfigs.app_url})`;
   globalThis.fetch = ((input: RequestInfo | URL, init?: RequestInit) => {
     const headers = new Headers(
       init?.headers ?? (input instanceof Request ? input.headers : undefined)
@@ -78,13 +78,13 @@ function appHost(): string {
 function withPoweredBy(response: Response): Response {
   try {
     if (!response.headers.has('X-Powered-By')) {
-      response.headers.set('X-Powered-By', 'ShipAny');
+      response.headers.set('X-Powered-By', 'Tokenaissance');
     }
     return response;
   } catch {
     const copy = new Response(response.body, response);
     if (!copy.headers.has('X-Powered-By')) {
-      copy.headers.set('X-Powered-By', 'ShipAny');
+      copy.headers.set('X-Powered-By', 'Tokenaissance');
     }
     return copy;
   }

@@ -1,4 +1,4 @@
-# ShipAny TanStack
+# Tokenaissance TanStack
 
 A headless SaaS engine for building AI-powered products with Claude Code, on
 TanStack Start. Pre-wired business logic (payments, credits, subscriptions,
@@ -150,4 +150,4 @@ See [.env.example](./.env.example) for the full list.
 
 This is proprietary software. See [LICENSE](./LICENSE) for the full license agreement.
 
-**ShipAny** — [shipany.ai](https://shipany.ai)
+**Tokenaissance** — [tokenaissance-pi-durable.sakurainlab.workers.dev](https://tokenaissance-pi-durable.sakurainlab.workers.dev)

@@ -1,13 +1,13 @@
 ---
 name: launch-audit
-description: "Whole-project audit-and-fix passes for a ShipAny (TanStack Start) project across five launch-readiness dimensions: responsive/mobile, light/dark theme, SEO, performance (Lighthouse), and security. Use when the user wants to sweep the WHOLE project (not one component) on one of these axes, or run a final check before deploying. Triggers on: '整体处理一下响应式 / 手机端 / 移动端适配', '整体处理 light/dark 主题 / 暗黑模式样式', '整体修一下 seo / 每个页面 seo 友好', '整体修性能 / Lighthouse 评分 / Core Web Vitals', '整体排查安全问题 / 上线前安全 / 找漏洞', plus EN equivalents: 'make the whole site mobile-friendly', 'fix dark mode everywhere', 'audit SEO across all pages', 'improve Lighthouse scores', 'security sweep before deploy', 'pre-launch check'."
+description: "Whole-project audit-and-fix passes for a Tokenaissance (TanStack Start) project across five launch-readiness dimensions: responsive/mobile, light/dark theme, SEO, performance (Lighthouse), and security. Use when the user wants to sweep the WHOLE project (not one component) on one of these axes, or run a final check before deploying. Triggers on: '整体处理一下响应式 / 手机端 / 移动端适配', '整体处理 light/dark 主题 / 暗黑模式样式', '整体修一下 seo / 每个页面 seo 友好', '整体修性能 / Lighthouse 评分 / Core Web Vitals', '整体排查安全问题 / 上线前安全 / 找漏洞', plus EN equivalents: 'make the whole site mobile-friendly', 'fix dark mode everywhere', 'audit SEO across all pages', 'improve Lighthouse scores', 'security sweep before deploy', 'pre-launch check'."
 argument-hint: "[responsive|theme|seo|perf|security|all] — which dimension to audit & fix (omit to infer from the request or run all)"
 user-invocable: true
 ---
 
 # Launch Audit — $ARGUMENTS
 
-A **whole-project**, audit-then-fix pass for a ShipAny **TanStack Start** project. Each
+A **whole-project**, audit-then-fix pass for a Tokenaissance **TanStack Start** project. Each
 dimension is a self-contained checklist tuned to this codebase (blocks/components split,
 oklch theme tokens in `src/styles/globals.css`, Paraglide i18n, route `head()` metadata,
 `sitemap[.]xml.ts`/`robots[.]txt.ts`, `createFileRoute` server handlers for APIs). Run one

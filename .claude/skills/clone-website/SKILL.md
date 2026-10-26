@@ -512,7 +512,7 @@ DO change:
 - Footer copyright and links
 - Meta descriptions and page titles
 
-**Footer attribution (required):** Whatever footer you build — whether you reuse `SiteFooter` from `@/components/site-footer` or write a custom one to match the original site — it MUST render `<BuiltWithShipAny />` from `@/components/built-with-shipany`. The badge links to `https://shipany.ai/?utm_source=<app_hostname>` (hostname only, e.g. `yourdomain.com`) and is part of the template attribution. Place it in the bottom bar of the footer. Never strip it, even when matching the original site's footer exactly — drop it next to the cloned copyright line instead.
+**Footer:** reuse `SiteFooter` from `@/components/site-footer` or write one that matches the original site. There is no attribution badge to carry.
 
 ### 6.3 Theme Color (if specified)
 
@@ -530,7 +530,7 @@ The clone replaces the original site's branding with the user's product, so the
 original site's downloaded favicon/logo (from the Foundation "Favicons & Meta" step)
 must not ship. Replace them with the user's product mark.
 
-The ShipAny template ships **placeholder** `public/logo.svg` + `public/favicon.svg`
+The Tokenaissance template ships **placeholder** `public/logo.svg` + `public/favicon.svg`
 (a single letter on a rounded square), already wired: `app_logo` defaults to `/logo.svg`
 (`src/config/index.ts`) and the root route head (`src/routes/__root.tsx`) links the
 favicon → `/favicon.svg`. There is no committed `logo.png`/`favicon.ico`.
@@ -569,12 +569,12 @@ SVG favicons work in all modern browsers. For a classic `.ico`, convert with
 
 ## Completion
 
-If this clone runs inside a fresh ShipAny Next project (origin still points at
-`shipany-ai/shipany-tanstack`), rewire the git remotes:
+If this clone runs inside a fresh Tokenaissance Next project (origin still points at
+`tokenaissance-ai/tokenaissance-pi-durable`), rewire the git remotes:
 
 ```bash
 git remote get-url upstream 2>/dev/null \
-  || git remote add upstream git@github.com:shipany-ai/shipany-tanstack.git
+  || git remote add upstream git@github.com:tokenaissance-ai/tokenaissance-pi-durable.git
 ```
 
 Then ask the user for their own repository URL and run

@@ -4,7 +4,7 @@ import { serveStdio } from '@modelcontextprotocol/server/stdio';
 import {
   adminConnection,
   adminRequest,
-} from '../.claude/skills/shipany-admin/scripts/admin-client.mjs';
+} from '../.claude/skills/tokenaissance-admin/scripts/admin-client.mjs';
 
 // No env-file loader or stdout logging here: stdout belongs to MCP exclusively.
 const connection = adminConnection();
@@ -17,7 +17,10 @@ serveStdio(
     );
     if (catalog.status !== 200 || catalog.result.code !== 0)
       throw new Error('Cannot discover admin operations; check credentials.');
-    const server = new McpServer({ name: 'shipany-admin', version: '1.0.0' });
+    const server = new McpServer({
+      name: 'tokenaissance-admin',
+      version: '1.0.0',
+    });
     for (const operation of catalog.result.data) {
       server.registerTool(
         operation.name,

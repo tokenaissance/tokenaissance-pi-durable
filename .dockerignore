@@ -28,7 +28,7 @@ drizzle
 .cursor
 .claude
 # bundled into the build by src/routes/api/admin/agent/skill.ts
-!.claude/skills/shipany-admin
+!.claude/skills/tokenaissance-admin
 .agents
 .codex
 .vercel

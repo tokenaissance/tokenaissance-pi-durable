@@ -1,6 +1,6 @@
 # 架构设计：Clean Architecture × TanStack Start × Cloudflare
 
-> 代码基线：**保留上游历史**的独立仓库 `tokenaissance-pi-durable`（起点 `shipany-tanstack@main` `0a72d94`），工作分支 **`dev`**。
+> 代码基线：**保留上游历史**的独立仓库 `tokenaissance-pi-durable`（起点 `tokenaissance-pi-durable@main` `0a72d94`），工作分支 **`dev`**。
 > 运行时依据：`docs/DESIGN.md`（协议 / 状态机 / 容器 / 验收）。本文只管**代码怎么分层、怎么落位**。
 > 模板规矩以仓库根 `AGENTS.md` 为准（modules 纯度、api-client、respData/respErr、`pnpm build` 必须过）。
 
