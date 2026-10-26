@@ -107,6 +107,7 @@ export class AgentSession extends DurableObject<Env> {
     // publishes it only on the event stream, and `list` must not open one stream
     // per row to read it.
     const stored = await this.ctx.storage.list<Usage>({ prefix: 'usage:' });
+    const created = await this.ctx.storage.list<number>({ prefix: 'created:' });
     const summaries = await Promise.all(
       sessions.map(async (info) => {
         const entries = (await this.harness.messages({ session: info.id })).map(
@@ -114,13 +115,17 @@ export class AgentSession extends DurableObject<Env> {
         );
         const firstUser = entries.find((entry) => entry.kind === 'user');
         const latest = entries[entries.length - 1];
+        // Recorded when the object created the conversation; the transcript is
+        // empty until the first prompt, and 1970 would sort it last.
+        const bornAt = created.get(`created:${info.id}`);
+        const fallbackTime = new Date(bornAt ?? 0).toISOString();
         return {
           id: info.id,
           // A conversation with no user message yet is still worth listing; its
           // id is the only handle the UI has.
           title: firstUser?.text.trim().slice(0, 80) || info.id,
-          createdAt: entries[0]?.timestamp ?? new Date(0).toISOString(),
-          updatedAt: latest?.timestamp ?? new Date(0).toISOString(),
+          createdAt: entries[0]?.timestamp ?? fallbackTime,
+          updatedAt: latest?.timestamp ?? fallbackTime,
           // Turns the user actually had: tool results and reset markers are not
           // messages in the conversation-list sense.
           messageCount: entries.filter(
@@ -140,6 +145,10 @@ export class AgentSession extends DurableObject<Env> {
 
   async create(): Promise<{ id: string }> {
     const session = await this.harness.sessions.create();
+    // A conversation has no entries yet, and pi's session info carries no
+    // timestamps, so without this an empty session derives 1970 for both times
+    // and sorts to the bottom of the list.
+    await this.ctx.storage.put(`created:${session.id}`, Date.now());
     return { id: session.id };
   }
 
