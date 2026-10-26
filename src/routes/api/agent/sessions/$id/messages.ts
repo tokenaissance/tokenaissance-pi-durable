@@ -11,7 +11,7 @@ import { logAgentError } from '@/server/agent/telemetry';
 
 import { getAuth } from '@/core/auth';
 import { recordEvent } from '@/modules/events/service';
-import { respData, respErr } from '@/lib/resp';
+import { respData, respErr, respJson } from '@/lib/resp';
 
 interface SubmitBody {
   text?: string;
@@ -87,13 +87,14 @@ async function POST({
       operationId,
     });
     if (!charge.ok) {
-      const envelope = respErr(
-        'Insufficient credits. Purchase more credits to keep using the agent.'
+      // `data.reason` is what the UI acts on: it must not parse the message to
+      // decide whether to offer the purchase route.
+      return respJson(
+        -1,
+        'Insufficient credits. Purchase more credits to keep using the agent.',
+        { reason: 'insufficient_credits', credits: charge.credits },
+        { status: 402 }
       );
-      return new Response(envelope.body, {
-        status: 402,
-        headers: envelope.headers,
-      });
     }
 
     const receipt = await sessionGatewayFor(session.user.id).submit({

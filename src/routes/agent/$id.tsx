@@ -4,6 +4,7 @@ import { ArrowLeft, TriangleAlert } from 'lucide-react';
 import { toast } from 'sonner';
 
 import { Link } from '@/core/i18n/navigation';
+import { cn } from '@/lib/utils';
 import { m } from '@/paraglide/messages.js';
 import { useAbortSession, useSubmitPrompt } from '@/hooks/use-agent-mutations';
 import { useAgentView } from '@/hooks/use-agent-session';
@@ -14,6 +15,7 @@ import { PromptInput } from '@/components/agent/prompt-input';
 import { Reasoning } from '@/components/agent/reasoning';
 import { ToolTrace } from '@/components/agent/tool-trace';
 import { Bubble, BubbleContent } from '@/components/ui/bubble';
+import { buttonVariants } from '@/components/ui/button';
 import { Message, MessageContent } from '@/components/ui/message';
 import {
   MessageScroller,
@@ -31,6 +33,7 @@ function AgentSessionPage() {
   const abort = useAbortSession();
   const [text, setText] = useState('');
   const [limitHit, setLimitHit] = useState(false);
+  const [needsCredits, setNeedsCredits] = useState(false);
 
   // 1. The stream is the only writer of the transcript after mount.
   useAgentStream({
@@ -43,7 +46,15 @@ function AgentSessionPage() {
   // 2. A rejected submit (quota, auth, a dead object) must say so: without this
   //    the composer clears the text and nothing appears to happen.
   useEffect(() => {
-    if (submit.error) toast.error(submit.error.message);
+    if (!submit.error) return;
+    const reason = (submit.error as { data?: { reason?: string } }).data
+      ?.reason;
+    if (reason === 'insufficient_credits') {
+      // A toast that says "purchase credits" without a route is a dead end.
+      setNeedsCredits(true);
+      return;
+    }
+    toast.error(submit.error.message);
   }, [submit.error]);
   useEffect(() => {
     if (abort.error) toast.error(abort.error.message);
@@ -97,6 +108,21 @@ function AgentSessionPage() {
           {m['settings.agent.conversation']()}
         </h1>
       </div>
+      {needsCredits ? (
+        <div className="border-border bg-muted/40 flex flex-wrap items-center gap-3 rounded-lg border px-3 py-2 text-sm">
+          <span>{m['settings.agent.insufficient']()}</span>
+          <Link
+            href="/pricing"
+            className={cn(
+              buttonVariants({ size: 'sm' }),
+              'min-h-11 sm:min-h-0'
+            )}
+          >
+            {m['settings.agent.buy_credits']()}
+          </Link>
+        </div>
+      ) : null}
+
       {limitHit ? (
         <p className="bg-muted text-muted-foreground rounded-md px-3 py-2 text-sm">
           {m['settings.agent.limit']()}

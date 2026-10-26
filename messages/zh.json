@@ -1315,5 +1315,7 @@
   "settings.agent.deleted": "会话已从列表移除",
   "settings.agent.conversation": "对话",
   "settings.agent.empty_hint": "新建一个会话，直接让它做具体的事——创建文件、执行命令、修复报错。工具在你自己的沙箱里运行。",
-  "settings.agent.untitled": "新对话"
+  "settings.agent.untitled": "新对话",
+  "settings.agent.insufficient": "积分已用完。一次提示消耗 1 个积分。",
+  "settings.agent.buy_credits": "购买积分"
 }
