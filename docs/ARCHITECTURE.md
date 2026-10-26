@@ -70,6 +70,39 @@ export { Sandbox } from './src/core/agent-runtime/sandbox';
 
 ---
 
+### 2.1 沙箱边界：大脑在外，手在内
+
+判据只有一条：**代码跑在哪个对象里**。`AgentSession` 是普通 DO（无容器），`Sandbox` 才持有容器。
+
+```
+AgentSession DO（沙箱外）                    Sandbox DO → Container（沙箱内）
+├─ pi 循环 / 工具调度                        ├─ /workspace/<sessionId>/
+├─ 模型调用（AI binding → gateway）           ├─ bash（exec / execStream）
+├─ 转写（pi_* 表，DO 自带 SQLite）            ├─ read / write / edit（Files API）
+├─ SSE 编码（watch）                          └─ 出网（curl / npm install）
+└─ 工具执行 ─── RPC ───────────────────────→
+   └─ fetch_url（BROWSER binding，不经容器）
+```
+
+| 组件                            | 位置       | 依据                                                                            |
+| ------------------------------- | ---------- | ------------------------------------------------------------------------------- |
+| pi harness、模型调用、SSE、转写 | **沙箱外** | `src/core/agent-runtime/agent-session.ts:45`、`watch()`                         |
+| `bash` / `read`/`write`/`edit`  | **沙箱内** | `sandbox-env.ts` 的 `ContainerExecutionEnv`；`sandbox.ts` 的 `Files(container)` |
+| `fetch_url`                     | **沙箱外** | 在 `AgentSession` 构造函数里注册，直接调 `BROWSER` binding                      |
+| 积分结算                        | **沙箱外** | `settleRun()` → `SELF` service binding → `/api/agent/settle`                    |
+
+**每个文件/命令调用都是一次 RPC**：`AgentSession` 从不碰 `ctx.container`（`sandbox-env.ts` 顶部注释写明），容器只由 `Sandbox` 对象持有；`Sandbox` 把每个会话钉在 `/workspace/<sessionId>`。
+
+三条推论，做改动前值得先知道：
+
+1. **模型看不到容器**。它只看到工具返回的文本；容器里的文件、进程、网络不在上下文里，除非用工具读出来。
+2. **`fetch_url` 与 `bash curl` 走两条不同的出口**。前者是 Worker 的网络身份（因此拦了私网地址：`localhost` / `10/8` / `192.168/16` / `169.254/16` / `172.16/12`），后者是容器的网络（`enableInternet: true`）。
+3. **转写不在容器里**。容器回收不影响历史；反过来，容器里的文件也不进转写。这就是"移除会话"只标记转写、容器工作区仍留在磁盘上的原因（`docs/DATA_RETENTION.md`）。
+
+**取舍（明确记录）**：网络型工具用平台能力（`BROWSER` binding，keyless、不计容器体积），文件与进程型工具进容器。若要求所有副作用都在容器内，`fetch_url` 需换成容器内的 headless Chromium 或渲染服务，代价是镜像 +300–500 MB、冷启动变慢。
+
+---
+
 ## 3. 四层映射（对齐模板现状）
 
 | 层                       | 目录                                                                                                                                                                        | 内容                                                                                                               | 允许依赖                                                                                        |
