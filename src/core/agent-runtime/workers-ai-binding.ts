@@ -290,13 +290,47 @@ function textOfChunk(chunk: unknown): string {
   return '';
 }
 
+/**
+ * Tool calls in either shape.
+ *
+ * Workers AI returns `{name, arguments}` for some models and OpenAI's
+ * `{id, type:"function", function:{name, arguments}}` for others. Reading only
+ * the first produced an empty tool name — pi then reported
+ * "Tool  is not available" twice and the model gave up.
+ */
+function normalizeCalls(
+  raw: unknown
+): NonNullable<WorkersAiResult['tool_calls']> {
+  if (!Array.isArray(raw)) return [];
+  const calls: NonNullable<WorkersAiResult['tool_calls']> = [];
+  for (const entry of raw) {
+    if (!entry || typeof entry !== 'object') continue;
+    const outer = entry as {
+      id?: unknown;
+      name?: unknown;
+      arguments?: unknown;
+      function?: { name?: unknown; arguments?: unknown };
+    };
+    const name = outer.name ?? outer.function?.name;
+    if (typeof name !== 'string' || !name) continue;
+    const args = outer.arguments ?? outer.function?.arguments;
+    calls.push({
+      id: typeof outer.id === 'string' ? outer.id : undefined,
+      name,
+      arguments:
+        typeof args === 'string' ? (safeJson(args) as never) : (args as never),
+    });
+  }
+  return calls;
+}
+
 /** Text and tool calls of a non-streamed answer, in either shape. */
 function answerOf(result: WorkersAiResult): {
   text: string;
   calls: NonNullable<WorkersAiResult['tool_calls']>;
 } {
   if (typeof result.response === 'string' && result.response) {
-    return { text: result.response, calls: result.tool_calls ?? [] };
+    return { text: result.response, calls: normalizeCalls(result.tool_calls) };
   }
   const choices = (result as { choices?: unknown }).choices;
   if (Array.isArray(choices) && choices.length) {
@@ -305,12 +339,10 @@ function answerOf(result: WorkersAiResult): {
       | undefined;
     const content = message?.content;
     const text = typeof content === 'string' ? content : '';
-    const calls = Array.isArray(message?.tool_calls)
-      ? (message?.tool_calls as NonNullable<WorkersAiResult['tool_calls']>)
-      : (result.tool_calls ?? []);
+    const calls = normalizeCalls(message?.tool_calls ?? result.tool_calls);
     return { text, calls };
   }
-  return { text: '', calls: result.tool_calls ?? [] };
+  return { text: '', calls: normalizeCalls(result.tool_calls) };
 }
 
 /** The tools declared so far: pi replays them through system messages. */
