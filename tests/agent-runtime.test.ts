@@ -239,3 +239,27 @@ test('the conversation cap refuses at the limit and allows below it', () => {
     limit: MAX_LIVE_CONVERSATIONS,
   });
 });
+
+test('an assistant entry carries the usage of the response', () => {
+  const entry = toTranscriptEntry({
+    kind: 'pi.assistant',
+    model: [
+      {
+        role: 'assistant',
+        content: [{ type: 'text', text: 'hi' }],
+        usage: {
+          input: 75,
+          output: 14,
+          cacheRead: 832,
+          cacheWrite: 0,
+          totalTokens: 921,
+          cost: { total: 0.0000443 },
+        },
+        timestamp: 1_700_000_000_000,
+      },
+    ],
+  }) as { usage?: { totalTokens: number; costUsd?: number } };
+
+  assert.equal(entry.usage?.totalTokens, 921);
+  assert.equal(entry.usage?.costUsd, 0.0000443);
+});

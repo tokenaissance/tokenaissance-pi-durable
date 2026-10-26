@@ -26,17 +26,12 @@ export interface SessionSummary {
   updatedAt: string; // ISO 8601
   messageCount: number;
   /**
-   * Tokens this conversation has spent, as last observed while it streamed.
+   * Tokens this conversation has spent, summed from its own assistant messages.
    *
-   * Derived, not authoritative. pi-durable's own `Harness` has
-   * `usage(context): Promise<UsageState>`, but that is a SESSION total across all
-   * conversations and needs a chord `Context`; the `agents` wrapper this runtime
-   * talks to (`PiHarness` / `PiSession`) exposes neither. Per-conversation usage
-   * is published only on the event stream — the snapshot's `usage` and
-   * `usage_changed` — so the runtime caches what it sees there.
-   *
-   * Consequence: a conversation that has not streamed since the object restarted
-   * shows no usage rather than a wrong number.
+   * Every assistant message carries the usage of the response that produced it, so
+   * this is exact for any conversation, watched or not. (pi-durable's bare
+   * `Harness.usage(context)` would be a SESSION total across all conversations, and
+   * the `agents` wrapper does not expose it at all.)
    */
   usage?: Usage;
 }
@@ -62,6 +57,13 @@ export type TranscriptEntry =
       timestamp: string;
       text: string;
       toolCalls?: ToolCall[];
+      /** Tokens this response cost, when the provider reported them. */
+      usage?: {
+        inputTokens: number;
+        outputTokens: number;
+        totalTokens: number;
+        costUsd?: number;
+      };
       /**
        * Set when the host ended the generation in error (bad credentials, a
        * provider outage, an aborted run). Without it a failed turn renders as

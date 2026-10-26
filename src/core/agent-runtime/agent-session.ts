@@ -107,7 +107,6 @@ export class AgentSession extends DurableObject<Env> {
     // Usage is cached per conversation while it streams (see `watch`): the host
     // publishes it only on the event stream, and `list` must not open one stream
     // per row to read it.
-    const stored = await this.ctx.storage.list<Usage>({ prefix: 'usage:' });
     const created = await this.ctx.storage.list<number>({ prefix: 'created:' });
     const archived = await this.ctx.storage.list<number>({
       prefix: 'deleted:',
@@ -116,9 +115,13 @@ export class AgentSession extends DurableObject<Env> {
     sessions = sessions.filter((info) => !archived.has(`deleted:${info.id}`));
     const summaries = await Promise.all(
       sessions.map(async (info) => {
-        const entries = (await this.harness.messages({ session: info.id })).map(
-          toTranscriptEntry
-        );
+        const records = await this.harness.messages({ session: info.id });
+        const entries = records.map(toTranscriptEntry);
+        // Every assistant message carries the usage of the response that produced
+        // it, so a conversation's spend is derivable from its own entries. The
+        // earlier version cached usage from the event stream, which meant a
+        // conversation nobody watched reported nothing.
+        const usage = usageOfEntries(entries);
         const firstUser = entries.find((entry) => entry.kind === 'user');
         const latest = entries[entries.length - 1];
         // Recorded when the object created the conversation; the transcript is
@@ -137,11 +140,7 @@ export class AgentSession extends DurableObject<Env> {
           messageCount: entries.filter(
             (entry) => entry.kind === 'user' || entry.kind === 'assistant'
           ).length,
-          // A cached zero is treated as unknown: it would claim the
-          // conversation spent nothing, which is worse than saying nothing.
-          ...((stored.get(`usage:${info.id}`) as Usage | undefined)?.totalTokens
-            ? { usage: stored.get(`usage:${info.id}`) as Usage }
-            : {}),
+          ...(usage.totalTokens > 0 ? { usage } : {}),
         };
       })
     );
@@ -347,28 +346,7 @@ export class AgentSession extends DurableObject<Env> {
           },
         });
 
-        // Bookkeeping: usage reaches us only through this stream, and `list()`
-        // needs it. Only a non-zero total is worth caching — an attach snapshot
-        // normally has none yet, and caching zeros would show "0 tokens" for a
-        // conversation that simply has not streamed since the restart.
-        {
-          const initial = toUsage(snap.usage);
-          if (initial.totalTokens > 0) {
-            void this.ctx.storage.put(`usage:${sessionId}`, initial);
-          }
-        }
-
         void events.start(async (batch) => {
-          // The attach snapshot usually predates any usage, so the useful value
-          // arrives in `usage_changed` events and has to be persisted here.
-          for (const event of batch) {
-            if (event.type === 'usage_changed') {
-              const usage = toUsage((event as { usage?: unknown }).usage);
-              if (usage.totalTokens > 0) {
-                void this.ctx.storage.put(`usage:${sessionId}`, usage);
-              }
-            }
-          }
           push({
             kind: 'batch',
             data: batch.map((event) => ({
@@ -408,6 +386,35 @@ function assistantTextOf(message: unknown): string {
         : ''
     )
     .join('');
+}
+
+/**
+ * Sum the usage recorded on a conversation's assistant entries.
+ *
+ * `toTranscriptEntry` already lifts pi-ai's per-message `usage` (input, output,
+ * totalTokens, cost.total) onto the entry, so this is a sum over the projection we
+ * are building anyway. Reading the raw records instead was wrong: pi's entries are
+ * `{ kind, model }`, where `model` is the message array — there is no `role` or
+ * `usage` on the record itself, which silently summed to zero.
+ */
+function usageOfEntries(entries: TranscriptEntry[]): Usage {
+  let inputTokens = 0;
+  let outputTokens = 0;
+  let totalTokens = 0;
+  let costUsd = 0;
+  for (const entry of entries) {
+    if (entry.kind !== 'assistant' || !entry.usage) continue;
+    inputTokens += entry.usage.inputTokens;
+    outputTokens += entry.usage.outputTokens;
+    totalTokens += entry.usage.totalTokens;
+    costUsd += entry.usage.costUsd ?? 0;
+  }
+  return {
+    inputTokens,
+    outputTokens,
+    totalTokens: totalTokens || inputTokens + outputTokens,
+    ...(costUsd ? { costUsd } : {}),
+  };
 }
 
 /**

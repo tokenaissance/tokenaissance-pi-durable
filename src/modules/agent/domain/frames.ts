@@ -56,11 +56,13 @@ export function toTranscriptEntry(entry: {
       // The tool requests live in the message content as `toolCall` blocks; the
       // output arrives later as its own `tool-result` entry keyed by their id.
       const calls = assistantToolCalls(messages);
+      const usage = assistantUsage(messages);
       return {
         kind: 'assistant',
         timestamp,
         text,
         ...(calls.length ? { toolCalls: calls } : {}),
+        ...(usage ? { usage } : {}),
         ...(failure ? { error: failure } : {}),
       };
     }
@@ -79,6 +81,53 @@ export function toTranscriptEntry(entry: {
     default:
       return { kind: 'system', timestamp, message: text };
   }
+}
+
+/**
+ * Usage recorded on an assistant turn.
+ *
+ * pi-ai puts it on the AssistantMessage (`input`/`output`/`totalTokens` plus
+ * `cost.total`), so a conversation's spend is derivable from its own entries — no
+ * need to have been watching the stream when it ran.
+ */
+function assistantUsage(messages: unknown[]):
+  | {
+      inputTokens: number;
+      outputTokens: number;
+      totalTokens: number;
+      costUsd?: number;
+    }
+  | undefined {
+  let inputTokens = 0;
+  let outputTokens = 0;
+  let totalTokens = 0;
+  let costUsd = 0;
+  let found = false;
+  for (const message of messages) {
+    const usage = (
+      message as {
+        usage?: {
+          input?: number;
+          output?: number;
+          totalTokens?: number;
+          cost?: { total?: number };
+        };
+      }
+    )?.usage;
+    if (!usage) continue;
+    found = true;
+    inputTokens += Number(usage.input ?? 0);
+    outputTokens += Number(usage.output ?? 0);
+    totalTokens += Number(usage.totalTokens ?? 0);
+    costUsd += Number(usage.cost?.total ?? 0);
+  }
+  if (!found) return undefined;
+  return {
+    inputTokens,
+    outputTokens,
+    totalTokens: totalTokens || inputTokens + outputTokens,
+    ...(costUsd ? { costUsd } : {}),
+  };
 }
 
 /** Tool requests of an assistant turn, in the order the model made them. */
