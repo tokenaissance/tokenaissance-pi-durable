@@ -82,6 +82,12 @@ export type TranscriptEntry =
       timestamp: string;
       toolCallId: string;
       result: string;
+      /**
+       * Images the tool returned as content blocks (`read_image`), as data URLs.
+       * The model saw them; the transcript should too, instead of a note saying
+       * the bytes were withheld.
+       */
+      images?: string[];
     }
   | {
       kind: 'system';

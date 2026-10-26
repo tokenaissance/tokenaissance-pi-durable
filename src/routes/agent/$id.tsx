@@ -82,6 +82,19 @@ function AgentSessionPage() {
     return map;
   }, [view.entries]);
 
+  // A tool that hands the model a picture (`read_image`) also carries it here as a
+  // data URL. The result text says only "Image: chart.png (image/png)", so without
+  // this the transcript would claim an image while showing none.
+  const imagesById = useMemo(() => {
+    const map = new Map<string, string[]>();
+    for (const entry of view.entries) {
+      if (entry.kind === 'tool-result' && entry.images?.length) {
+        map.set(entry.toolCallId, entry.images);
+      }
+    }
+    return map;
+  }, [view.entries]);
+
   // 4. A whole-message provider commits the answer in one batch, so the reveal
   //    also has to smooth the newest committed entry — not just `live`, which
   //    never appears in that case. History renders whole.
@@ -279,6 +292,7 @@ function AgentSessionPage() {
                                 ),
                                 result: resultsById.get(call.id),
                               }}
+                              images={imagesById.get(call.id)}
                             />
                           ))}
                           {/* The turn's price and its actions close the turn: the

@@ -41,6 +41,7 @@ import type { Env } from './env';
 import { createWorkerModels, defaultModel } from './models';
 import { ContainerExecutionEnv, type SandboxStub } from './sandbox-env';
 import { createFetchUrlTool } from './tools/fetch-url';
+import { createReadImageTool } from './tools/read-image';
 
 export class AgentSession extends DurableObject<Env> {
   readonly harness: PiHarness;
@@ -56,6 +57,9 @@ export class AgentSession extends DurableObject<Env> {
     // (read + write safe, bash + edit unsafe), so an interrupted run surfaces
     // instead of silently re-executing a shell command.
     registry.install(CodingTools);
+    // pi's `read` refuses images; this one hands the picture to the model, which is
+    // what makes "show me the image" answerable without printing bytes.
+    registry.install({ name: 'read-image', tools: [createReadImageTool()] });
     // Reading a JavaScript-rendered page: `curl` in the sandbox cannot, and the
     // binding is the credential (no API token in the Worker).
     if (env.BROWSER) {

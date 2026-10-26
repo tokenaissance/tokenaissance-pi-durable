@@ -93,8 +93,16 @@ export function toTranscriptEntry(entry: {
           text ||
           (typeof record.handoff === 'string' ? record.handoff : undefined),
       };
-    case 'pi.tool-result':
-      return { kind: 'tool-result', timestamp, toolCallId, result: text };
+    case 'pi.tool-result': {
+      const images = messageImages(messages);
+      return {
+        kind: 'tool-result',
+        timestamp,
+        toolCallId,
+        result: text,
+        ...(images.length ? { images } : {}),
+      };
+    }
     default:
       return { kind: 'system', timestamp, message: text };
   }
@@ -195,6 +203,30 @@ function assistantToolCalls(messages: unknown[]): ToolCall[] {
 }
 
 /** One pi-ai message → its text: a string content, or its text blocks. */
+/** Image content blocks as data URLs, in the order the tool returned them. */
+function messageImages(messages: unknown[]): string[] {
+  const images: string[] = [];
+  for (const message of messages) {
+    const content = (message as { content?: unknown }).content;
+    if (!Array.isArray(content)) continue;
+    for (const block of content) {
+      const typed = block as {
+        type?: unknown;
+        data?: unknown;
+        mimeType?: unknown;
+      };
+      if (typed?.type !== 'image') continue;
+      if (typeof typed.data !== 'string' || !typed.data) continue;
+      const mime =
+        typeof typed.mimeType === 'string' && typed.mimeType
+          ? typed.mimeType
+          : 'image/png';
+      images.push(`data:${mime};base64,${typed.data}`);
+    }
+  }
+  return images;
+}
+
 function messageText(message: unknown): string {
   if (!message || typeof message !== 'object') return '';
   const content = (message as { content?: unknown }).content;

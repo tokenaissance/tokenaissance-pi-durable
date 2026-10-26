@@ -244,6 +244,53 @@ test('an assistant entry carries its tool calls, with the id that pairs the resu
   );
 });
 
+test('a tool-result keeps the image the model saw, and a text result has none', () => {
+  // A 1x1 PNG: what `read_image` returns in `data`, already base64.
+  const png =
+    'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg==';
+
+  const withImage = toTranscriptEntry({
+    kind: 'pi.tool-result',
+    model: [
+      {
+        role: 'toolResult',
+        toolCallId: 'call-1',
+        toolName: 'read_image',
+        content: [
+          { type: 'text', text: 'Image: blue.png (image/png)' },
+          { type: 'image', data: png, mimeType: 'image/png' },
+        ],
+        isError: false,
+        timestamp: 1_700_000_000_000,
+      },
+    ],
+  }) as { result: string; images?: string[] };
+
+  // The transcript needs a data URL it can put straight into `src`; the model's
+  // raw base64 is not that.
+  assert.deepEqual(withImage.images, [`data:image/png;base64,${png}`]);
+  // The text block still reads as the result — the picture is additive.
+  assert.equal(withImage.result, 'Image: blue.png (image/png)');
+
+  const textOnly = toTranscriptEntry({
+    kind: 'pi.tool-result',
+    model: [
+      {
+        role: 'toolResult',
+        toolCallId: 'call-2',
+        toolName: 'bash',
+        content: [{ type: 'text', text: 'ok' }],
+        isError: false,
+        timestamp: 1_700_000_001_000,
+      },
+    ],
+  }) as { images?: string[] };
+
+  // Absent, not an empty array: every ordinary tool result would otherwise carry
+  // a key that means nothing.
+  assert.equal('images' in textOnly, false);
+});
+
 test('the conversation cap refuses at the limit and allows below it', () => {
   assert.deepEqual(checkConversationCap(0), { allowed: true });
   assert.deepEqual(checkConversationCap(MAX_LIVE_CONVERSATIONS - 1), {

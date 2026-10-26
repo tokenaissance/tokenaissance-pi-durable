@@ -104,10 +104,18 @@ function summarize(result: string): string | undefined {
 export function ToolTrace({
   call,
   sessionId,
+  images,
 }: {
   call: ToolCallView;
   /** Needed to fetch a preview: workspace files are served per conversation. */
   sessionId?: string;
+  /**
+   * Pictures the tool returned to the model, as data URLs (`read_image`).
+   *
+   * The model already saw these; a tool card that showed only its text line
+   * would say "Image: chart.png" and leave the reader looking at nothing.
+   */
+  images?: string[];
 }) {
   const [previewBroken, setPreviewBroken] = useState(false);
   const running = call.result === undefined;
@@ -144,16 +152,27 @@ export function ToolTrace({
                   const kind = binaryKind(call.result);
                   // Preview on the strength of the file the call names, not of the
                   // bytes it printed: `file logo.png` prints one line of text and
-                  // still deserves a picture.
-                  const previewUrl = previewBroken
-                    ? null
-                    : previewUrlFor({
-                        args: call.args,
-                        result: call.result,
-                        sessionId,
-                      });
+                  // still deserves a picture. A tool that returned the image itself
+                  // already rendered it above, so the file preview would be the
+                  // same picture twice.
+                  const previewUrl =
+                    previewBroken || images?.length
+                      ? null
+                      : previewUrlFor({
+                          args: call.args,
+                          result: call.result,
+                          sessionId,
+                        });
                   return (
                     <div className="space-y-1.5">
+                      {images?.map((src, index) => (
+                        <img
+                          key={index}
+                          src={src}
+                          alt={`Tool result image ${index + 1}`}
+                          className="border-border max-h-64 w-auto rounded-md border"
+                        />
+                      ))}
                       {previewUrl ? (
                         <img
                           src={previewUrl}
