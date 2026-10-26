@@ -55,7 +55,7 @@ function AgentListPage() {
   const navigate = useNavigate();
 
   return (
-    <div className="space-y-6">
+    <div className="space-y-6 p-4 md:p-6">
       {dialog}
       {/* On a phone the heading and the button both want the full width, so they
           stack instead of fighting over one line. */}

@@ -115,7 +115,7 @@ function AgentSessionPage() {
     // The shell gives `main` the space under a 3.5rem header; filling exactly that
     // is what stops the composer from covering the last line of the transcript.
     <div className="mx-auto flex h-[calc(100dvh-3.5rem)] w-full flex-col">
-      <header className="flex shrink-0 items-center gap-1 px-3 py-2">
+      <header className="flex shrink-0 items-center gap-1 px-4 py-2 md:px-6">
         <Link
           href="/agent"
           aria-label={m['settings.agent.title']()}
@@ -149,7 +149,7 @@ function AgentSessionPage() {
       <MessageScrollerProvider>
         <MessageScroller className="min-h-0 flex-1">
           <MessageScrollerViewport>
-            <MessageScrollerContent className="mx-auto w-full max-w-3xl px-4 pb-16">
+            <MessageScrollerContent className="mx-auto w-full max-w-3xl px-4 pb-16 md:px-6">
               {view.entries.length === 0 && !view.live ? (
                 <p className="text-muted-foreground py-16 text-center text-sm">
                   {m['settings.agent.placeholder']()}
@@ -269,7 +269,7 @@ function AgentSessionPage() {
         </MessageScroller>
       </MessageScrollerProvider>
 
-      <div className="bg-background shrink-0 border-t px-3 py-3">
+      <div className="bg-background shrink-0 border-t px-4 py-3 md:px-6">
         {/* The support bubble is fixed to the viewport's bottom-right corner; keep
             the composer's own controls out from under it on a phone. */}
         <div className="mx-auto w-full max-w-3xl pe-16 sm:pe-0">

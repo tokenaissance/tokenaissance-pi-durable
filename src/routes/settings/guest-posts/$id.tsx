@@ -212,7 +212,7 @@ function GuestPostEditorPage() {
   const savedSlug = detail.data?.post.slug;
 
   return (
-    <div className="space-y-6 p-6 lg:max-w-4xl">
+    <div className="space-y-6 p-4 md:p-6 lg:max-w-4xl">
       <div className="space-y-3">
         <Link
           href="/settings/guest-posts"

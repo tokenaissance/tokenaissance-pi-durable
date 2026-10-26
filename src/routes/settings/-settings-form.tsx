@@ -70,7 +70,7 @@ export function SettingsForm({
         e.preventDefault();
         form.handleSubmit();
       }}
-      className="space-y-6 p-6"
+      className="space-y-6 p-4 md:p-6"
     >
       <div>
         <h1 className="text-2xl font-bold">{m['settings.profile.title']()}</h1>
