@@ -37,6 +37,10 @@ export const envConfigs: Record<string, string> = {
   auth_secret: procEnv.AUTH_SECRET ?? '',
   auth_cookie_prefix: procEnv.AUTH_COOKIE_PREFIX ?? '',
 
+  // VCS bridge (server-only): the cluster-side process that owns the working copies
+  vcs_bridge_url: procEnv.VCS_BRIDGE_URL ?? '',
+  vcs_bridge_token: procEnv.VCS_BRIDGE_TOKEN ?? '',
+
   // Payment - Stripe
   stripe_secret_key: procEnv.STRIPE_SECRET_KEY ?? '',
   stripe_publishable_key: procEnv.STRIPE_PUBLISHABLE_KEY ?? '',
