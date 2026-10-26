@@ -405,3 +405,34 @@ if (message.role === 'toolResult') continue; // 工具结果被丢弃
 **未验证**：`gateway` 需要真实存在的网关名，本机没有创建（创建需要 token，正是我们想避免的），
 所以只到「编译 + 打包通过」。拿到网关名后一条命令即可验：
 `AI_PROVIDER=gateway CLOUDFLARE_GATEWAY_ID=<name> pnpm dev:cf`
+
+### 12. DeepSeek V4.1 Flash 实测通过 + dev 启动提速
+
+**模型**：`@cf/deepseek-ai/deepseek-v4.1-flash-1017`（Workers AI，经 `ai` 绑定，零 token）
+
+```json
+// 纯文本
+{"kind":"user",      "text":"Reply with exactly one word: pong"}
+{"kind":"assistant", "text":"pong"}
+
+// 工具调用
+{"kind":"user",       "text":"Use the write tool to create ds2.txt containing hello. Then reply done."}
+{"kind":"tool-result","result":"Successfully wrote to ds2.txt"}
+{"kind":"assistant",  "text":"done"}
+```
+
+工具轮数 **1**，无循环。
+
+过程中修掉两个真问题（都只在真机暴露）：
+
+1. **流帧形状**：DeepSeek 用 OpenAI 形状 `{"choices":[{"delta":{"content":"…"}}]}`，
+   llama 用 `{"response":"…"}`。只认后者时表现为"空回答且无报错"。
+2. **工具调用形状**：DeepSeek 返回 `{id,type:"function",function:{name,arguments}}`，
+   而代码只读扁平 `{name,arguments}` → 工具名变空 → 宿主报
+   `[error] Tool  is not available`，模型于是声称"环境不支持"。
+
+**dev 启动**：`sandbox/Dockerfile` 的两个 base 从 tag 改成 digest。原因不是洁癖——
+每次 `wrangler dev` 都会去 Docker Hub 解析 tag，而这里对匿名 token 请求不稳定
+（`failed to fetch anonymous token: connection reset by peer`），一次启动要 60–90 秒甚至失败。
+digest 命中本地镜像库后：**~10 秒**。
+注意 donor 镜像只有 amd64，所以它只作为文件来源，运行基座仍是多架构的 node 镜像。
