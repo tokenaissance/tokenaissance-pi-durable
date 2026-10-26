@@ -6,6 +6,7 @@ import {
   quotaResponse,
 } from '@/server/agent/limits';
 import { sessionGatewayFor } from '@/server/agent/session-gateway';
+import { logAgentError } from '@/server/agent/telemetry';
 
 import { getAuth } from '@/core/auth';
 import { recordEvent } from '@/modules/events/service';
@@ -100,6 +101,7 @@ async function POST({
       headers: envelope.headers,
     });
   } catch (error) {
+    logAgentError('submit.failed', error, { sessionId: params.id });
     return respErr(error instanceof Error ? error.message : 'Failed to submit');
   }
 }

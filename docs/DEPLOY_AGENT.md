@@ -162,6 +162,51 @@ delete.
 Do not describe this as "deleting the user's data" in product copy until that
 upstream API exists (or a schema-versioned cascade is written and tested).
 
+## 8c. Monitoring and alerts
+
+**Health check.** `GET /api/health` answers 200 while the Worker runs and reports
+which bindings it can see (no values, no secrets):
+
+```json
+{
+  "ok": true,
+  "bindings": {
+    "database": true,
+    "sessions": true,
+    "sandbox": true,
+    "ai": true
+  },
+  "agent": { "provider": "gateway-binding", "gateway": true }
+}
+```
+
+Point an uptime monitor at it. A monitor that alerts when the request fails is
+better than one that alerts on a body field, because a deploy that breaks the
+router fails the request too.
+
+**Logs.** `observability` is on in `wrangler.jsonc`. Agent routes emit one JSON line
+per outcome under `scope = "agent"` (`src/server/agent/telemetry.ts`):
+
+```
+wrangler tail --format json | jq 'select(.logs[].message | contains("scope"))'
+```
+
+Failures log at error level with `event = "<action>.failed"` and an id, never the
+message text or tool arguments.
+
+**Alerts to configure in the dashboard** (Cloudflare cannot be configured from this
+repo): Workers → Notifications, then
+
+| Signal                                          | Threshold      | Why                                                |
+| ----------------------------------------------- | -------------- | -------------------------------------------------- |
+| Exceptions                                      | > 0 in 5 min   | a thrown error in a route or the object            |
+| 5xx rate on `/api/agent/*`                      | > 1% in 10 min | provider or storage trouble                        |
+| p99 latency on `/api/agent/sessions/*/messages` | > 5 s          | generation is not the problem; the request path is |
+| Worker CPU p99                                  | > 20 s         | a runaway turn (the exec timeout is 30 s)          |
+
+The agent's own cost is visible without alerts: `GET /api/agent/sessions` reports
+`usage.totalTokens` and `usage.costUsd` per conversation.
+
 ## 9. Deploying a change to the Durable Object class
 
 A deploy replaces the Worker code, but a Durable Object that is already warm keeps

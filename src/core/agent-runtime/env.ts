@@ -58,4 +58,10 @@ export interface Env extends AgentSessionEnv {
   readonly SESSION: DurableObjectNamespace;
   /** One Sandbox per user, addressed by `idFromName(userId)`. */
   readonly SANDBOX: DurableObjectNamespace;
+  /**
+   * The D1 binding. Only presence is inspected here (the health endpoint); the
+   * request path reaches the database through `src/core/db`, which reads it from
+   * the same `__CF_ENV__` channel.
+   */
+  readonly DB?: unknown;
 }

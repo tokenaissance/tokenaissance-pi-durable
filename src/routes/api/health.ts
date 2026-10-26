@@ -1,0 +1,40 @@
+import { createFileRoute } from '@tanstack/react-router';
+
+import type { Env } from '@/core/agent-runtime/env';
+
+function workerEnv(): Env | undefined {
+  return (globalThis as { __CF_ENV__?: Env }).__CF_ENV__;
+}
+
+/**
+ * Liveness for uptime monitors.
+ *
+ * Reports which bindings the Worker can see, without values and without secrets:
+ * enough to tell "deployed but wired wrong" from "down". Always 200 while the
+ * Worker runs, so a monitor alerts on the request failing, not on a red herring.
+ */
+async function GET() {
+  const env = workerEnv();
+  return Response.json(
+    {
+      ok: true,
+      service: 'tokenaissance-pi-durable',
+      time: new Date().toISOString(),
+      bindings: {
+        database: Boolean(env?.DB),
+        sessions: Boolean(env?.SESSION),
+        sandbox: Boolean(env?.SANDBOX),
+        ai: Boolean(env?.AI),
+      },
+      agent: {
+        provider: env?.AI_PROVIDER ?? 'rest',
+        gateway: Boolean(env?.CLOUDFLARE_GATEWAY_ID),
+      },
+    },
+    { headers: { 'cache-control': 'no-store' } }
+  );
+}
+
+export const Route = createFileRoute('/api/health')({
+  server: { handlers: { GET } },
+});
