@@ -45,3 +45,24 @@ export function redactBinaryBlocks(markdown: string): string {
     }
   );
 }
+
+const IMAGE = /\.(png|jpe?g|gif|webp|avif)\b/i;
+
+/** The image a tool call names, from its arguments or its command line. */
+export function imagePathIn(args: string): string | null {
+  try {
+    const parsed = JSON.parse(args) as Record<string, unknown>;
+    for (const key of ['path', 'file_path', 'file', 'target']) {
+      const value = parsed[key];
+      if (typeof value === 'string' && IMAGE.test(value)) return value;
+    }
+  } catch {
+    // Not JSON: fall through to the raw text.
+  }
+  const match = args.match(/[\w./-]*[\w-]\.(?:png|jpe?g|gif|webp|avif)/i);
+  return match ? match[0] : null;
+}
+
+export function isImageKind(kind: string | null): boolean {
+  return kind !== null && /image/i.test(kind);
+}

@@ -3,10 +3,11 @@
 // Follows the AI Elements shape — a `TraceCollapsible` whose trigger is the step
 // and whose content is the detail — instead of a bare output blob. Arguments and
 // output render through `CodeBlock`, so both are highlighted and copyable.
+import { useState } from 'react';
 import { FileWarning, TerminalIcon } from 'lucide-react';
 
 import { useHighlightedCode } from '@/hooks/use-highlighted-code';
-import { binaryKind, byteLength } from '@/components/agent/binary';
+import { binaryKind, byteLength, imagePathIn } from '@/components/agent/binary';
 import {
   CodeBlock,
   CodeBlockActions,
@@ -96,7 +97,15 @@ function summarize(result: string): string | undefined {
   return text.length > 64 ? `${text.slice(0, 63)}…` : text;
 }
 
-export function ToolTrace({ call }: { call: ToolCallView }) {
+export function ToolTrace({
+  call,
+  sessionId,
+}: {
+  call: ToolCallView;
+  /** Needed to fetch a preview: workspace files are served per conversation. */
+  sessionId?: string;
+}) {
+  const [previewBroken, setPreviewBroken] = useState(false);
   const running = call.result === undefined;
   const failed = !running && FAILED.test(call.result ?? '');
   const summary = running ? undefined : summarize(call.result ?? '');
@@ -126,19 +135,43 @@ export function ToolTrace({ call }: { call: ToolCallView }) {
               value={prettyArgs(call.args)}
               language="json"
             />
-            {call.result !== undefined ? (
-              binaryKind(call.result) ? (
-                <p className="text-muted-foreground border-border/60 flex items-center gap-2 border-s ps-3 text-xs">
-                  <FileWarning className="size-3.5 shrink-0" />
-                  <span>
-                    {binaryKind(call.result)} · {new Blob([call.result]).size}{' '}
-                    bytes — not shown as text
-                  </span>
-                </p>
-              ) : (
-                <CodeView title="Result" value={call.result} language="bash" />
-              )
-            ) : null}
+            {call.result !== undefined
+              ? (() => {
+                  const kind = binaryKind(call.result);
+                  if (!kind) {
+                    return (
+                      <CodeView
+                        title="Result"
+                        value={call.result}
+                        language="bash"
+                      />
+                    );
+                  }
+                  // An image the tool touched can be shown instead of described:
+                  // the bytes are fetched back from the workspace by path.
+                  const path = imagePathIn(call.args);
+                  const previewable = path && sessionId && !previewBroken;
+                  return (
+                    <div className="space-y-1.5">
+                      {previewable ? (
+                        <img
+                          src={`/api/agent/sessions/${sessionId}/files?path=${encodeURIComponent(path)}`}
+                          alt={path}
+                          onError={() => setPreviewBroken(true)}
+                          className="border-border max-h-64 w-auto rounded-md border"
+                        />
+                      ) : null}
+                      <p className="text-muted-foreground border-border/60 flex items-center gap-2 border-s ps-3 text-xs">
+                        <FileWarning className="size-3.5 shrink-0" />
+                        <span>
+                          {kind} · {byteLength(call.result)} bytes
+                          {previewable ? ` · ${path}` : ' — not shown as text'}
+                        </span>
+                      </p>
+                    </div>
+                  );
+                })()
+              : null}
           </div>
         </TraceCollapsibleContent>
       </TraceCollapsible>

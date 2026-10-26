@@ -184,7 +184,10 @@ export class Sandbox extends DurableObject<SandboxEnv> {
     const controller = new AbortController();
     const process = await container.exec(argv, {
       cwd: dir,
-      env: opts.env,
+      // A login shell (`bash -lc`) chdirs to $HOME, which put every file the agent
+      // wrote with bash in /root — outside the workspace `read`/`write` are pinned
+      // to, so the tools disagreed about where the work lived.
+      env: { HOME: dir, ...opts.env },
       signal: controller.signal,
     });
 
@@ -284,7 +287,7 @@ export class Sandbox extends DurableObject<SandboxEnv> {
     try {
       process = await container.exec(argv, {
         cwd: dir,
-        env: opts.env,
+        env: { HOME: dir, ...opts.env },
         signal: controller.signal,
       });
       const { exitCode, stdout, stderr } = await process.output();

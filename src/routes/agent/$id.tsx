@@ -267,6 +267,7 @@ function AgentSessionPage() {
                           )}
                           {calls.map((call) => (
                             <ToolTrace
+                              sessionId={id}
                               key={call.id}
                               call={{
                                 id: call.id,
