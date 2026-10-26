@@ -1,7 +1,9 @@
 import { createFileRoute } from '@tanstack/react-router';
+import { AGENT_QUOTA, limitAgentRequest } from '@/server/agent/limits';
 import { sessionGatewayFor } from '@/server/agent/session-gateway';
 
 import { getAuth } from '@/core/auth';
+import { recordEvent } from '@/modules/events/service';
 import { respData, respErr } from '@/lib/resp';
 
 interface SubmitBody {
@@ -24,6 +26,15 @@ async function GET({
     });
     if (!session?.user) return respErr('Unauthorized');
 
+    // Per account too: one user cannot sidestep the IP bucket by switching networks.
+    const userLimited = limitAgentRequest(
+      request,
+      'submit',
+      AGENT_QUOTA.submit,
+      session.user.id
+    );
+    if (userLimited) return userLimited;
+
     const messages = await sessionGatewayFor(session.user.id).messages(
       params.id
     );
@@ -45,6 +56,10 @@ async function POST({
   request: Request;
   params: { id: string };
 }) {
+  // IP bucket before auth: an unauthenticated flood must not reach the auth path.
+  const ipLimited = limitAgentRequest(request, 'submit', AGENT_QUOTA.submit);
+  if (ipLimited) return ipLimited;
+
   try {
     const session = await getAuth().api.getSession({
       headers: request.headers,
@@ -63,6 +78,13 @@ async function POST({
       operationId,
       whenBusy: body.whenBusy,
     });
+    // Audit: the submission is what spends model tokens.
+    await recordEvent({
+      userId: session.user.id,
+      kind: 'agent_prompt_submitted',
+      detail: { sessionId: params.id, chars: text.length },
+    });
+
     // 202: the submission is durable, the answer is not. The drawing asks for
     // exactly this (202 {receipt, accepted}) so a client can tell "accepted" from
     // "already answered" without inspecting the body.

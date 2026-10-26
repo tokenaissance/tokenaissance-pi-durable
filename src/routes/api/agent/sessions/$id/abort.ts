@@ -1,7 +1,9 @@
 import { createFileRoute } from '@tanstack/react-router';
+import { AGENT_QUOTA, limitAgentRequest } from '@/server/agent/limits';
 import { sessionGatewayFor } from '@/server/agent/session-gateway';
 
 import { getAuth } from '@/core/auth';
+import { recordEvent } from '@/modules/events/service';
 import { respData, respErr } from '@/lib/resp';
 
 interface AbortBody {
@@ -20,11 +22,24 @@ async function POST({
   request: Request;
   params: { id: string };
 }) {
+  // IP bucket before auth: an unauthenticated flood must not reach the auth path.
+  const ipLimited = limitAgentRequest(request, 'abort', AGENT_QUOTA.abort);
+  if (ipLimited) return ipLimited;
+
   try {
     const session = await getAuth().api.getSession({
       headers: request.headers,
     });
     if (!session?.user) return respErr('Unauthorized');
+
+    // Per account too: one user cannot sidestep the IP bucket by switching networks.
+    const userLimited = limitAgentRequest(
+      request,
+      'abort',
+      AGENT_QUOTA.abort,
+      session.user.id
+    );
+    if (userLimited) return userLimited;
 
     const body = (await request.json().catch(() => ({}))) as AbortBody;
     const aborted = await sessionGatewayFor(session.user.id).abort({

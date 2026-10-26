@@ -1,4 +1,5 @@
 import { createFileRoute } from '@tanstack/react-router';
+import { AGENT_QUOTA, limitAgentRequest } from '@/server/agent/limits';
 import { sessionGatewayFor } from '@/server/agent/session-gateway';
 
 import { getAuth } from '@/core/auth';
@@ -50,6 +51,11 @@ async function GET({
   request: Request;
   params: { id: string };
 }) {
+  // IP bucket before auth, then the per-account bucket below. The stream is
+  // long-lived, so this guards against a reconnect loop rather than steady use.
+  const ipLimited = limitAgentRequest(request, 'watch', AGENT_QUOTA.watch);
+  if (ipLimited) return ipLimited;
+
   // Same envelope as every other agent route: a missing AUTH_SECRET or a bad
   // cookie must read as a 200 respErr, not an unhandled 500.
   let session;
@@ -59,6 +65,14 @@ async function GET({
     return respErr(error instanceof Error ? error.message : 'Unauthorized');
   }
   if (!session?.user) return respErr('Unauthorized');
+
+  const userLimited = limitAgentRequest(
+    request,
+    'watch',
+    AGENT_QUOTA.watch,
+    session.user.id
+  );
+  if (userLimited) return userLimited;
 
   const frames = await sessionGatewayFor(session.user.id).watch(params.id);
   const reader = frames.getReader();

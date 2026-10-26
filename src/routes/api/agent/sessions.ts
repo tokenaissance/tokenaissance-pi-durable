@@ -1,7 +1,9 @@
 import { createFileRoute } from '@tanstack/react-router';
+import { AGENT_QUOTA, limitAgentRequest } from '@/server/agent/limits';
 import { sessionGatewayFor } from '@/server/agent/session-gateway';
 
 import { getAuth } from '@/core/auth';
+import { recordEvent } from '@/modules/events/service';
 import { respData, respErr } from '@/lib/resp';
 
 async function GET({ request }: { request: Request }) {
@@ -9,6 +11,15 @@ async function GET({ request }: { request: Request }) {
     const session = await getAuth().api.getSession({
       headers: request.headers,
     });
+    // Per account too: one user cannot sidestep the IP bucket by switching networks.
+    const userLimited = limitAgentRequest(
+      request,
+      'sessions',
+      AGENT_QUOTA.createSession,
+      session.user.id
+    );
+    if (userLimited) return userLimited;
+
     if (!session?.user) return respErr('Unauthorized');
 
     const sessions = await sessionGatewayFor(session.user.id).list();
@@ -19,6 +30,14 @@ async function GET({ request }: { request: Request }) {
 }
 
 async function POST({ request }: { request: Request }) {
+  // IP bucket before auth: an unauthenticated flood must not reach the auth path.
+  const ipLimited = limitAgentRequest(
+    request,
+    'sessions',
+    AGENT_QUOTA.createSession
+  );
+  if (ipLimited) return ipLimited;
+
   try {
     const session = await getAuth().api.getSession({
       headers: request.headers,
@@ -26,6 +45,12 @@ async function POST({ request }: { request: Request }) {
     if (!session?.user) return respErr('Unauthorized');
 
     const created = await sessionGatewayFor(session.user.id).create();
+    // Audit: the admin timeline shows who started an agent session.
+    await recordEvent({
+      userId: session.user.id,
+      kind: 'agent_session_created',
+      detail: { sessionId: created.id },
+    });
     return respData(created);
   } catch (error) {
     return respErr(error instanceof Error ? error.message : 'Failed to create');

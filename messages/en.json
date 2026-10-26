@@ -1304,5 +1304,8 @@
   "settings.agent.stop": "Stop",
   "settings.agent.limit": "This tab is over the stream limit. Close another tab to reconnect.",
   "settings.agent.you": "You",
-  "settings.agent.assistant": "Agent"
+  "settings.agent.assistant": "Agent",
+  "admin.user_detail.timeline_agent_session_created": "Started an agent session",
+  "admin.user_detail.timeline_agent_prompt_submitted": "Asked the agent",
+  "admin.user_detail.timeline_agent_run_aborted": "Stopped the agent"
 }

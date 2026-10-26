@@ -1304,5 +1304,8 @@
   "settings.agent.stop": "停止",
   "settings.agent.limit": "本标签页超出了连接上限，关掉另一个标签页后可重连。",
   "settings.agent.you": "你",
-  "settings.agent.assistant": "Agent"
+  "settings.agent.assistant": "Agent",
+  "admin.user_detail.timeline_agent_session_created": "创建了 Agent 会话",
+  "admin.user_detail.timeline_agent_prompt_submitted": "向 Agent 提问",
+  "admin.user_detail.timeline_agent_run_aborted": "中断了 Agent"
 }

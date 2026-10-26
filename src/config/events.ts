@@ -34,6 +34,12 @@ export const userEvents = {
   paywall_hit: { tone: 'amber', client: true },
   // Server only: recordEvent({ userId, kind: 'risk_flagged', detail }).
   risk_flagged: { tone: 'red' },
+
+  // Agent activity. Server only: a client must not be able to claim these.
+  // `agent_prompt_submitted` is the amber one — it is what spends model tokens.
+  agent_session_created: { tone: 'gray' },
+  agent_prompt_submitted: { tone: 'amber' },
+  agent_run_aborted: { tone: 'red' },
 } satisfies Record<string, EventDefinition>;
 
 export type UserEventKind = keyof typeof userEvents;
