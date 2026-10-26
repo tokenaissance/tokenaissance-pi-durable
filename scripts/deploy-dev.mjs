@@ -39,24 +39,24 @@ execFileSync('pnpm', ['cf:build'], {
 
 const original = readFileSync(generated, 'utf8');
 const baked = JSON.parse(original);
-baked.name = dev.name;
-baked.vars = { ...baked.vars, ...dev.vars };
-baked.d1_databases = dev.d1_databases;
-// Without this the dev build inherits production's custom domain and takes it over.
-baked.routes = dev.routes;
-// Structure: the patcher guarantees these are in `wrangler.dev.jsonc`, and the build
-// output in CI carries none of them (no production config is present there).
-baked.durable_objects = dev.durable_objects;
-baked.migrations = dev.migrations;
-baked.containers = dev.containers;
 
-// Bindings that name a resource: leaving these from the production build pointed
-// dev's self-binding at the production Worker (and would quietly settle credits
-// in the wrong environment).
-baked.services = dev.services;
-baked.browser = dev.browser;
-// Worker build id; without it the sandbox object cannot report its version.
-baked.version_metadata = dev.version_metadata;
+/**
+ * The dev config is authoritative for everything the build does not produce.
+ *
+ * Enumerating keys one at a time lost a binding every time a new one was added — first
+ * `durable_objects`, then `ai` — because CI builds without a production config, so the
+ * generated file carries only what Vite/Nitro wrote. Copying every non-build key makes
+ * the dev config the single source and stops that class of miss.
+ */
+const BUILD_OWNED = new Set(['main', 'assets', 'no_bundle', 'rules']);
+for (const [key, value] of Object.entries(dev)) {
+  if (BUILD_OWNED.has(key)) continue;
+  if (key === 'vars') {
+    baked.vars = { ...baked.vars, ...dev.vars };
+    continue;
+  }
+  baked[key] = value;
+}
 writeFileSync(generated, JSON.stringify(baked, null, 2));
 
 console.log(`· deploying ${dev.name}`);
