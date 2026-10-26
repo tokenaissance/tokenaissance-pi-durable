@@ -25,6 +25,20 @@ export interface SessionSummary {
   createdAt: string; // ISO 8601
   updatedAt: string; // ISO 8601
   messageCount: number;
+  /**
+   * Tokens this conversation has spent, as last observed while it streamed.
+   *
+   * Derived, not authoritative. pi-durable's own `Harness` has
+   * `usage(context): Promise<UsageState>`, but that is a SESSION total across all
+   * conversations and needs a chord `Context`; the `agents` wrapper this runtime
+   * talks to (`PiHarness` / `PiSession`) exposes neither. Per-conversation usage
+   * is published only on the event stream — the snapshot's `usage` and
+   * `usage_changed` — so the runtime caches what it sees there.
+   *
+   * Consequence: a conversation that has not streamed since the object restarted
+   * shows no usage rather than a wrong number.
+   */
+  usage?: Usage;
 }
 
 /**
@@ -93,6 +107,14 @@ export interface Usage {
   inputTokens: number;
   outputTokens: number;
   totalTokens: number;
+  /**
+   * Reported spend in USD, when the provider tells us its prices.
+   *
+   * pi reports a per-model `cost` breakdown with the usage; summing it is the
+   * only way to answer "what did this conversation cost" without hard-coding a
+   * price table here.
+   */
+  costUsd?: number;
 }
 
 /**

@@ -32,6 +32,7 @@ import {
   type SessionSummary,
   type StreamFrame,
   type TranscriptEntry,
+  type Usage,
 } from '@/modules/agent/domain';
 import type { SessionGateway } from '@/modules/agent/ports';
 
@@ -102,6 +103,10 @@ export class AgentSession extends DurableObject<Env> {
    */
   async list(): Promise<SessionSummary[]> {
     const sessions = await this.harness.sessions.list();
+    // Usage is cached per conversation while it streams (see `watch`): the host
+    // publishes it only on the event stream, and `list` must not open one stream
+    // per row to read it.
+    const stored = await this.ctx.storage.list<Usage>({ prefix: 'usage:' });
     const summaries = await Promise.all(
       sessions.map(async (info) => {
         const entries = (await this.harness.messages({ session: info.id })).map(
@@ -121,6 +126,11 @@ export class AgentSession extends DurableObject<Env> {
           messageCount: entries.filter(
             (entry) => entry.kind === 'user' || entry.kind === 'assistant'
           ).length,
+          // A cached zero is treated as unknown: it would claim the
+          // conversation spent nothing, which is worse than saying nothing.
+          ...((stored.get(`usage:${info.id}`) as Usage | undefined)?.totalTokens
+            ? { usage: stored.get(`usage:${info.id}`) as Usage }
+            : {}),
         };
       })
     );
@@ -255,7 +265,28 @@ export class AgentSession extends DurableObject<Env> {
           },
         });
 
+        // Bookkeeping: usage reaches us only through this stream, and `list()`
+        // needs it. Only a non-zero total is worth caching — an attach snapshot
+        // normally has none yet, and caching zeros would show "0 tokens" for a
+        // conversation that simply has not streamed since the restart.
+        {
+          const initial = toUsage(snap.usage);
+          if (initial.totalTokens > 0) {
+            void this.ctx.storage.put(`usage:${sessionId}`, initial);
+          }
+        }
+
         void events.start(async (batch) => {
+          // The attach snapshot usually predates any usage, so the useful value
+          // arrives in `usage_changed` events and has to be persisted here.
+          for (const event of batch) {
+            if (event.type === 'usage_changed') {
+              const usage = toUsage((event as { usage?: unknown }).usage);
+              if (usage.totalTokens > 0) {
+                void this.ctx.storage.put(`usage:${sessionId}`, usage);
+              }
+            }
+          }
           push({
             kind: 'batch',
             data: batch.map((event) => ({
@@ -297,14 +328,39 @@ function assistantTextOf(message: unknown): string {
     .join('');
 }
 
+/**
+ * Sum the conversation's usage.
+ *
+ * The stream reports `UsageState` — `{ models: {…}, tools: {…} }`, each value a
+ * `Usage` with `input`/`output`/`cacheRead`/`cacheWrite`/`totalTokens`.
+ * pi-durable's bare `Harness.usage(context)` returns this same structure as a
+ * session-wide total, but it is not reachable through the `agents` wrapper, and
+ * it would not be per conversation anyway. Reading flat `inputTokens` off the
+ * nested shape silently produced zeros, so usage always displayed as 0.
+ */
 function toUsage(usage: unknown) {
-  const value = (usage ?? {}) as Record<string, number>;
-  const inputTokens = value.inputTokens ?? 0;
-  const outputTokens = value.outputTokens ?? 0;
+  const state = (usage ?? {}) as {
+    models?: Record<string, Record<string, number>>;
+    tools?: Record<string, Record<string, number>>;
+  };
+  let inputTokens = 0;
+  let outputTokens = 0;
+  let totalTokens = 0;
+  let costUsd = 0;
+  for (const bucket of [state.models, state.tools]) {
+    for (const entry of Object.values(bucket ?? {})) {
+      inputTokens += Number(entry.input ?? 0);
+      outputTokens += Number(entry.output ?? 0);
+      totalTokens += Number(entry.totalTokens ?? 0);
+      const cost = entry.cost as { total?: number } | undefined;
+      costUsd += Number(cost?.total ?? 0);
+    }
+  }
   return {
     inputTokens,
     outputTokens,
-    totalTokens: value.totalTokens ?? inputTokens + outputTokens,
+    totalTokens: totalTokens || inputTokens + outputTokens,
+    ...(costUsd ? { costUsd } : {}),
   };
 }
 
