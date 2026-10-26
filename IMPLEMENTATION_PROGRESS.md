@@ -599,3 +599,25 @@ faux 四连 write→read→edit→bash                       → 4 轮 + 'faux: 
 2. **审计**：agent 动作没有 `recordEvent`，admin 时间线看不到
 3. **工具输出流**：`tool_execution_update` 无实时内容 —— `onOutput` 只在 exec 结束时调用一次，
    长命令期间 UI 空白（需要 Sandbox 用 RPC 字节流把 stdout 分块推给 ExecutionEnv）
+
+### 23. 审计三项全部收口（配额 / 审计 / 工具输出流）
+
+| 项         | 实现                                                                | 实测证据                                                                                                                            |
+| ---------- | ------------------------------------------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------- |
+| 配额       | `src/server/agent/limits.ts`，IP 桶在前、用户桶在后                 | 提交 `202` → 立刻再提交 `429`（`retry-after: 2`）→ 2.5s 后 `202`                                                                    |
+| 审计       | 3 个 server-only 事件类型 + 双语文案                                | D1 `user_event`：`agent_session_created`、`agent_prompt_submitted`（含 `{sessionId, chars}`）                                       |
+| 工具输出流 | `Sandbox.execStream`（NDJSON 帧）+ `ExecutionEnv` 分块转 `onOutput` | 真实模型跑 `for i in 1 2 3; do echo line$i; sleep 1; done`，SSE 收到 3 条 `tool_execution_update`，逐秒到达，`{"append":"line2\n"}` |
+
+配额按端点成本分档，不是一刀切：提交 2s（花 token）、建会话 3s（可被脚本刷）、
+事件流 1s（只防重连风暴）、中断 0.5s（安全阀）。
+
+`execStream` 用 NDJSON 而不是对象流，是因为 **DO RPC 只能传字节**——这条约束在早期
+`watch()` 上已经踩过一次。没有 `onOutput` 时仍走原来的缓冲 `exec()`，其他调用不付代价。
+
+### 24. 图纸 vs 实现：最终状态
+
+| 类别             | 数量 | 说明                                                                                     |
+| ---------------- | ---- | ---------------------------------------------------------------------------------------- |
+| 图纸要求且已实现 | 全部 | 含本轮补齐的 3 项                                                                        |
+| 遗留偏离         | 0    | 202、30s 超时均已回正                                                                    |
+| 超出图纸         | 8    | 会话元数据、打字机、SSE 监督、零密钥网关、faux、失败可视化、四 provider 模式、pi-ai 升级 |
