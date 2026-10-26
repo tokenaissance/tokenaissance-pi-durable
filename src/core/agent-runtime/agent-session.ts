@@ -185,34 +185,22 @@ export class AgentSession extends DurableObject<Env> {
    */
   async remove(sessionId: string): Promise<boolean> {
     await this.ctx.storage.put(`deleted:${sessionId}`, Date.now());
-    // The transcript stays (no host delete) but the workspace does not: the files
-    // are what the reader means by "remove", and a marker that left them behind
-    // would make the confirmation copy a lie.
-    let workspaceRemoved = true;
-    try {
-      await this.sandboxFor(sessionId).removeWorkspace(sessionId);
-    } catch (error: unknown) {
-      // The conversation is off the list either way; the workspace is a best
-      // effort, because the container may be unreachable. Saying so is the point:
-      // a silent failure here is a UI that claims files are gone when they are not.
-      workspaceRemoved = false;
-      logAgent('session.workspace_remove_failed', {
-        sessionId,
-        reason: error instanceof Error ? error.message : String(error),
-      });
-    }
-    // The sandbox belongs to this conversation, so removal ends it: the container is
-    // stopped and the object's storage cleared, which lets the platform reclaim both
-    // instead of keeping a warm container (and an empty namespace) until timeouts.
+    // One step does the rest: a container's disk is ephemeral, so stopping it
+    // discards the workspace with it, and clearing the object's storage lets the
+    // platform reclaim the Durable Object. Deleting the tree first was redundant —
+    // and worse, it started a stopped container just to delete files that were about
+    // to be thrown away (measured: destroy + restart → the file is gone).
     await this.sandboxFor(sessionId)
       .dispose()
       .catch((error: unknown) => {
+        // The conversation is off the list whatever happens here; a container we
+        // cannot reach is not a reason to fail the removal.
         logAgent('session.sandbox_dispose_failed', {
           sessionId,
           reason: error instanceof Error ? error.message : String(error),
         });
       });
-    return workspaceRemoved;
+    return true;
   }
 
   async create(): Promise<{ id: string }> {

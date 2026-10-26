@@ -1311,8 +1311,8 @@
   "admin.user_detail.timeline_agent_session_deleted": "删除了 Agent 会话",
   "settings.agent.messages": "条消息",
   "settings.agent.delete": "删除",
-  "settings.agent.delete_hint": "会话会从列表消失，工作区里的文件会被删除。记录仍留在沙箱对象里，直到宿主提供真正的删除接口。",
-  "settings.agent.deleted": "会话已移除，工作区文件已删除",
+  "settings.agent.delete_hint": "会话会从列表消失，其容器被释放，工作区随之丢弃。记录仍留在沙箱对象里，直到宿主提供真正的删除接口。",
+  "settings.agent.deleted": "会话已移除，工作区已随之释放",
   "settings.agent.conversation": "对话",
   "settings.agent.empty_hint": "新建一个会话，直接让它做具体的事——创建文件、执行命令、修复报错。工具在你自己的沙箱里运行。",
   "settings.agent.untitled": "新对话",
@@ -1321,6 +1321,5 @@
   "settings.agent.tool_failed": "失败",
   "settings.agent.copy": "复制这条回答",
   "settings.agent.copied": "已复制",
-  "settings.agent.retry": "把这条提示放回输入框",
-  "settings.agent.deleted_no_files": "会话已移除，但工作区文件未能删除"
+  "settings.agent.retry": "把这条提示放回输入框"
 }

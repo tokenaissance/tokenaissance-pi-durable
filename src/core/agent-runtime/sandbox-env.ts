@@ -78,7 +78,6 @@ export interface SandboxStub {
   ): Promise<Array<{ name: string; type: string }>>;
   mkdir(sessionId: string, path: string): Promise<void>;
   remove(sessionId: string, path: string): Promise<void>;
-  removeWorkspace(sessionId: string): Promise<void>;
   destroy(): Promise<void>;
   dispose(): Promise<void>;
   rename(sessionId: string, from: string, to: string): Promise<void>;

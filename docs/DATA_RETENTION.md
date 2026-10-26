@@ -54,8 +54,11 @@ and a restore on wake, or a FUSE mount over R2 — neither is implemented.
 `/workspace/<sessionId>` in the sandbox (`Sandbox.removeWorkspace`, `rm -rf` through
 the container). Measured on dev: a PNG readable before the removal returns
 `File not found` after it, and the removal response carries `workspaceRemoved: true`.
-The container itself is disposed in the same step (stopped, and the object's storage
-cleared), so the platform reclaims it immediately instead of after an inactivity timeout.
+The container is disposed in the same step — stopped, and the object's storage cleared —
+so the platform reclaims it immediately instead of after an inactivity timeout. There is no
+separate "delete the workspace" step: the disk is ephemeral, so stopping the container
+discards it (measured: write a file, `destroy`, restart → `File not found`). Deleting the
+tree first would start a stopped container just to delete what is about to be thrown away.
 Measured on dev (session 38): `running: true` before the removal, `running: false` after.
 
 If the container cannot be reached, the conversation is still removed from the list

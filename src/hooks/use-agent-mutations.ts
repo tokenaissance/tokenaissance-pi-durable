@@ -71,9 +71,7 @@ export function useDeleteAgentSession() {
   const queryClient = useQueryClient();
   return useMutation({
     mutationFn: ({ sessionId }: { sessionId: string }) =>
-      apiDelete<{ removed: boolean; workspaceRemoved?: boolean }>(
-        `/api/agent/sessions/${sessionId}`
-      ),
+      apiDelete<{ removed: boolean }>(`/api/agent/sessions/${sessionId}`),
     onSuccess: () => {
       queryClient.invalidateQueries({ queryKey: agentKeys.sessions() });
     },
