@@ -294,10 +294,11 @@ HTTP route → DO RPC → PiHarness generation (pi-ai)
 2. `stopReason: "error"` + `errorMessage` 被映射层丢掉 —— 生成失败在 UI 上只是一个空气泡。
    已在 domain 的 assistant entry 增加可选 `error`，映射层从 message 上取，页面渲染成红框。
 
-### 6. 仍未验证的
+### 6. 仍未验证的（已被后续记录取代，见 12/15/23 节）
 
-- 真实模型（`CLOUDFLARE_API_KEY` + `CLOUDFLARE_ACCOUNT_ID` 或换成其他 provider）走通一轮
-- `read` / `edit` / `bash` 四个工具的其余三个（本轮只跑了 `write`）
+> 本节的结论已过期：真实模型、四个工具、零密钥网关、工具输出流均已实测通过。
+> 保留原文只为了留下"当时还不知道什么"的痕迹。
+
 - 浏览器端 SSE 实际连线（`fetch` 流 + `setQueryData`）——路由层已冒烟，页面层未点开
 
 ### 7. 浏览器端 SSE 直播（真实点开页面验证）
@@ -388,11 +389,11 @@ if (message.role === 'toolResult') continue; // 工具结果被丢弃
 
 ### 11. 三条通路（provider 选型定稿）
 
-| `AI_PROVIDER` | 凭证                                           | 解析由谁做                                           | 网关能力                      | 状态             |
-| ------------- | ---------------------------------------------- | ---------------------------------------------------- | ----------------------------- | ---------------- |
-| 未设          | `CLOUDFLARE_API_KEY` + `CLOUDFLARE_ACCOUNT_ID` | pi-ai (`cloudflare-workers-ai` → openai-completions) | 无                            | 可用             |
-| `bound`       | 无（`ai` 绑定）                                | **本仓手写**（两种流帧形状 + 工具协商）              | 无                            | 已验证           |
-| `gateway`     | 无（`ai` 绑定）+ `CLOUDFLARE_GATEWAY_ID`       | pi-ai (`openai-completions`)                         | **有**（缓存/重试/日志/路由） | 编译通过，待真机 |
+| `AI_PROVIDER` | 凭证                                           | 解析由谁做                                           | 网关能力                      | 状态   |
+| ------------- | ---------------------------------------------- | ---------------------------------------------------- | ----------------------------- | ------ |
+| 未设          | `CLOUDFLARE_API_KEY` + `CLOUDFLARE_ACCOUNT_ID` | pi-ai (`cloudflare-workers-ai` → openai-completions) | 无                            | 可用   |
+| `bound`       | 无（`ai` 绑定）                                | 本仓手写（**已删除**，见 13 节）                     | 无                            | 已移除 |
+| `gateway`     | key + account + `CLOUDFLARE_GATEWAY_ID`        | pi-ai (`cloudflare-ai-gateway`)                      | **有**（缓存/重试/日志/路由） | 可用   |
 
 `gateway` 走的是 pi-ai 的绑定直通：`env.AI.fetch` 服务
 `workers-binding.ai/ai-gateway/gateways/{gateway}/workers-ai/...`，身份由 binding 通道携带，
@@ -402,9 +403,9 @@ if (message.role === 'toolResult') continue; // 工具结果被丢弃
 `cf-aig-authorization: Bearer cloudflare-gateway-binding`，同时把适配器自动加的
 `Authorization` / `x-api-key` 置为 null —— 否则网关会把它们当成 BYOK 密钥覆盖自己的配置。
 
-**未验证**：`gateway` 需要真实存在的网关名，本机没有创建（创建需要 token，正是我们想避免的），
-所以只到「编译 + 打包通过」。拿到网关名后一条命令即可验：
-`AI_PROVIDER=gateway CLOUDFLARE_GATEWAY_ID=<name> pnpm dev:cf`
+**已更新（2026-10-26）**：零密钥版本 `gateway-binding` 已在真实网关 `pi-durable` 上实测通过
+（纯文本 `v41-ok`、工具调用一轮），见 15 节与 20 节。上面的表反映的是 token 版本 `gateway`，
+两者共用 pi-ai 的同一套目录与适配器，只换传输。
 
 ### 12. DeepSeek V4.1 Flash 实测通过 + dev 启动提速
 

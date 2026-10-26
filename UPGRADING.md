@@ -46,6 +46,46 @@ exports, permission codes, and behavior that changes for end users.
 
 ---
 
+## 2026-10-26: Agent runtime (durable sessions, sandbox tools, AI Gateway)
+
+Adds a per-user agent: a Durable Object hosts the session, a Cloudflare container
+runs the tools, and answers stream to the browser over SSE.
+
+**Wrangler config — required.** Merge these into `wrangler.jsonc` (copy the shape
+from `wrangler.example.jsonc`):
+
+- `durable_objects` with `SESSION` (`AgentSession`) and `SANDBOX` (`Sandbox`)
+- `containers` with the `sandbox` image, built from `sandbox/Dockerfile`
+  (`dockerfile: "../../sandbox/Dockerfile"` — the path is relative to
+  `.output/server`, so the `../..` is not a mistake)
+- `migrations` v1 declaring both classes as `new_sqlite_classes`
+- `ai` binding `{ "binding": "AI" }` — only `AI_PROVIDER=gateway-binding` uses it
+- `exports` in `wrangler.jsonc`: `{"cloudflare": "./src/exports.cloudflare.ts"}`
+
+**Env — required, per deployment.** New variables (see `.env.example`):
+`AI_PROVIDER` (`gateway-binding` | `gateway` | `faux` | unset), `AI_MODEL`,
+`CLOUDFLARE_GATEWAY_ID`, and for the HTTP routes `CLOUDFLARE_API_KEY` +
+`CLOUDFLARE_ACCOUNT_ID`. Set them as Worker secrets/vars; `wrangler dev` needs
+`--var` or a `.dev.vars` (gitignored).
+
+**Assets.** The Worker now ships a container image. Deploy builds it, so CI needs
+a Docker daemon; `wrangler deploy --dry-run` is the cheap check.
+
+**No schema change.** The agent's tables (`pi_*`, 9 of them) are created by
+`@earendil-works/pi-durable` inside the Durable Object's SQLite on first use —
+nothing to add to `src/config/db/schema.ts`, and `pnpm db:push` does not touch
+them.
+
+**Dependencies that must move together.** `@earendil-works/pi-durable`,
+`@earendil-works/pi-ai`, `agents` and `@cloudflare/sandbox` are versioned as a
+set: the sandbox image tag must match `@cloudflare/sandbox`, and pi-durable
+requires a compatible pi-ai. pi-ai 1.4.0 is the version whose model catalog
+includes `workers-ai/@cf/deepseek-ai/deepseek-v4.1-flash-1017`, the default on
+the gateway route.
+
+**Local dev.** `pnpm dev:cf` (wraps `cf:build` → `wrangler dev` on 8787). Plain
+`pnpm dev` does not run Durable Objects or containers.
+
 ## 2026-10-17: Guest posts (off by default)
 
 Outside authors can submit paid articles: they write at

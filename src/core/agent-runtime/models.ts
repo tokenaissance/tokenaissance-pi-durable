@@ -160,6 +160,16 @@ export function createWorkerModels(env: AgentSessionEnv): Models {
   }
 
   if (env.AI_PROVIDER === GATEWAY_BINDING_FLAG) {
+    // Fail here, with an actionable message, rather than inside the first
+    // generation: a deployment that forgot the binding would otherwise surface
+    // as a generic "Connection error." in a chat bubble.
+    if (typeof env.AI?.fetch !== 'function') {
+      throw new Error(
+        'AI_PROVIDER=gateway-binding needs the Workers AI binding (env.AI.fetch). ' +
+          'Add { "ai": { "binding": "AI" } } to wrangler.jsonc and redeploy; ' +
+          'local dev does not prove the edge supports it.'
+      );
+    }
     // Same gateway provider and catalog, with the binding as transport: the
     // gateway's features without a stored token.
     return createKeylessGatewayModels(env);
