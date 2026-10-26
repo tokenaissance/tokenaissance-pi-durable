@@ -12,7 +12,10 @@
  * shortfall — existing work is never cut off mid-run.
  */
 import { createFileRoute } from '@tanstack/react-router';
+import { eq } from 'drizzle-orm';
 
+import { db } from '@/core/db';
+import { user } from '@/config/db/schema';
 import { getAllConfigs } from '@/modules/config/service';
 import { consume, getBalance } from '@/modules/credits/service';
 import { recordEvent } from '@/modules/events/service';
@@ -51,11 +54,21 @@ export const Route = createFileRoute('/api/agent/settle')({
           return respData({ charged: 0, owed, shortfall: 0 });
         }
 
+        // The reservation row carries the customer's email; a settlement row must
+        // too, or the ledger reads as a decrement with no matching record when it
+        // is filtered by email (which is how the admin timeline reads it).
+        const [owner] = await db()
+          .select({ email: user.email })
+          .from(user)
+          .where(eq(user.id, body.userId))
+          .limit(1);
+
         const balance = await getBalance(body.userId);
         const charged = Math.min(extra, Math.max(0, balance));
         if (charged > 0) {
           await consume({
             userId: body.userId,
+            userEmail: owner?.email ?? undefined,
             credits: charged,
             scene: 'agent_prompt',
             description: `Agent tokens (${body.tokens})`,
