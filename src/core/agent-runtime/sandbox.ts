@@ -30,8 +30,16 @@ import type { SandboxEnv } from './env';
 /** How long an idle container is kept alive (drawing: 官方示例 10 分钟). */
 const INACTIVITY_TIMEOUT_MS = 10 * 60 * 1000;
 
-/** Default per-command timeout; the platform has none of its own. */
-const DEFAULT_EXEC_TIMEOUT_MS = 120_000;
+/**
+ * Default per-command timeout. The platform has none of its own, and the
+ * drawing sets 30s: a tool call is a single command, not a job.
+ *
+ * 30s also keeps the turn recoverable — pi receives a timeout result and can
+ * retry with a narrower command or move the work to a background process —
+ * and keeps one long command from holding the object's single event loop.
+ * Override per call when a specific tool legitimately needs longer.
+ */
+const DEFAULT_EXEC_TIMEOUT_MS = 30_000;
 
 /** Workspace root; every session gets a directory under it. */
 const WORKSPACE_ROOT = '/workspace';

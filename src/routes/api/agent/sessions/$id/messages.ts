@@ -63,7 +63,14 @@ async function POST({
       operationId,
       whenBusy: body.whenBusy,
     });
-    return respData(receipt);
+    // 202: the submission is durable, the answer is not. The drawing asks for
+    // exactly this (202 {receipt, accepted}) so a client can tell "accepted" from
+    // "already answered" without inspecting the body.
+    const envelope = respData(receipt);
+    return new Response(envelope.body, {
+      status: 202,
+      headers: envelope.headers,
+    });
   } catch (error) {
     return respErr(error instanceof Error ? error.message : 'Failed to submit');
   }
