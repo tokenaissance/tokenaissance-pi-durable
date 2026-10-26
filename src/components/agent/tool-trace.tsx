@@ -122,6 +122,28 @@ export function ToolTrace({
   const failed = !running && FAILED.test(call.result ?? '');
   const summary = running ? undefined : summarize(call.result ?? '');
 
+  // What to show above the fold: pictures the tool handed back, otherwise the file
+  // the call names (`file logo.png` prints one line and still deserves a picture).
+  const gallery: { src: string; alt: string }[] = images?.length
+    ? images.map((src, index) => ({
+        src,
+        alt: `Tool result image ${index + 1}`,
+      }))
+    : previewBroken || call.result === undefined || !binaryKind(call.result)
+      ? []
+      : [
+          // Only for a step that actually printed bytes. A step that merely wrote
+          // the file ("wrote chart.png, 132 bytes") would otherwise draw the same
+          // picture again, right next to the step that showed it.
+          previewUrlFor({
+            args: call.args,
+            result: call.result,
+            sessionId,
+          }),
+        ]
+          .filter((url): url is string => Boolean(url))
+          .map((src) => ({ src, alt: 'Workspace image' }));
+
   return (
     <Trace>
       <TraceCollapsible>
@@ -140,6 +162,22 @@ export function ToolTrace({
             ) : null}
           </TraceLine>
         </TraceCollapsibleTrigger>
+        {/* The picture is the answer, not a log line: it stays visible whether or
+            not the step is expanded. A reader who asked to see an image should not
+            have to click a tool card to find out whether one arrived. */}
+        {gallery.length ? (
+          <div className="ms-5 mt-1 space-y-1.5">
+            {gallery.map((image) => (
+              <img
+                key={image.src.slice(-32) + image.alt}
+                src={image.src}
+                alt={image.alt}
+                onError={() => setPreviewBroken(true)}
+                className="border-border max-h-64 w-auto rounded-md border"
+              />
+            ))}
+          </div>
+        ) : null}
         <TraceCollapsibleContent>
           <div className="space-y-2 pb-2">
             <CodeView
@@ -147,59 +185,19 @@ export function ToolTrace({
               value={prettyArgs(call.args)}
               language="json"
             />
-            {call.result !== undefined
-              ? (() => {
-                  const kind = binaryKind(call.result);
-                  // Preview on the strength of the file the call names, not of the
-                  // bytes it printed: `file logo.png` prints one line of text and
-                  // still deserves a picture. A tool that returned the image itself
-                  // already rendered it above, so the file preview would be the
-                  // same picture twice.
-                  const previewUrl =
-                    previewBroken || images?.length
-                      ? null
-                      : previewUrlFor({
-                          args: call.args,
-                          result: call.result,
-                          sessionId,
-                        });
-                  return (
-                    <div className="space-y-1.5">
-                      {images?.map((src, index) => (
-                        <img
-                          key={index}
-                          src={src}
-                          alt={`Tool result image ${index + 1}`}
-                          className="border-border max-h-64 w-auto rounded-md border"
-                        />
-                      ))}
-                      {previewUrl ? (
-                        <img
-                          src={previewUrl}
-                          alt="Workspace image"
-                          onError={() => setPreviewBroken(true)}
-                          className="border-border max-h-64 w-auto rounded-md border"
-                        />
-                      ) : null}
-                      {kind ? (
-                        <p className="text-muted-foreground border-border/60 flex items-center gap-2 border-s ps-3 text-xs">
-                          <FileWarning className="size-3.5 shrink-0" />
-                          <span>
-                            {kind} · {byteLength(call.result)} bytes
-                            {previewUrl ? '' : ' — not shown as text'}
-                          </span>
-                        </p>
-                      ) : (
-                        <CodeView
-                          title="Result"
-                          value={call.result}
-                          language="bash"
-                        />
-                      )}
-                    </div>
-                  );
-                })()
-              : null}
+            {call.result !== undefined ? (
+              binaryKind(call.result) ? (
+                <p className="text-muted-foreground border-border/60 flex items-center gap-2 border-s ps-3 text-xs">
+                  <FileWarning className="size-3.5 shrink-0" />
+                  <span>
+                    {binaryKind(call.result)} · {byteLength(call.result)} bytes
+                    {gallery.length ? '' : ' — not shown as text'}
+                  </span>
+                </p>
+              ) : (
+                <CodeView title="Result" value={call.result} language="bash" />
+              )
+            ) : null}
           </div>
         </TraceCollapsibleContent>
       </TraceCollapsible>
