@@ -17,13 +17,13 @@ except where it says otherwise.
 
 ```bash
 # D1 — then put the printed id into wrangler.jsonc (database_id)
-npx wrangler d1 create shipany-db
+npx wrangler d1 create pi-durable-db
 
 # AI Gateway — create a gateway named pi-durable in the dashboard, or reuse one.
 # Its NAME (not its id) is what CLOUDFLARE_GATEWAY_ID takes.
 
 # Schema (drizzle tables: users, config, orders, …)
-npx wrangler d1 migrations apply shipany-db --remote
+npx wrangler d1 migrations apply pi-durable-db --remote
 ```
 
 The agent's own tables do **not** need a migration: `@earendil-works/pi-durable`

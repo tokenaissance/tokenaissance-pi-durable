@@ -33,7 +33,7 @@
   "d1_databases": [
     {
       "binding": "DB",
-      "database_name": "shipany-db",
+      "database_name": "pi-durable-db",
       "database_id": "REPLACE_WITH_OUTPUT_OF_WRANGLER_D1_CREATE",
       "migrations_dir": "drizzle",
     },

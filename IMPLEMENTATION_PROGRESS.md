@@ -218,7 +218,7 @@ The following containers are available:
 前置（都是本地环境，不是代码改动）：
 
 - `pnpm db:generate` → `drizzle/0000_flaky_kang.sql`
-- `wrangler d1 migrations apply shipany-db --local --persist-to .wrangler/state`（77 条语句）
+- `wrangler d1 migrations apply <db> --local --persist-to .wrangler/state`（77 条语句；当时的库名随后改为 `pi-durable-db`）
 - dev server 必须用同一 `--persist-to .wrangler/state`，否则读到另一个空库（表现为 `no such table: config`）
 - `--var VITE_APP_URL:http://127.0.0.1:8787`：模板里的 `<worker>.<subdomain>` 占位符会让 better-auth 报
   `Invalid base URL`
