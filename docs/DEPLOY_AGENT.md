@@ -8,14 +8,14 @@ except where it says otherwise.
 
 Two, and they never share a database:
 
-|               | production                                               | dev                                                          |
-| ------------- | -------------------------------------------------------- | ------------------------------------------------------------ |
-| Worker        | `tokenaissance-pi-durable`                               | `tokenaissance-pi-durable-dev`                               |
-| URL           | https://tokenaissance-pi-durable.sakurainlab.workers.dev | https://tokenaissance-pi-durable-dev.sakurainlab.workers.dev |
-| D1            | `pi-durable-db`                                          | `pi-durable-db-dev`                                          |
-| `AUTH_SECRET` | production secret                                        | its own secret                                               |
-| config        | `wrangler.jsonc`                                         | `wrangler.dev.jsonc`                                         |
-| deploy        | `pnpm cf:deploy`                                         | `pnpm cf:deploy:dev`                                         |
+|               | production                    | dev                               |
+| ------------- | ----------------------------- | --------------------------------- |
+| Worker        | `tokenaissance-pi-durable`    | `tokenaissance-pi-durable-dev`    |
+| URL           | https://new.tokenaissance.com | https://dev-new.tokenaissance.com |
+| D1            | `pi-durable-db`               | `pi-durable-db-dev`               |
+| `AUTH_SECRET` | production secret             | its own secret                    |
+| config        | `wrangler.jsonc`              | `wrangler.dev.jsonc`              |
+| deploy        | `pnpm cf:deploy`              | `pnpm cf:deploy:dev`              |
 
 Both configs are gitignored working copies (they carry real ids and URLs);
 `wrangler.example.jsonc` and `wrangler.dev.example.jsonc` are the templates.

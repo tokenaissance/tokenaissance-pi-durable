@@ -50,7 +50,7 @@ jobs:
       - name: Build env
         run: |
           cat > .env.production <<'EOF'
-          VITE_APP_URL=https://tokenaissance-pi-durable.sakurainlab.workers.dev
+          VITE_APP_URL=https://new.tokenaissance.com
           VITE_APP_NAME=Tokenaissance
           DATABASE_PROVIDER=d1
           AUTH_SECRET=ci-placeholder-not-a-secret
@@ -74,7 +74,7 @@ jobs:
       - name: Smoke test
         run: |
           set -e
-          base="https://tokenaissance-pi-durable.sakurainlab.workers.dev"
+          base="https://new.tokenaissance.com"
           for i in $(seq 1 20); do
             code=$(curl -s -o /dev/null -w '%{http_code}' --max-time 20 "$base/api/health" || true)
             if [ "$code" = "200" ]; then

@@ -37,14 +37,21 @@ execFileSync('pnpm', ['cf:build'], {
   },
 });
 
-const baked = JSON.parse(readFileSync(generated, 'utf8'));
+const original = readFileSync(generated, 'utf8');
+const baked = JSON.parse(original);
 baked.name = dev.name;
 baked.vars = { ...baked.vars, ...dev.vars };
 baked.d1_databases = dev.d1_databases;
+// Without this the dev build inherits production's custom domain and takes it over.
+baked.routes = dev.routes;
 writeFileSync(generated, JSON.stringify(baked, null, 2));
 
 console.log(`· deploying ${dev.name}`);
 execFileSync('npx', ['wrangler', 'deploy', '--config', generated], {
   stdio: 'inherit',
 });
+// Leave the generated config as the production build made it: a later
+// `wrangler deploy` from the repo root would otherwise ship dev's routes.
+writeFileSync(generated, original);
+
 console.log(`\ndev: ${DEV_URL}`);
