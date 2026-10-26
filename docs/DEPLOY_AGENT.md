@@ -4,6 +4,24 @@ A checklist for shipping this project to Cloudflare with the agent pages working
 Everything here was verified locally (`wrangler deploy --dry-run`, `wrangler dev`)
 except where it says otherwise.
 
+## Environments
+
+There is **one environment**: the Worker at
+`https://tokenaissance-pi-durable.sakurainlab.workers.dev`. It serves customers and
+is also what a change is verified against before it is announced, so a smoke test
+writes real rows.
+
+Two consequences worth knowing:
+
+- a test signup is real data: delete the `user` / `session` / `account` / `credit`
+  rows afterwards, and remember that its Durable Object keeps the conversations
+  (docs/DATA_RETENTION.md);
+- a broken deploy reaches customers immediately. `wrangler deploy --dry-run` and
+  `docs/DEPLOY_AGENT.md` §5 are the gate, not a staging hop.
+
+If the traffic ever justifies a second Worker, the shape is: same config with
+`name` suffixed, its own D1, its own `AUTH_SECRET`, and its own `VITE_APP_URL`.
+
 ## 0. Before you start
 
 | Need                             | Why                                                                        |
