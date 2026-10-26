@@ -52,7 +52,9 @@ export async function callBridge<T>(
     | null;
   if (!response.ok || !body || !('ok' in body) || !body.ok) {
     const message =
-      body && 'error' in body ? body.error : `bridge answered ${response.status}`;
+      body && 'error' in body
+        ? body.error
+        : `bridge answered ${response.status}`;
     throw new VcsError(message, response.status >= 500 ? 502 : response.status);
   }
   return body.data;
