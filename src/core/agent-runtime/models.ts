@@ -19,21 +19,23 @@ import {
   type FauxResponseStep,
   type Models,
 } from '@earendil-works/pi-ai';
+import { cloudflareAIGatewayProvider } from '@earendil-works/pi-ai/providers/cloudflare-ai-gateway';
 import { cloudflareWorkersAIProvider } from '@earendil-works/pi-ai/providers/cloudflare-workers-ai';
 
 import type { AgentSessionEnv } from './env';
-import {
-  BINDING_DEFAULT_MODEL_ID,
-  BINDING_PROVIDER_FLAG,
-  BINDING_PROVIDER_ID,
-  createBindingModels,
-} from './workers-ai-binding';
-import {
-  createGatewayBindingModels,
-  GATEWAY_DEFAULT_MODEL_ID,
-  GATEWAY_PROVIDER_FLAG,
-  GATEWAY_PROVIDER_ID,
-} from './workers-ai-gateway';
+
+/**
+ * The official AI Gateway provider id. Its model ids are `<provider>/<model>`,
+ * e.g. `workers-ai/@cf/meta/llama-3.3-70b-instruct-fp8-fast`.
+ */
+export const AI_GATEWAY_PROVIDER_ID = 'cloudflare-ai-gateway';
+
+/** The `AI_PROVIDER` value that selects the official gateway provider. */
+export const GATEWAY_PROVIDER_FLAG = 'gateway';
+
+/** Default model on the gateway; any id from its catalog works. */
+export const GATEWAY_DEFAULT_MODEL_ID =
+  'workers-ai/@cf/meta/llama-3.3-70b-instruct-fp8-fast';
 
 /** Fallback when `AI_MODEL` is unset. Any id in the provider's catalog works. */
 export const DEFAULT_MODEL_ID = '@cf/meta/llama-3.3-70b-instruct-fp8-fast';
@@ -80,26 +82,6 @@ export function createAuthContext(env: AgentSessionEnv): AuthContext {
  */
 export function createWorkerModels(env: AgentSessionEnv): Models {
   const models = createModels({ authContext: createAuthContext(env) });
-
-  if (env.AI_PROVIDER === GATEWAY_PROVIDER_FLAG) {
-    // AI Gateway over the binding: caching, retries, logs and routing without a
-    // stored token. Throws with a specific message when misconfigured.
-    return createGatewayBindingModels(
-      env as unknown as Parameters<typeof createGatewayBindingModels>[0]
-    );
-  }
-
-  if (env.AI_PROVIDER === BINDING_PROVIDER_FLAG) {
-    const binding = createBindingModels(env);
-    if (!binding) {
-      // Fail loudly: without the binding there is no credential either, so a
-      // silent fallback would surface later as an unexplained empty answer.
-      throw new Error(
-        'AI_PROVIDER=bound needs an `ai` binding: add { "ai": { "binding": "AI" } } to wrangler.jsonc'
-      );
-    }
-    return binding;
-  }
 
   if (env.AI_PROVIDER === FAUX_PROVIDER_ID) {
     const faux = fauxProvider({
@@ -155,6 +137,15 @@ export function createWorkerModels(env: AgentSessionEnv): Models {
     return models;
   }
 
+  if (env.AI_PROVIDER === GATEWAY_PROVIDER_FLAG) {
+    // pi-ai's own AI Gateway provider: every API family it knows, plus the
+    // gateway's caching, retries, logging and model routing. Credentials come
+    // from CLOUDFLARE_API_KEY / CLOUDFLARE_ACCOUNT_ID / CLOUDFLARE_GATEWAY_ID
+    // through the same AuthContext the REST provider uses.
+    models.setProvider(cloudflareAIGatewayProvider());
+    return models;
+  }
+
   models.setProvider(cloudflareWorkersAIProvider());
   return models;
 }
@@ -166,14 +157,8 @@ export function defaultModel(env: AgentSessionEnv): ModelRef {
   }
   if (env.AI_PROVIDER === GATEWAY_PROVIDER_FLAG) {
     return {
-      provider: GATEWAY_PROVIDER_ID,
+      provider: AI_GATEWAY_PROVIDER_ID,
       id: env.AI_MODEL ?? GATEWAY_DEFAULT_MODEL_ID,
-    };
-  }
-  if (env.AI_PROVIDER === BINDING_PROVIDER_FLAG) {
-    return {
-      provider: BINDING_PROVIDER_ID,
-      id: env.AI_MODEL ?? BINDING_DEFAULT_MODEL_ID,
     };
   }
   return { provider: MODEL_PROVIDER_ID, id: env.AI_MODEL ?? DEFAULT_MODEL_ID };
