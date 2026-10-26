@@ -1,0 +1,78 @@
+# Changelog
+
+All notable changes to this deployment. Dates are the date of the deploy that
+carried the change.
+
+## [0.1.0] - 2026-10-26
+
+First version of `tokenaissance-pi-durable`: the template plus a durable agent that
+answers in the browser, runs tools in a sandbox, and speaks Workers AI through an
+AI Gateway with no stored API token. Deployed at
+`https://tokenaissance-pi-durable.sakurainlab.workers.dev`.
+
+### Added
+
+- **Agent runtime.** One `AgentSession` Durable Object per user (`idFromName(userId)`)
+  hosting pi-durable; one `Sandbox` object per user running the container. Tools
+  come from `CodingTools` over a `ContainerExecutionEnv`, so `write`/`read`/`edit`/
+  `bash` run in `/workspace/<conversation>`.
+- **Streaming to the browser.** `GET /api/agent/sessions/:id/events` serves SSE
+  frames (snapshot, batch, end) over Durable Object RPC, with rotation at 15 minutes
+  and a lag guard at 500 frames/second. The client reconnects with jittered backoff,
+  at most twice.
+- **Transcript projection.** pi's entries become `user` / `assistant` / `tool-result`
+  entries; a failed generation keeps its error instead of rendering as an empty
+  bubble; a replayed commit does not duplicate.
+- **AI Gateway without a token.** `AI_PROVIDER=gateway-binding` routes the official
+  `cloudflare-ai-gateway` catalog and adapters over `env.AI.fetch`
+  (`workers-binding.ai/ai-gateway/...`), so caching, retries, logging and model
+  routing work with no stored credential. `gateway` (token over HTTPS), the REST
+  default, and a deterministic `faux` provider remain available.
+- **Conversation UI.** Built on shadcn's AI Elements shapes with the project's Base
+  UI components: `Message`/`Bubble` turns, `MessageScroller` with scroll-to-end,
+  `Trace` + `CodeBlock` for tool calls (shiki-highlighted, copyable), markdown
+  responses, a composer that grows and sends on Enter, Stop only while running, and
+  a reveal that reads as typing even when the provider commits a message whole.
+- **Session list** with real titles, timestamps, message counts, token spend and USD
+  cost per conversation; create lands in the new conversation; delete archives.
+- **Access layer.** Per-user quotas counted in the Durable Object (submit 2 s,
+  create 3 s, events 1 s, abort 0.5 s), plus an IP bucket before auth. Audit events
+  for session created / prompt submitted / run aborted / session deleted.
+- **Ops.** `GET /api/health` reports binding presence and the active provider;
+  agent routes emit `scope=agent` JSON logs; `docs/DEPLOY_AGENT.md` covers deploy,
+  smoke tests, triage and the four alerts worth configuring.
+- **CI** (`typecheck → tests → format → cf:build`) and a conversation cap of 50 to
+  bound growth while deletion waits for the host.
+
+### Changed
+
+- `@earendil-works/pi-ai` 1.1.0 → 1.4.0: its generated gateway catalog gained
+  `workers-ai/@cf/deepseek-ai/deepseek-v4.1-flash-1017`, which is now the default
+  model on the gateway route.
+- Sandbox image bases pinned by digest, so `wrangler dev` stops resolving tags
+  against Docker Hub (startup 60–90 s → ~10 s).
+- D1 renamed `shipany-db` → `pi-durable-db`; Worker and package renamed
+  `shipany-tanstack` → `tokenaissance-pi-durable`.
+- `exec` timeout is 30 s per command; a submission answers `202` because it is
+  accepted, not answered.
+
+### Fixed
+
+- Tool calls from OpenAI-shaped providers reached pi with an empty name
+  ("Tool is not available"); both tool-call shapes are normalised.
+- Streamed text from providers using `choices[].delta.content` produced an empty
+  answer with no error; both frame shapes are handled.
+- Usage always displayed as 0: the mapper read flat counters off a `{models, tools}`
+  structure.
+- The gateway URL rewrite rejected every real URL (it compared the wrong path
+  segment) and never matched percent-encoded placeholders.
+- A quota block landed in `GET /sessions` before the auth check while session
+  creation itself was unthrottled.
+
+### Known limitations
+
+- Deleting a conversation archives it; the transcript stays in the object's SQLite
+  until pi-durable offers `sessions.delete()` (`docs/UPSTREAM.md`).
+- Billing is a fixed number of credits per prompt, off by default; token-based
+  settlement is future work.
+- The per-IP quota is per isolate; the per-user quota is authoritative.
