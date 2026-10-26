@@ -8,7 +8,11 @@ import { test } from 'node:test';
 import { limitAgentRequest } from '@/server/agent/limits';
 
 import { toBindingUrl } from '@/core/agent-runtime/workers-ai-gateway';
-import { applyFrame, toTranscriptEntry } from '@/modules/agent/domain/frames';
+import {
+  applyFrame,
+  emptyView,
+  toTranscriptEntry,
+} from '@/modules/agent/domain/frames';
 import {
   checkConversationCap,
   MAX_LIVE_CONVERSATIONS,
@@ -97,10 +101,13 @@ test('text deltas append, and a whole-message change replaces', () => {
       payload: { changes: [{ type: 'text_delta', delta: text }] },
     }) as never;
 
-  let view = applyFrame({ entries: [], live: '', running: false }, {
-    kind: 'batch',
-    data: [delta('hel'), delta('lo')],
-  } as never);
+  let view = applyFrame(
+    { entries: [], live: '', liveThinking: '', running: false },
+    {
+      kind: 'batch',
+      data: [delta('hel'), delta('lo')],
+    } as never
+  );
   assert.equal(view.live, 'hello');
 
   // Coarse providers get a whole `message` change instead; both must feed live,
@@ -146,7 +153,10 @@ test('a committed entry clears the live text and is not duplicated', () => {
     ],
   } as never;
 
-  const once = applyFrame({ entries: [], live: 'done', running: false }, frame);
+  const once = applyFrame(
+    { entries: [], live: 'done', liveThinking: '', running: false },
+    frame
+  );
   assert.equal(once.live, '');
   assert.equal(once.entries.length, 1);
   assert.equal(once.entries[0]?.kind, 'assistant');
@@ -322,4 +332,73 @@ test('fetch_url returns Markdown without scripts, and says when it truncated', (
 
   const truncated = toMarkdown('<p>' + 'x'.repeat(500) + '</p>', 100);
   assert.match(truncated, /\[truncated at 100 characters\]/);
+});
+
+test('reasoning streams into the live view instead of waiting for the commit', () => {
+  const view = emptyView;
+  const streamed = applyFrame(view, {
+    kind: 'batch',
+    data: [
+      { type: 'run_start', payload: {} },
+      {
+        type: 'message_update',
+        payload: {
+          changes: [
+            { type: 'thinking_delta', delta: 'Check the file first.' },
+            { type: 'thinking_delta', delta: ' Then count.' },
+          ],
+        },
+      },
+    ],
+  } as never);
+
+  assert.equal(streamed.liveThinking, 'Check the file first. Then count.');
+  assert.equal(streamed.live, '');
+
+  const committed = applyFrame(streamed, {
+    kind: 'batch',
+    data: [
+      {
+        type: 'message_end',
+        payload: {
+          entry: {
+            kind: 'pi.assistant',
+            model: [
+              { role: 'assistant', content: [{ type: 'text', text: 'done' }] },
+            ],
+          },
+        },
+      },
+    ],
+  } as never);
+  // The committed entry carries the thought; the live copy must not linger.
+  assert.equal(committed.liveThinking, '');
+});
+
+test('a block that arrives whole streams before its message commits', () => {
+  const view = applyFrame(emptyView, {
+    kind: 'batch',
+    data: [
+      {
+        type: 'message_update',
+        payload: {
+          changes: [
+            {
+              type: 'thinking_start',
+              block: { type: 'thinking', thinking: 'Weigh 9.11 against 9.9.' },
+            },
+            {
+              type: 'text_start',
+              block: { type: 'text', text: 'No — 9.9 is larger.' },
+            },
+          ],
+        },
+      },
+    ],
+  } as never);
+
+  // Both surfaces are populated while the turn is still running, which is what
+  // the reader sees; waiting for `message_end` was the reported lag.
+  assert.equal(view.liveThinking, 'Weigh 9.11 against 9.9.');
+  assert.equal(view.live, 'No — 9.9 is larger.');
 });

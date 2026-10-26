@@ -13,6 +13,8 @@ export interface AgentView {
   entries: TranscriptEntry[];
   /** Assistant text that has streamed but not yet become an entry. */
   live: string;
+  /** Reasoning that has streamed for the turn in flight. */
+  liveThinking: string;
   /**
    * Whether the host has a run in flight.
    *
@@ -23,7 +25,12 @@ export interface AgentView {
   running: boolean;
 }
 
-export const emptyView: AgentView = { entries: [], live: '', running: false };
+export const emptyView: AgentView = {
+  entries: [],
+  live: '',
+  liveThinking: '',
+  running: false,
+};
 
 /**
  * pi entry record → the flat shape the UI renders.
@@ -255,11 +262,13 @@ export function applyFrame(view: AgentView, frame: StreamFrame): AgentView {
       return {
         entries: frame.data.entries,
         live: '',
+        liveThinking: '',
         running: Boolean(frame.data.run),
       };
 
     case 'batch': {
       let { entries, live } = view;
+      let liveThinking = view.liveThinking;
       let running = view.running;
       for (const event of frame.data) {
         switch (event.type) {
@@ -278,6 +287,7 @@ export function applyFrame(view: AgentView, frame: StreamFrame): AgentView {
               );
               // The committed entry replaces whatever streamed for it.
               live = '';
+              liveThinking = '';
             }
             break;
           }
@@ -294,6 +304,33 @@ export function applyFrame(view: AgentView, frame: StreamFrame): AgentView {
                 if (type === 'text_delta') {
                   const delta = (change as { delta?: unknown }).delta;
                   if (typeof delta === 'string') live += delta;
+                } else if (type === 'thinking_delta') {
+                  // pi streams reasoning as its own delta. Dropping it was why a
+                  // thought appeared only when the message committed, alongside
+                  // the answer.
+                  const delta = (change as { delta?: unknown }).delta;
+                  if (typeof delta === 'string') liveThinking += delta;
+                } else if (type === 'text_start' || type === 'thinking_start') {
+                  // pi opens a content block with a `block` carrying the text so
+                  // far, then appends deltas. Without this a provider that sends
+                  // the whole block at once (no deltas) showed nothing until the
+                  // message committed.
+                  const block = (change as { block?: unknown }).block;
+                  const text = (block as { text?: unknown; thinking?: unknown })
+                    ?.text;
+                  const thinking = (block as { thinking?: unknown })?.thinking;
+                  if (
+                    (change as { type?: string }).type === 'text_start' &&
+                    typeof text === 'string'
+                  ) {
+                    live = text;
+                  }
+                  if (
+                    (change as { type?: string }).type === 'thinking_start' &&
+                    typeof thinking === 'string'
+                  ) {
+                    liveThinking = thinking;
+                  }
                 } else if (type === 'message') {
                   const message = (change as { message?: unknown }).message;
                   const text = assistantText(message);
@@ -309,12 +346,13 @@ export function applyFrame(view: AgentView, frame: StreamFrame): AgentView {
           case 'run_end':
             running = false;
             live = '';
+            liveThinking = '';
             break;
           default:
             break;
         }
       }
-      return { entries, live, running };
+      return { entries, live, liveThinking, running };
     }
 
     case 'end':

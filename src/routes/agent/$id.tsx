@@ -11,6 +11,7 @@ import { useAgentView } from '@/hooks/use-agent-session';
 import { useAgentSessions } from '@/hooks/use-agent-sessions';
 import { useAgentStream } from '@/hooks/use-agent-stream';
 import { useTypewriter } from '@/hooks/use-typewriter';
+import { KeepAtBottom } from '@/components/agent/keep-at-bottom';
 import { AgentMarkdown } from '@/components/agent/markdown';
 import { PromptInput } from '@/components/agent/prompt-input';
 import { Reasoning } from '@/components/agent/reasoning';
@@ -146,7 +147,12 @@ function AgentSessionPage() {
         </p>
       ) : null}
 
-      <MessageScrollerProvider>
+      {/* autoScroll defaults to false in the primitive: without it the view stays
+          at scrollTop 0 while the answer grows below the fold, which reads as the
+          page jumping to the top. "following-bottom" stops as soon as the reader
+          scrolls up. */}
+      <MessageScrollerProvider autoScroll defaultScrollPosition="end">
+        <KeepAtBottom signal={view.entries.length} />
         <MessageScroller className="min-h-0 flex-1">
           <MessageScrollerViewport>
             <MessageScrollerContent className="mx-auto w-full max-w-3xl px-4 pb-16 md:px-6">
@@ -174,11 +180,11 @@ function AgentSessionPage() {
                 }
 
                 if (entry.kind === 'assistant') {
-                  const isLast = index === view.entries.length - 1;
-                  const arrivedLive =
-                    Date.parse(entry.timestamp) >= mountedAt - 2000;
-                  const body =
-                    isLast && arrivedLive && !view.live ? revealed : entry.text;
+                  // A committed entry renders its own text. Re-typing it on commit
+                  // reset the reveal to nothing (measured: 179 characters → 6) and
+                  // the collapse was what made the page jump; the typewriter is for
+                  // text that has not been committed yet.
+                  const body = entry.text;
                   const calls = entry.toolCalls ?? [];
                   return (
                     <MessageScrollerItem key={key} messageId={key}>
@@ -192,7 +198,13 @@ function AgentSessionPage() {
                           ) : (
                             <>
                               {entry.thinking ? (
-                                <Reasoning text={entry.thinking} />
+                                <Reasoning
+                                  text={entry.thinking}
+                                  defaultOpen={
+                                    Date.parse(entry.timestamp) >=
+                                    mountedAt - 2000
+                                  }
+                                />
                               ) : null}
                               <AgentMarkdown text={body} />
                             </>
@@ -254,11 +266,16 @@ function AgentSessionPage() {
                 return null;
               })}
 
-              {view.live ? (
+              {view.liveThinking || view.live ? (
                 <MessageScrollerItem messageId="live">
                   <Message>
                     <MessageContent>
-                      <AgentMarkdown text={revealed} />
+                      {/* The thought appears while it is being produced, not when
+                          the message commits with the answer. */}
+                      {view.liveThinking ? (
+                        <Reasoning text={view.liveThinking} streaming />
+                      ) : null}
+                      {view.live ? <AgentMarkdown text={revealed} /> : null}
                     </MessageContent>
                   </Message>
                 </MessageScrollerItem>

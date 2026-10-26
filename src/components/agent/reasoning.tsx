@@ -9,8 +9,22 @@ import { BrainCircuit, ChevronRight } from 'lucide-react';
 
 import { cn } from '@/lib/utils';
 
-export function Reasoning({ text }: { text: string }) {
-  const [open, setOpen] = useState(false);
+export function Reasoning({
+  text,
+  streaming = false,
+  defaultOpen,
+}: {
+  text: string;
+  /** Open while the thought is still arriving, so it is visible as it grows. */
+  streaming?: boolean;
+  /**
+   * Start expanded. Used for the turn that just streamed: collapsing it on commit
+   * shrank the transcript by a few hundred pixels, and the browser clamped the
+   * scroll position back to the top.
+   */
+  defaultOpen?: boolean;
+}) {
+  const [open, setOpen] = useState(streaming || defaultOpen || false);
   const panelId = useId();
   const words = text.trim().split(/\s+/).length;
 
@@ -30,6 +44,7 @@ export function Reasoning({ text }: { text: string }) {
         />
         <BrainCircuit className="size-3.5" />
         <span>Thought process</span>
+        {streaming ? <span className="opacity-60">…</span> : null}
         <span className="opacity-60">· {words} words</span>
       </button>
       {open ? (

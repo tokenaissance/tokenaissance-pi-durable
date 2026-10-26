@@ -18,7 +18,7 @@ export const agentViewQueryOptions = (id: string) =>
         `/api/agent/sessions/${id}/messages`
       );
       // A cold load has no run information; the stream's first snapshot carries it.
-      return { entries, live: '', running: false };
+      return { entries, live: '', liveThinking: '', running: false };
     },
     // Staleness is driven by stream frames, not by refetching: a refetch here
     // would fight the stream for ownership of the same data.
