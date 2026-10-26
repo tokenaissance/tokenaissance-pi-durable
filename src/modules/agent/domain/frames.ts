@@ -13,9 +13,17 @@ export interface AgentView {
   entries: TranscriptEntry[];
   /** Assistant text that has streamed but not yet become an entry. */
   live: string;
+  /**
+   * Whether the host has a run in flight.
+   *
+   * Taken from `run_start` / `run_end` (and the snapshot's `run`), not from local
+   * optimistic state: the client's own `isPending` clears the moment the 202 comes
+   * back, which made Stop vanish while the agent was still working.
+   */
+  running: boolean;
 }
 
-export const emptyView: AgentView = { entries: [], live: '' };
+export const emptyView: AgentView = { entries: [], live: '', running: false };
 
 /**
  * pi entry record → the flat shape the UI renders.
@@ -223,10 +231,15 @@ function messageTimestamp(messages: unknown[]): string | null {
 export function applyFrame(view: AgentView, frame: StreamFrame): AgentView {
   switch (frame.kind) {
     case 'snapshot':
-      return { entries: frame.data.entries, live: '' };
+      return {
+        entries: frame.data.entries,
+        live: '',
+        running: Boolean(frame.data.run),
+      };
 
     case 'batch': {
       let { entries, live } = view;
+      let running = view.running;
       for (const event of frame.data) {
         switch (event.type) {
           case 'entry_appended':
@@ -269,14 +282,18 @@ export function applyFrame(view: AgentView, frame: StreamFrame): AgentView {
             }
             break;
           }
+          case 'run_start':
+            running = true;
+            break;
           case 'run_end':
+            running = false;
             live = '';
             break;
           default:
             break;
         }
       }
-      return { entries, live };
+      return { entries, live, running };
     }
 
     case 'end':

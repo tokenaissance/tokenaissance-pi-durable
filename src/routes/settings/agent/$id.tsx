@@ -10,7 +10,7 @@ import { useAgentStream } from '@/hooks/use-agent-stream';
 import { useTypewriter } from '@/hooks/use-typewriter';
 import { AgentMarkdown } from '@/components/agent/markdown';
 import { PromptInput } from '@/components/agent/prompt-input';
-import { ToolTrace, type ToolCallView } from '@/components/agent/tool-trace';
+import { ToolTrace } from '@/components/agent/tool-trace';
 import { Bubble, BubbleContent } from '@/components/ui/bubble';
 import { Message, MessageContent } from '@/components/ui/message';
 import {
@@ -36,7 +36,7 @@ function AgentSessionPage() {
     onLimitReached: useCallback(() => setLimitHit(true), []),
   });
 
-  const running = Boolean(view.live) || submit.isPending;
+  const running = view.running || Boolean(view.live) || submit.isPending;
 
   // 2. A rejected submit (quota, auth, a dead object) must say so: without this
   //    the composer clears the text and nothing appears to happen.
@@ -47,34 +47,17 @@ function AgentSessionPage() {
     if (abort.error) toast.error(abort.error.message);
   }, [abort.error]);
 
-  // 3. Pair each tool result with the call that produced it: the request lives on
-  //    the assistant entry (`toolCalls`), the output on its own entry, matched in
-  //    order because a result settles the oldest unpaired call.
-  const toolsByIndex = useMemo(() => {
-    let pending: ToolCallView[] = [];
-    let index = 0;
-    return view.entries.map((entry) => {
-      if (entry.kind === 'assistant' && entry.toolCalls?.length) {
-        pending = entry.toolCalls.map((call) => ({
-          id: call.id,
-          name: call.name,
-          args: JSON.stringify(call.arguments ?? {}, null, 2),
-        }));
-        return null;
-      }
-      if (entry.kind === 'tool-result') {
-        const call = pending.shift();
-        return call
-          ? { ...call, result: entry.result }
-          : {
-              id: `${entry.timestamp}-${index++}`,
-              name: 'tool',
-              args: '{}',
-              result: entry.result,
-            };
-      }
-      return null;
-    });
+  // 3. Tool calls render where the model made them, not where the result lands.
+  //    An assistant entry carries its `toolCalls` the moment it commits, and the
+  //    result arrives later with the same id — so the card can show "running…"
+  //    between `tool_execution_start` and `tool_execution_end` instead of
+  //    appearing only once the work is done.
+  const resultsById = useMemo(() => {
+    const map = new Map<string, string>();
+    for (const entry of view.entries) {
+      if (entry.kind === 'tool-result') map.set(entry.toolCallId, entry.result);
+    }
+    return map;
   }, [view.entries]);
 
   // 4. A whole-message provider commits the answer in one batch, so the reveal
@@ -139,6 +122,7 @@ function AgentSessionPage() {
                     Date.parse(entry.timestamp) >= mountedAt - 2000;
                   const body =
                     isLast && arrivedLive && !view.live ? revealed : entry.text;
+                  const calls = entry.toolCalls ?? [];
                   return (
                     <MessageScrollerItem key={key} messageId={key}>
                       <Message>
@@ -151,21 +135,29 @@ function AgentSessionPage() {
                           ) : (
                             <AgentMarkdown text={body} />
                           )}
+                          {calls.map((call) => (
+                            <ToolTrace
+                              key={call.id}
+                              call={{
+                                id: call.id,
+                                name: call.name,
+                                args: JSON.stringify(
+                                  call.arguments ?? {},
+                                  null,
+                                  2
+                                ),
+                                result: resultsById.get(call.id),
+                              }}
+                            />
+                          ))}
                         </MessageContent>
                       </Message>
                     </MessageScrollerItem>
                   );
                 }
 
-                if (entry.kind === 'tool-result') {
-                  const call = toolsByIndex[index];
-                  if (!call) return null;
-                  return (
-                    <MessageScrollerItem key={key} messageId={key}>
-                      <ToolTrace call={call} />
-                    </MessageScrollerItem>
-                  );
-                }
+                // `tool-result` entries are folded into their call's card above.
+                if (entry.kind === 'tool-result') return null;
 
                 return null;
               })}

@@ -92,7 +92,7 @@ test('text deltas append, and a whole-message change replaces', () => {
       payload: { changes: [{ type: 'text_delta', delta: text }] },
     }) as never;
 
-  let view = applyFrame({ entries: [], live: '' }, {
+  let view = applyFrame({ entries: [], live: '', running: false }, {
     kind: 'batch',
     data: [delta('hel'), delta('lo')],
   } as never);
@@ -141,7 +141,7 @@ test('a committed entry clears the live text and is not duplicated', () => {
     ],
   } as never;
 
-  const once = applyFrame({ entries: [], live: 'done' }, frame);
+  const once = applyFrame({ entries: [], live: 'done', running: false }, frame);
   assert.equal(once.live, '');
   assert.equal(once.entries.length, 1);
   assert.equal(once.entries[0]?.kind, 'assistant');
