@@ -5,7 +5,7 @@
 // the generated .output/server/wrangler.json; deploy with `pnpm cf:deploy`.
 {
   "$schema": "node_modules/wrangler/config-schema.json",
-  "name": "shipany-tanstack",
+  "name": "tokenaissance-pi-durable",
   // Pin it: left unset, nitro fills in the build machine's local date, and
   // when local time is a day ahead of UTC the deploy fails with
   // "Can't set compatibility date in the future".
@@ -18,7 +18,7 @@
     "DATABASE_PROVIDER": "d1",
     // Server-side runtime fallbacks for the build-time VITE_* values — keep in
     // sync with .env.production (better-auth trustedOrigins, payment callbacks).
-    "VITE_APP_URL": "https://<worker>.<your-subdomain>.workers.dev",
+    "VITE_APP_URL": "https://tokenaissance-pi-durable.sakurainlab.workers.dev",
     "VITE_APP_NAME": "My App",
     // Self-hosted Plausible script host(s), comma-separated. Optional.
     // "PLAUSIBLE_SCRIPT_HOSTS": "stats.example.com",
