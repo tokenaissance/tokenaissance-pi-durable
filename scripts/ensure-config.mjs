@@ -22,6 +22,8 @@ const REQUIRED = {
   version_metadata: { binding: 'CF_VERSION_METADATA' },
   // Browser Rendering, used by the fetch_url tool.
   browser: { binding: 'BROWSER' },
+  // Workers AI, the keyless gateway route (`AI_PROVIDER=gateway-binding`).
+  ai: { binding: 'AI' },
   // The structure of this Worker: the two Durable Object classes, their migration and
   // the container. Identical in every environment, and losing them deploys a Worker
   // that answers "The SESSION Durable Object binding is missing".
