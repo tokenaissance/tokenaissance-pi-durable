@@ -25,6 +25,8 @@ async function GET() {
         sessions: Boolean(env?.SESSION),
         sandbox: Boolean(env?.SANDBOX),
         ai: Boolean(env?.AI),
+        // Present when the deployment can render pages for `fetch_url`.
+        browser: Boolean(env?.BROWSER),
       },
       agent: {
         provider: env?.AI_PROVIDER ?? 'rest',
