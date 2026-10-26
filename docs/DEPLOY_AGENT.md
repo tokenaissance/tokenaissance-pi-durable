@@ -4,6 +4,27 @@ A checklist for shipping this project to Cloudflare with the agent pages working
 Everything here was verified locally (`wrangler deploy --dry-run`, `wrangler dev`)
 except where it says otherwise.
 
+## Verifying a deploy that changes Durable Object code
+
+A Durable Object keeps running the code it was created with until it is evicted. A deploy
+does not replace an object that is already alive, so an account that has been active for a
+while may keep the previous bundle for minutes or hours after `wrangler deploy` returns.
+
+Two consequences, both measured on dev (2026-10-27):
+
+- **Verify with a new account.** A fresh user creates a fresh `AgentSession`, which loads
+  the new bundle immediately. Waiting for the old object to go idle works too, but has no
+  known deadline and no API: there is no supported way to force an eviction (deleting the
+  storage would destroy the transcripts).
+- **Half-migrated is a real state.** When the sandbox was addressed per conversation, the
+  per-conversation `Sandbox` objects started with the new code while the per-user
+  `AgentSession` still ran the old one: `pwd` printed `/workspace` from the new sandbox but
+  `read_image` resolved `/workspace/<id>/…` from the old environment. Same user, one
+  deploy, two behaviours.
+
+For that reason the dev loop is: deploy, then test with a **new** account, and only then
+trust the result.
+
 ## Environments
 
 Two, and they never share a database:
