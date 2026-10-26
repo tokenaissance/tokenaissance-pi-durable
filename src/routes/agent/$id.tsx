@@ -94,7 +94,6 @@ function AgentSessionPage() {
     return '';
   }, [view.entries]);
   const revealed = useTypewriter(view.live || lastAssistantText);
-  const mountedAt = useRef(Date.now()).current;
 
   /**
    * One reasoning block per user turn.
@@ -104,6 +103,14 @@ function AgentSessionPage() {
    * already long. This collects the thinking of every assistant message since the
    * user's prompt and renders it once, at the turn's first assistant message.
    */
+  // The last assistant message: the turn still being written.
+  const lastAssistantIndex = useMemo(() => {
+    for (let i = view.entries.length - 1; i >= 0; i--) {
+      if (view.entries[i].kind === 'assistant') return i;
+    }
+    return -1;
+  }, [view.entries]);
+
   const turnReasoning = useMemo(() => {
     const map = new Map<number, { text: string; steps: number }>();
     let turnStart = -1;
@@ -245,9 +252,12 @@ function AgentSessionPage() {
                                   <Reasoning
                                     text={turn.text}
                                     steps={turn.steps}
+                                    // Only the turn still being written opens; a
+                                    // five-step task otherwise left five walls of
+                                    // thought expanded in the transcript.
                                     defaultOpen={
-                                      Date.parse(entry.timestamp) >=
-                                      mountedAt - 2000
+                                      view.running &&
+                                      index === lastAssistantIndex
                                     }
                                   />
                                 );

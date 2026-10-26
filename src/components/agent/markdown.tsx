@@ -6,6 +6,7 @@
 import MarkdownIt from 'markdown-it';
 
 import { cn } from '@/lib/utils';
+import { redactBinaryBlocks } from '@/components/agent/binary';
 
 const md = new MarkdownIt({
   html: false,
@@ -26,7 +27,7 @@ export function AgentMarkdown({
       className={cn('agent-markdown', className)}
       // Safe: `html: false` escapes raw HTML, so the output is the renderer's
       // own tags only.
-      dangerouslySetInnerHTML={{ __html: md.render(text) }}
+      dangerouslySetInnerHTML={{ __html: md.render(redactBinaryBlocks(text)) }}
     />
   );
 }

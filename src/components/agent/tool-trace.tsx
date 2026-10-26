@@ -3,9 +3,10 @@
 // Follows the AI Elements shape — a `TraceCollapsible` whose trigger is the step
 // and whose content is the detail — instead of a bare output blob. Arguments and
 // output render through `CodeBlock`, so both are highlighted and copyable.
-import { TerminalIcon } from 'lucide-react';
+import { FileWarning, TerminalIcon } from 'lucide-react';
 
 import { useHighlightedCode } from '@/hooks/use-highlighted-code';
+import { binaryKind, byteLength } from '@/components/agent/binary';
 import {
   CodeBlock,
   CodeBlockActions,
@@ -126,7 +127,17 @@ export function ToolTrace({ call }: { call: ToolCallView }) {
               language="json"
             />
             {call.result !== undefined ? (
-              <CodeView title="Result" value={call.result} language="bash" />
+              binaryKind(call.result) ? (
+                <p className="text-muted-foreground border-border/60 flex items-center gap-2 border-s ps-3 text-xs">
+                  <FileWarning className="size-3.5 shrink-0" />
+                  <span>
+                    {binaryKind(call.result)} · {new Blob([call.result]).size}{' '}
+                    bytes — not shown as text
+                  </span>
+                </p>
+              ) : (
+                <CodeView title="Result" value={call.result} language="bash" />
+              )
             ) : null}
           </div>
         </TraceCollapsibleContent>
