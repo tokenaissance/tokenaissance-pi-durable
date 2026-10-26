@@ -134,4 +134,13 @@ export interface SessionGateway {
    * - Final: end frame with reason
    */
   watch(sessionId: string): Promise<ReadableStream<Uint8Array>>;
+  /**
+   * Which build this object is actually executing.
+   *
+   * A Durable Object keeps running the script it was created with until it is
+   * evicted, so after a deploy some objects are still on the previous version — and
+   * a half-migrated object behaves differently from its sibling. Comparing this with
+   * the Worker's own version id turns "am I being served by old code?" into a query.
+   */
+  runtime(): Promise<{ version: string }>;
 }

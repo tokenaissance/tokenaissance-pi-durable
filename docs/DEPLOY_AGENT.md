@@ -25,6 +25,20 @@ Two consequences, both measured on dev (2026-10-27):
 For that reason the dev loop is: deploy, then test with a **new** account, and only then
 trust the result.
 
+### Asking instead of guessing
+
+`GET /api/agent/version` (signed in) compares the two:
+
+```json
+{ "worker": "9f165207-…", "agent": "9f165207-…", "current": true }
+```
+
+`agent` is the version the sign-in user's `AgentSession` object was created under, read
+from the `version_metadata` binding (`CF_VERSION_METADATA`); `worker` is the build serving
+the request, also exposed as `version` on `GET /api/health`. `current: false` means that
+object predates the deploy — wait for it to be evicted or verify with another account,
+rather than debugging a change that was never running.
+
 ## Environments
 
 Two, and they never share a database:

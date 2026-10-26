@@ -19,6 +19,9 @@ async function GET() {
     {
       ok: true,
       service: 'tokenaissance-pi-durable',
+      // The build this Worker is running; a Durable Object compares it with its own
+      // (`/api/agent/version`) — an object outlives a deploy.
+      version: env?.CF_VERSION_METADATA?.id ?? 'unknown',
       time: new Date().toISOString(),
       bindings: {
         database: Boolean(env?.DB),

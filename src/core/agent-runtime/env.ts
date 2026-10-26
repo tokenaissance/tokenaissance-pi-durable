@@ -37,6 +37,16 @@ export interface AgentSessionEnv extends SandboxEnv {
    * The `ai` binding, required by `AI_PROVIDER=gateway-binding` (the keyless
    * gateway route). Declared structurally so this file needs no import.
    */
+  /**
+   * The Worker version this object was created under, from the
+   * `version_metadata` binding. Absent locally (`wrangler dev` without it).
+   */
+  readonly CF_VERSION_METADATA?: {
+    id?: string;
+    tag?: string;
+    timestamp?: string;
+  };
+
   readonly AI?: {
     readonly aiGatewayLogId: string | null;
     fetch?(

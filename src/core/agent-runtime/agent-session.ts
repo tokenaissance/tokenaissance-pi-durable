@@ -203,6 +203,11 @@ export class AgentSession extends DurableObject<Env> {
     return true;
   }
 
+  /** The build this instance is running — see SessionGateway.runtime(). */
+  async runtime(): Promise<{ version: string }> {
+    return { version: this.env.CF_VERSION_METADATA?.id ?? 'unknown' };
+  }
+
   async create(): Promise<{ id: string }> {
     // Bounded growth: archived conversations keep their rows (no host delete), so
     // the live count is what the cap can act on.
