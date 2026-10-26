@@ -131,6 +131,22 @@ What to expect on the first deploy:
 - `migrations` v1 registers `AgentSession` and `Sandbox` as SQLite-backed Durable
   Objects. Changing that later needs a **new** migration tag, never an edit to v1.
 
+## 3b. Container network access
+
+The sandbox starts with `enableInternet: true` (`src/core/agent-runtime/sandbox.ts`),
+because a coding agent that cannot `npm install` or fetch a page is not useful.
+
+Tradeoff, accepted deliberately: whatever the prompt puts in front of the tools can be
+sent out. Each user has their own container, no credentials are mounted into it, and
+the agent's own API keys live in the Worker, not the sandbox — so the exposure is the
+user's workspace.
+
+**A warm container keeps the network setting it started with.** After changing this
+flag, containers that were already running stay offline until they recycle: the
+inactivity timeout is 10 minutes, or start a new conversation as a different account
+to get a fresh container. Symptom of a stale one: `curl` fails with
+`Resolving timed out`, `0600`-style codes, or "network is unreachable".
+
 ## 4. First boot of the container
 
 The container starts lazily: the first **tool call** pulls it up, so the first

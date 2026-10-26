@@ -77,7 +77,15 @@ export class Sandbox extends DurableObject<SandboxEnv> {
       container.start({
         image: container.images.sandbox,
         instance: 'lite',
-        enableInternet: false,
+        // The agent is a coding agent: `npm install`, fetching a doc page and
+        // calling an API are ordinary work. Without this the container has no
+        // outbound network at all and every such attempt fails on DNS.
+        //
+        // Tradeoff, recorded deliberately: a sandbox with internet can read
+        // whatever the prompt puts in front of it and send it out. Each user gets
+        // their own container and no credentials are mounted into it, so the
+        // exposure is the user's own workspace plus whatever they ask for.
+        enableInternet: true,
       });
       container.setInactivityTimeout(INACTIVITY_TIMEOUT_MS);
     }

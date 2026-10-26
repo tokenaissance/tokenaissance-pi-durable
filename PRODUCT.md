@@ -42,7 +42,8 @@ conversation survives a deploy, and your sandbox survives the conversation".
 - Create, list, resume and archive conversations; each has a title, message count,
   token spend and USD cost.
 - Four tools in a per-user container: `write`, `read`, `edit`, `bash`, with streamed
-  output while a command runs.
+  output while a command runs. **The container has outbound internet**, so
+  `npm install`, `curl` and API calls work.
 - Streaming answers over SSE with reconnect (snapshot restores in-flight state),
   reasoning shown folded under "Thought process", markdown responses.
 - Quotas per user counted in the object; optional per-prompt credit charging.
