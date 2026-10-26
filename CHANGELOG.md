@@ -3,6 +3,52 @@
 All notable changes to this deployment. Dates are the date of the deploy that
 carried the change.
 
+## [0.2.2] - 2026-10-27
+
+### Changed
+
+- **One container per conversation.** `Sandbox` is addressed with
+  `idFromName(<conversation id>)` instead of the user, so a workspace belongs to exactly one
+  transcript and no other conversation can reach it. Measured cold start, end to end:
+  **1,445 ms** (442 ms inside `exec`); warm **15 ms**.
+- **The workspace is the container's `/workspace`.** The per-conversation subdirectory, the
+  `unshare -m` bind mount that hid its neighbours, and the three-spelling path normalisation
+  are gone (36 insertions, 95 deletions) — there is no parent directory left to escape into.
+- **Removing a conversation disposes its sandbox** (stop the container, clear the object's
+  storage) instead of deleting the workspace first: the disk is ephemeral, so stopping
+  discards it, and deleting first could start a stopped container just to delete files.
+  Measured: `running: true` before, `running: false` after.
+
+### Added
+
+- **`read_image`.** pi's `read` refuses images, so "show me the image" used to end in `cat`
+  and a wall of bytes. The tool returns a pi-ai image block, the model sees the picture
+  (measured: it named a colour the tool's text never carried), and the transcript renders
+  the returned image above the step's fold, always visible.
+- **`GET /api/agent/sessions/:id/files`** — one workspace image for preview (owner only,
+  path pinned to the workspace, raster formats only, 5 MB, `no-store`).
+- **`GET /api/agent/version`** — `{worker, agent, current}`: the build serving the request
+  versus the build the user's `AgentSession` was created under. A Durable Object keeps
+  running the script it was created with, and that ambiguity cost three rounds of
+  debugging.
+- **`scripts/ensure-config.mjs`** — applies the bindings that carry no values
+  (`version_metadata`, `browser`, `ai`, `durable_objects`, `migrations`, `containers`) to
+  the config the deploy workflows build from a secret, and the dev deploy now copies every
+  non-build key from its config.
+- **A smoke test after each dev deploy** that fails when a binding is missing or the
+  version id is absent — a deploy can succeed while shipping a Worker without `SESSION`.
+
+### Fixed
+
+- **Removing a conversation that is mid-run is refused** ("still running"), instead of
+  disposing the sandbox under the running task.
+- **Binary output is never printed as prose**: tool results and fenced blocks carry
+  `PNG image · 74 bytes` rather than mojibake.
+- **The preview endpoint is not cacheable** (`no-store`); a deleted image kept rendering
+  from the browser cache for a minute and made two verification runs look like failures.
+- **CI pins pnpm to `9.15.0`**; a newer patch rejected the lockfile with
+  `ERR_PNPM_LOCKFILE_CONFIG_MISMATCH` on a tree that installs cleanly.
+
 ## [0.2.1] - 2026-10-26
 
 ### Added
