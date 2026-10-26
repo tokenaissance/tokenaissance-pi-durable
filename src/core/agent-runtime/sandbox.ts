@@ -418,23 +418,10 @@ export class Sandbox extends DurableObject<SandboxEnv> {
     if (!dir.startsWith(`${WORKSPACE_ROOT}/`) || dir === WORKSPACE_ROOT) {
       throw new Error(`Refusing to delete ${dir}: not a session workspace`);
     }
-    // The Files API deletes one path at a time and leaves the directory; a tree goes
-    // through the shell, which is also what the model would have to use.
-    const container = this.requireContainer();
-    const process = await container.exec(
-      ['sh', '-c', 'rm -rf -- "$1"', 'sh', dir],
-      {
-        cwd: '/',
-        env: {},
-        signal: AbortSignal.timeout(DEFAULT_EXEC_TIMEOUT_MS),
-      }
-    );
-    const { exitCode, stderr } = await process.output();
-    if (exitCode !== 0) {
-      throw new Error(
-        `rm -rf ${dir} exited ${exitCode}: ${stderr.slice(0, 200)}`
-      );
-    }
+    // `remove` takes `recursive` for a tree (index.d.mts: "Directories are rejected
+    // unless `recursive` is set") and `force` for a workspace that never existed.
+    // No shell involved: the SDK does the walk, symlinks are not followed.
+    await this.files().remove(dir, { recursive: true, force: true });
   }
 
   async remove(sessionId: string, path: string): Promise<void> {
