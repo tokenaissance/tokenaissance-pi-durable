@@ -3,6 +3,25 @@
 All notable changes to this deployment. Dates are the date of the deploy that
 carried the change.
 
+## [0.1.2] - 2026-10-26
+
+### Added
+
+- **The model's reasoning is visible.** `thinking` blocks (DeepSeek's
+  `reasoning_content`, OpenAI's `reasoning`, Anthropic thinking) were being dropped
+  by the projection; they now ride on the assistant entry and render folded under
+  "Thought process · N words". `AI_REASONING_EFFORT` is forwarded to the provider,
+  because a reasoning model emits nothing to show unless an effort is requested.
+- **Per-answer cost** under each response (`969 tokens · $0.0001`), matching the
+  session list.
+
+### Fixed
+
+- Tool cards appear when the model makes the call, not when the result lands, so a
+  long tool shows as running instead of popping in finished.
+- Stop stays visible for the whole run; it used to vanish when the 202 came back,
+  because `running` was derived from client state instead of the host's run.
+
 ## [0.1.1] - 2026-10-26
 
 ### Fixed
