@@ -23,6 +23,13 @@
     // Self-hosted Plausible script host(s), comma-separated. Optional.
     // "PLAUSIBLE_SCRIPT_HOSTS": "stats.example.com",
   },
+  // ── Workers AI binding ──────────────────────────────────────────────────
+  // Needed by AI_PROVIDER=gateway-binding: the gateway is reached through the
+  // binding's passthrough, so no API token is stored. Not needed by `gateway`
+  // (HTTPS + token) or by the default REST route.
+  "ai": {
+    "binding": "AI",
+  },
   "d1_databases": [
     {
       "binding": "DB",

@@ -33,6 +33,18 @@ export interface AgentSessionEnv extends SandboxEnv {
    */
   readonly AI_PROVIDER?: string;
 
+  /**
+   * The `ai` binding, required by `AI_PROVIDER=gateway-binding` (the keyless
+   * gateway route). Declared structurally so this file needs no import.
+   */
+  readonly AI?: {
+    readonly aiGatewayLogId: string | null;
+    fetch?(
+      input: Request | string | URL,
+      init?: RequestInit
+    ): Promise<Response>;
+  };
+
   /** The AI Gateway's name, required when `AI_PROVIDER=gateway`. */
   readonly CLOUDFLARE_GATEWAY_ID?: string;
 }
