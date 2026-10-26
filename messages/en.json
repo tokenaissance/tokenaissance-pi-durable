@@ -1307,5 +1307,10 @@
   "settings.agent.assistant": "Agent",
   "admin.user_detail.timeline_agent_session_created": "Started an agent session",
   "admin.user_detail.timeline_agent_prompt_submitted": "Asked the agent",
-  "admin.user_detail.timeline_agent_run_aborted": "Stopped the agent"
+  "admin.user_detail.timeline_agent_run_aborted": "Stopped the agent",
+  "admin.user_detail.timeline_agent_session_deleted": "Deleted an agent session",
+  "settings.agent.messages": "messages",
+  "settings.agent.delete": "Delete",
+  "settings.agent.delete_hint": "It disappears from this list. The transcript stays in the sandbox object until the host offers real deletion.",
+  "settings.agent.deleted": "Session removed from the list"
 }

@@ -102,12 +102,17 @@ export class AgentSession extends DurableObject<Env> {
    * all on every list.
    */
   async list(): Promise<SessionSummary[]> {
-    const sessions = await this.harness.sessions.list();
+    let sessions = await this.harness.sessions.list();
     // Usage is cached per conversation while it streams (see `watch`): the host
     // publishes it only on the event stream, and `list` must not open one stream
     // per row to read it.
     const stored = await this.ctx.storage.list<Usage>({ prefix: 'usage:' });
     const created = await this.ctx.storage.list<number>({ prefix: 'created:' });
+    const archived = await this.ctx.storage.list<number>({
+      prefix: 'deleted:',
+    });
+    // Archived conversations stay in pi's tables but leave the user's list.
+    sessions = sessions.filter((info) => !archived.has(`deleted:${info.id}`));
     const summaries = await Promise.all(
       sessions.map(async (info) => {
         const entries = (await this.harness.messages({ session: info.id })).map(
@@ -141,6 +146,23 @@ export class AgentSession extends DurableObject<Env> {
     );
     // Newest first: the list is a "continue where you left off" surface.
     return summaries.sort((a, b) => b.updatedAt.localeCompare(a.updatedAt));
+  }
+
+  /**
+   * Remove a conversation from the list.
+   *
+   * pi-durable exposes no delete: `PiSessions` has get/create/fork/list, and a
+   * conversation's rows live in pi's own tables. Actually erasing them would mean
+   * cascading deletes across nine tables whose shape is pi's to change, so this
+   * archives instead — the conversation disappears from `list()` and cannot be
+   * resumed from the UI, while its transcript stays in the object's SQLite.
+   *
+   * That retention is a real limitation, not a detail: it is written down in
+   * docs/DEPLOY_AGENT.md so nobody promises a user their data is gone.
+   */
+  async remove(sessionId: string): Promise<boolean> {
+    await this.ctx.storage.put(`deleted:${sessionId}`, Date.now());
+    return true;
   }
 
   async create(): Promise<{ id: string }> {

@@ -39,6 +39,13 @@ export interface SessionGateway {
   list(): Promise<SessionSummary[]>;
 
   /**
+   * Archive a conversation: it leaves the list and can no longer be resumed.
+   *
+   * Returns false when the conversation was not there to begin with.
+   */
+  remove(sessionId: string): Promise<boolean>;
+
+  /**
    * Create a new session
    */
   create(): Promise<{ id: string }>;

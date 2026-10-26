@@ -1307,5 +1307,10 @@
   "settings.agent.assistant": "Agent",
   "admin.user_detail.timeline_agent_session_created": "创建了 Agent 会话",
   "admin.user_detail.timeline_agent_prompt_submitted": "向 Agent 提问",
-  "admin.user_detail.timeline_agent_run_aborted": "中断了 Agent"
+  "admin.user_detail.timeline_agent_run_aborted": "中断了 Agent",
+  "admin.user_detail.timeline_agent_session_deleted": "删除了 Agent 会话",
+  "settings.agent.messages": "条消息",
+  "settings.agent.delete": "删除",
+  "settings.agent.delete_hint": "会话会从列表消失。记录仍留在沙箱对象里，直到宿主提供真正的删除接口。",
+  "settings.agent.deleted": "会话已从列表移除"
 }

@@ -40,6 +40,7 @@ export const userEvents = {
   agent_session_created: { tone: 'gray' },
   agent_prompt_submitted: { tone: 'amber' },
   agent_run_aborted: { tone: 'red' },
+  agent_session_deleted: { tone: 'gray' },
 } satisfies Record<string, EventDefinition>;
 
 export type UserEventKind = keyof typeof userEvents;
