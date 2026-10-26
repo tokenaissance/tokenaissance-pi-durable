@@ -684,13 +684,21 @@ edge 上的 binding passthrough 行为与 dev 一致。
 | 工具调用      | 20 秒内 `tool-result` + `done`，**容器在 edge 冷启成功**     |
 | 用量          | 一轮对话 930 tokens，`costUsd` 有值                          |
 
-**两个 edge 上才暴露的问题**：
+**两个 edge 上才暴露的问题（均已处理）**：
 
-1. **配额没拦住**：连续两次提交都返回 202。原因是模板的
-   `enforceMinIntervalRateLimit` 是 **isolate 内存**，两次请求落在不同实例上各自
-   空桶。它只能约束单个实例，不是按用户的全局预算；要真全局需要 DO 计数器。
-2. **一次异常答案**：第二个提示 "again" 返回了上一轮的文本 `edge-ok`。换新会话 +
-   新提示则回答正确（`second-check`），所以不是普遍性故障，但**原因未明**，需要复现。
+1. **配额没拦住** → **已修**：`enforceMinIntervalRateLimit` 是 isolate 内存，两次请求
+   落在不同实例各自空桶。改为在 DO 里记账（`AgentSession.claimQuota`，时间戳存
+   `ctx.storage`，对象串行处理请求所以读改写不会交错）。edge 复测：
+   新用户 **202 → 429（retry-after 2）→ 3s 后 202**。
+   增量部署的坑：**已热的 DO 仍跑旧类**，会报
+   `does not implement the method "claimQuota"`。已加降级——只对这种错误回退到
+   isolate 内存桶，宁可降级不可 500。旧的 test 用户就处于这个状态。
+   顺带修正：`create` 的配额原本被插进了 GET（列表），而且在鉴空前读 `session.user.id`，
+   未登录访问会抛错；创建本身反而没有配额。
+2. **一次异常答案** → **不是 bug**：复现时用不同提示得到正确回答（`alpha-marker` /
+   `beta-marker`），而 `"again"` 那一轮确实产生了新的生成（用量 1884 tokens、
+   output 44），模型把 "again" 理解为"再来一遍"，于是复读了上一轮。属模型语义，
+   不是代码缺陷。
 
 旧 Worker `shipany-tanstack` 已删除（`wrangler delete --name shipany-tanstack`）：
 旧域名现在返回 404，新域名 200。注意删除 Worker **不会**删除它绑定的 D1——

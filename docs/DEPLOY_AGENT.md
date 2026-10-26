@@ -150,3 +150,17 @@ conversation.
 on a real deployment returns `Connection error.`, switch to
 `AI_PROVIDER=gateway` with `CLOUDFLARE_API_KEY` + `CLOUDFLARE_ACCOUNT_ID` — same
 provider, same catalog, same adapters, HTTPS transport instead of the binding.
+
+## 9. Deploying a change to the Durable Object class
+
+A deploy replaces the Worker code, but a Durable Object that is already warm keeps
+the class it loaded. Adding a method therefore does not exist for those objects
+until they are recycled.
+
+Observed while adding `claimQuota`: the new route called it, the warm object
+answered `The RPC receiver does not implement the method "claimQuota"`. The runtime
+treats that specific error as a rollout window and falls back to the in-isolate
+limiter, so users on a warm object get a weaker quota instead of a 500.
+
+When adding a new object method, either tolerate the old class the same way, or
+wait for the objects to recycle before relying on the new behaviour.
