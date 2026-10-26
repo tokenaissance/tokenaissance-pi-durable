@@ -45,6 +45,10 @@ async function DELETE({
     if (quotaLimited) return quotaLimited;
 
     const removed = await gateway.remove(params.id);
+    if (!removed) {
+      // Busy: the container would be disposed under the running task.
+      return respErr('This conversation is still running. Stop it first.');
+    }
 
     await recordEvent({
       userId: session.user.id,

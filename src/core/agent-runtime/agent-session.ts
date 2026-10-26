@@ -183,7 +183,18 @@ export class AgentSession extends DurableObject<Env> {
    * That retention is a real limitation, not a detail: it is written down in
    * docs/DEPLOY_AGENT.md so nobody promises a user their data is gone.
    */
+  /**
+   * Remove a conversation, unless it is mid-run.
+   *
+   * `false` means "busy": removing it would dispose the container under the running
+   * task, so the caller is told to stop it first instead of silently killing work.
+   */
   async remove(sessionId: string): Promise<boolean> {
+    const busy = (await this.harness.sessions.list()).some(
+      (info) => info.id === sessionId && info.busy
+    );
+    if (busy) return false;
+
     await this.ctx.storage.put(`deleted:${sessionId}`, Date.now());
     // One step does the rest: a container's disk is ephemeral, so stopping it
     // discards the workspace with it, and clearing the object's storage lets the
