@@ -6,21 +6,42 @@ except where it says otherwise.
 
 ## Environments
 
-There is **one environment**: the Worker at
-`https://tokenaissance-pi-durable.sakurainlab.workers.dev`. It serves customers and
-is also what a change is verified against before it is announced, so a smoke test
-writes real rows.
+Two, and they never share a database:
 
-Two consequences worth knowing:
+|               | production                                               | dev                                                          |
+| ------------- | -------------------------------------------------------- | ------------------------------------------------------------ |
+| Worker        | `tokenaissance-pi-durable`                               | `tokenaissance-pi-durable-dev`                               |
+| URL           | https://tokenaissance-pi-durable.sakurainlab.workers.dev | https://tokenaissance-pi-durable-dev.sakurainlab.workers.dev |
+| D1            | `pi-durable-db`                                          | `pi-durable-db-dev`                                          |
+| `AUTH_SECRET` | production secret                                        | its own secret                                               |
+| config        | `wrangler.jsonc`                                         | `wrangler.dev.jsonc`                                         |
+| deploy        | `pnpm cf:deploy`                                         | `pnpm cf:deploy:dev`                                         |
 
-- a test signup is real data: delete the `user` / `session` / `account` / `credit`
-  rows afterwards, and remember that its Durable Object keeps the conversations
-  (docs/DATA_RETENTION.md);
-- a broken deploy reaches customers immediately. `wrangler deploy --dry-run` and
-  `docs/DEPLOY_AGENT.md` §5 are the gate, not a staging hop.
+Both configs are gitignored working copies (they carry real ids and URLs);
+`wrangler.example.jsonc` and `wrangler.dev.example.jsonc` are the templates.
 
-If the traffic ever justifies a second Worker, the shape is: same config with
-`name` suffixed, its own D1, its own `AUTH_SECRET`, and its own `VITE_APP_URL`.
+**A dev deploy is a separate build, not a redeploy.** The client bundle bakes
+`VITE_APP_URL` at build time, so `pnpm cf:deploy:dev` builds with the dev URL, points
+the generated config at the dev Worker and D1, deploys, and leaves production alone.
+
+**Dev starts empty.** Apply the schema and the first-run settings once:
+
+```bash
+npx wrangler d1 migrations apply DB --remote --config wrangler.dev.jsonc
+npx wrangler d1 execute pi-durable-db-dev --remote --config wrangler.dev.jsonc --command "
+  insert or replace into config (name, value) values
+    ('agent_credits_per_prompt','1'),
+    ('initial_credits_enabled','true'),
+    ('initial_credits_amount','10'),
+    ('initial_credits_description','Welcome credits')
+"
+npx wrangler secret put AUTH_SECRET --config wrangler.dev.jsonc
+```
+
+**Test on dev.** Production carries customers' data; a smoke test there creates real
+accounts, and its Durable Object keeps the conversations even after the rows are
+removed (docs/DATA_RETENTION.md). Only promote a change to production once it works on
+dev.
 
 ## 0. Before you start
 

@@ -1,0 +1,102 @@
+// Cloudflare Workers deploy config — DEV environment (TEMPLATE).
+// Same shape as wrangler.jsonc, with its own Worker name, D1 database and URL, so
+// testing never writes into production. Build with the dev URL baked in; deploy
+// through scripts/deploy-dev.mjs.
+{
+  "$schema": "node_modules/wrangler/config-schema.json",
+  "name": "tokenaissance-pi-durable-dev",
+  // Pin it: left unset, nitro fills in the build machine's local date, and
+  // when local time is a day ahead of UTC the deploy fails with
+  // "Can't set compatibility date in the future".
+  "compatibility_date": "2026-10-01",
+  "compatibility_flags": ["nodejs_compat"],
+  "observability": {
+    "enabled": true,
+  },
+  "vars": {
+    "DATABASE_PROVIDER": "d1",
+    // Server-side runtime fallbacks for the build-time VITE_* values — keep in
+    // sync with .env.production (better-auth trustedOrigins, payment callbacks).
+    "VITE_APP_URL": "https://tokenaissance-pi-durable-dev.sakurainlab.workers.dev",
+    "VITE_APP_NAME": "Tokenaissance",
+    // Agent runtime: AI Gateway spoken over the `ai` binding, so no API token.
+    "AI_PROVIDER": "gateway-binding",
+    "CLOUDFLARE_GATEWAY_ID": "pi-durable",
+    // Reasoning models only emit thinking content when an effort is requested.
+    "AI_REASONING_EFFORT": "medium",
+    // Self-hosted Plausible script host(s), comma-separated. Optional.
+    // "PLAUSIBLE_SCRIPT_HOSTS": "stats.example.com",
+  },
+  // ── Workers AI binding ──────────────────────────────────────────────────
+  // Needed by AI_PROVIDER=gateway-binding: the gateway is reached through the
+  // binding's passthrough, so no API token is stored. Not needed by `gateway`
+  // (HTTPS + token) or by the default REST route.
+  "ai": {
+    "binding": "AI",
+  },
+  "d1_databases": [
+    {
+      "binding": "DB",
+      "database_name": "pi-durable-db-dev",
+      "database_id": "REPLACE_WITH_DEV_D1_ID",
+      "migrations_dir": "drizzle",
+    },
+  ],
+  // ── Postgres via Hyperdrive (instead of D1) ────────────────────────────────
+  // 1. npx wrangler hyperdrive create <name> --connection-string="postgres://..." (your direct PG url)
+  // 2. Set vars.DATABASE_PROVIDER to "postgresql" and remove the d1_databases block
+  // 3. Uncomment and fill the binding (the build keeps the postgres driver in
+  //    the bundle when DATABASE_PROVIDER=postgresql — see vite.config.ts):
+  // "hyperdrive": [
+  //   { "binding": "HYPERDRIVE", "id": "REPLACE_WITH_OUTPUT_OF_WRANGLER_HYPERDRIVE_CREATE" }
+  // ]
+  //
+  // Other optional bindings — uncomment when needed:
+  // "kv_namespaces":  [{ "binding": "CACHE",  "id": "..." }],
+  // "r2_buckets":     [{ "binding": "BUCKET", "bucket_name": "..." }]
+
+  // ── Agent Durable Objects ──────────────────────────────────────────────────
+  // Layer: Frameworks & Drivers
+  // DO classes exported in exports.cloudflare.ts. `script_name` is omitted: a
+  // binding to a class in this same Worker does not need it, and a stale value
+  // fails the deploy.
+  "durable_objects": {
+    "bindings": [
+      {
+        "name": "SESSION",
+        "class_name": "AgentSession",
+      },
+      {
+        "name": "SANDBOX",
+        "class_name": "Sandbox",
+      },
+    ],
+  },
+
+  // ── Sandbox Container (tool execution) ──────────────────────────────────
+  // scheduling_policy "durable_object" + `images` require wrangler >= 4.148;
+  // 4.98 rejects both. The container itself is started by the Sandbox DO
+  // (`ctx.container.start`), which is why the image is named here but nothing
+  // else about the runtime is configured in this file.
+  // Dockerfile at ./sandbox/Dockerfile.
+  "containers": [
+    {
+      "class_name": "Sandbox",
+      "scheduling_policy": "durable_object",
+      "images": {
+        "sandbox": {
+          "dockerfile": "../../sandbox/Dockerfile",
+        },
+      },
+    },
+  ],
+
+  // ── Migrations ─────────────────────────────────────────────────────────
+  // First deployment: both AgentSession and Sandbox DOs get SQLite storage
+  "migrations": [
+    {
+      "tag": "v1",
+      "new_sqlite_classes": ["AgentSession", "Sandbox"],
+    },
+  ],
+}
