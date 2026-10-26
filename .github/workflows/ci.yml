@@ -35,10 +35,11 @@ jobs:
           AUTH_SECRET=ci-placeholder-not-a-secret
           EOF
 
-      # src/paraglide/ is generated (gitignored); types reference it, so compile it
-      # before tsc, exactly as the Vite build would.
-      - name: Compile translations
-        run: npx @inlang/paraglide-js compile --project ./project.inlang --outdir ./src/paraglide
+      # src/paraglide/ and src/routeTree.gen.ts are generated and gitignored, and the
+      # types reference both — so the build has to run before tsc. Same command the
+      # deploy uses, so a broken worker fails here and not there.
+      - name: Build for Cloudflare
+        run: pnpm cf:build
 
       - name: Types
         run: npx tsc --noEmit -p tsconfig.json
@@ -48,9 +49,3 @@ jobs:
 
       - name: Formatting
         run: pnpm format:check
-
-      # Same command the deploy uses, so a broken worker fails here and not there.
-      # No Docker needed: the container image is built by `wrangler deploy`, not by
-      # the Vite build.
-      - name: Build for Cloudflare
-        run: pnpm cf:build

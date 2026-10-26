@@ -5,7 +5,7 @@
  * The client bundle bakes `VITE_APP_URL` at build time, so a dev deployment needs
  * its own build, not a redeploy of the production artifact. This script:
  *
- *   1. builds with the dev URL,
+ *   1. builds with the dev URL (unless --skip-build, when CI already did),
  *   2. rewrites the generated `.output/server/wrangler.json` (name, D1, URL) from
  *      `wrangler.dev.jsonc`,
  *   3. deploys that config,

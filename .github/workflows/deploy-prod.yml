@@ -36,8 +36,8 @@ jobs:
       - name: Install
         run: pnpm install --frozen-lockfile
 
-      # Production's D1 id, URL and gateway settings come from the
-      # `WRANGLER_JSONC` secret, so the repository never carries them.
+      # Production's D1 id, URL and gateway settings come from the WRANGLER_JSONC
+      # secret, so the repository never carries them.
       - name: Write the production deploy config
         env:
           WRANGLER_JSONC: ${{ secrets.WRANGLER_JSONC }}
@@ -47,7 +47,6 @@ jobs:
           fi
           printf '%s' "$WRANGLER_JSONC" > wrangler.jsonc
 
-      # Vite bakes VITE_* at build time; the deploy step needs them present.
       - name: Build env
         run: |
           cat > .env.production <<'EOF'
@@ -57,10 +56,8 @@ jobs:
           AUTH_SECRET=ci-placeholder-not-a-secret
           EOF
 
-      # src/paraglide/ is generated (gitignored); types reference it, so compile it
-      # before tsc, exactly as the Vite build would.
-      - name: Compile translations
-        run: npx @inlang/paraglide-js compile --project ./project.inlang --outdir ./src/paraglide
+      - name: Build
+        run: pnpm cf:build
 
       - name: Types
         run: npx tsc --noEmit -p tsconfig.json
@@ -68,10 +65,8 @@ jobs:
       - name: Agent tests
         run: pnpm test:agent
 
-      - name: Build and deploy
-        run: |
-          pnpm cf:build
-          npx wrangler deploy
+      - name: Deploy
+        run: npx wrangler deploy
         env:
           CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
           CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
