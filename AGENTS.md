@@ -620,6 +620,38 @@ When a change requires existing projects to act (schema, env, permission
 codes, renamed exports, user-visible behavior), add an entry to
 `UPGRADING.md` in the same change.
 
+## Design Drawings (Excalidraw)
+
+The pi-durable architecture lives in Excalidraw scenes, not only in code comments.
+**Any change that moves a boundary — a new tool, a new DO method, a new route that
+reaches the sandbox, a change to what the model can see — updates the drawing in the
+same change.**
+
+Scenes (Excalidraw+ workspace, collection `1dcq2VwQqx1`):
+
+| Scene                                                   | id            | Covers                                     |
+| ------------------------------------------------------- | ------------- | ------------------------------------------ |
+| 架构（托管版）：Worker → PiHarness → 模块 / 工具 / 模型 | `WUKynESjox`  | layers, tool registry, model call          |
+| 工具执行：意图 → 执行 → 结算                            | `AMPfFdKZBaz` | tool intent → sandbox → settlement         |
+| M2 容器层（已实测）                                     | `AeaaxTJiI58` | container, `/workspace/<sid>`, exec, files |
+| 运行时序（托管版）                                      | `4THmES5boBe` | one request to task completion             |
+| 客户端连接状态机（SSE）                                 | `5FCpS5aaez7` | stream states                              |
+| 任务状态机与 generation 相位                            | `68MraYsuLM0` | task lifecycle                             |
+| 图片链路（已实测）                                      | `75FcBlBj7AM` | `read_image` → `ImageContent` → transcript |
+| 接入层：配额 · 审计 · 输出流                            | `4XyKqUIjYSS` | quota, audit, output                       |
+
+Rules that keep the drawings worth reading:
+
+- **Label with real names** — `read_image`, `/api/agent/sessions/:id/files`,
+  `ImageContent`, `pi.agent`. No generic "Tool" / "Service" boxes.
+- **Mark what was measured.** A scene that claims `已实测` must have been verified at
+  runtime, and the claim should name the observation (a version id, a token count, a
+  reported colour).
+- **Say which side of the sandbox** each node runs on. The boundary is the point of
+  most of these drawings.
+- **A changed behaviour that is not drawn is not finished**, the same way an
+  unverified `已实测` is a lie.
+
 ## Agent Skills
 
 Project skills live in `.claude/skills/` (canonical) with cross-agent symlinks
