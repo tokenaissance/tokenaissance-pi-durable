@@ -23,6 +23,10 @@ import { cloudflareAIGatewayProvider } from '@earendil-works/pi-ai/providers/clo
 import { cloudflareWorkersAIProvider } from '@earendil-works/pi-ai/providers/cloudflare-workers-ai';
 
 import type { AgentSessionEnv } from './env';
+import {
+  createKeylessGatewayModels,
+  GATEWAY_BINDING_FLAG,
+} from './workers-ai-gateway';
 
 /**
  * The official AI Gateway provider id. Its model ids are `<provider>/<model>`,
@@ -155,6 +159,12 @@ export function createWorkerModels(env: AgentSessionEnv): Models {
     return models;
   }
 
+  if (env.AI_PROVIDER === GATEWAY_BINDING_FLAG) {
+    // Same gateway provider and catalog, with the binding as transport: the
+    // gateway's features without a stored token.
+    return createKeylessGatewayModels(env);
+  }
+
   models.setProvider(cloudflareWorkersAIProvider());
   return models;
 }
@@ -164,7 +174,10 @@ export function defaultModel(env: AgentSessionEnv): ModelRef {
   if (env.AI_PROVIDER === FAUX_PROVIDER_ID) {
     return { provider: FAUX_PROVIDER_ID, id: FAUX_MODEL_ID };
   }
-  if (env.AI_PROVIDER === GATEWAY_PROVIDER_FLAG) {
+  if (
+    env.AI_PROVIDER === GATEWAY_PROVIDER_FLAG ||
+    env.AI_PROVIDER === GATEWAY_BINDING_FLAG
+  ) {
     return {
       provider: AI_GATEWAY_PROVIDER_ID,
       id: env.AI_MODEL ?? GATEWAY_DEFAULT_MODEL_ID,
