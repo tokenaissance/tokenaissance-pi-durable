@@ -445,6 +445,65 @@ export class Sandbox extends DurableObject<SandboxEnv> {
   async destroy(): Promise<void> {
     if (this.ctx.container?.running) this.ctx.container.destroy();
   }
+
+  /**
+   * Diagnostic: time one command and report the lifecycle state around it.
+   *
+   * Kept on the object (not in the route) because only the object can see
+   * `ctx.container.running`; measuring here also excludes Worker↔DO RPC from
+   * the number. The route adds its own end-to-end timing around this call.
+   */
+  async probe(
+    sessionId: string,
+    opts: { stop?: boolean; file?: 'write' | 'read' } = {}
+  ): Promise<SandboxProbeResult> {
+    if (opts.stop) {
+      // `destroy()` is async on the platform type: await it, then let the
+      // runtime finish tearing the instance down so the next exec really starts
+      // from the image instead of racing a half-stopped instance.
+      await this.ctx.container?.destroy();
+      await new Promise((resolve) => setTimeout(resolve, 1000));
+    }
+    const runningAtStart = Boolean(this.ctx.container?.running);
+    const argv =
+      opts.file === 'write'
+        ? ['sh', '-c', 'echo persisted > /workspace/persist.txt']
+        : opts.file === 'read'
+          ? ['sh', '-c', 'cat /workspace/persist.txt']
+          : ['sh', '-c', 'echo ok'];
+    const started = performance.now();
+    let result: ExecResult;
+    try {
+      result = await this.exec(sessionId, argv);
+    } catch (error) {
+      result = {
+        exitCode: -1,
+        stdout: '',
+        stderr: error instanceof Error ? error.message : String(error),
+      };
+    }
+    return {
+      ms: performance.now() - started,
+      ok: result.exitCode === 0,
+      runningAtStart,
+      runningAfter: Boolean(this.ctx.container?.running),
+      exitCode: result.exitCode,
+      stdout: result.stdout,
+      stderr: result.stderr,
+    };
+  }
+}
+
+/** What `Sandbox.probe` reports: one command's timing and the container state. */
+export interface SandboxProbeResult {
+  /** Entering `exec` to its complete result, in milliseconds. */
+  ms: number;
+  ok: boolean;
+  runningAtStart: boolean;
+  runningAfter: boolean;
+  exitCode: number;
+  stdout: string;
+  stderr: string;
 }
 
 /** Collapse `.` and `..` without touching the filesystem. */

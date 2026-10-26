@@ -49,8 +49,8 @@ export class AgentSession extends DurableObject<Env> {
 
   private lifecycle?: Lifecycle<Env>;
 
-  /** The user's container handle, for the paths that outlive a run (removal). */
-  private readonly sandbox: SandboxStub;
+  /** The conversation's container handle, for the paths that outlive a run. */
+  private readonly sandboxFor: (sessionId: string) => SandboxStub;
 
   constructor(ctx: DurableObjectState, env: Env) {
     super(ctx, env);
@@ -75,9 +75,13 @@ export class AgentSession extends DurableObject<Env> {
 
     // The object id *is* the user: the Worker addresses it with
     // `idFromName(userId)`, so the sandbox binding is derived, never stored.
+    //
+    // The sandbox is addressed by **conversation**, not by user: one container per
+    // conversation, so a workspace cannot be seen by another conversation and the
+    // files a run leaves behind belong to exactly one transcript.
     const userId = this.ctx.id.name ?? 'default';
-    const sandbox = env.SANDBOX.getByName(userId) as unknown as SandboxStub;
-    this.sandbox = sandbox;
+    this.sandboxFor = (sessionId: string) =>
+      env.SANDBOX.getByName(sessionId) as unknown as SandboxStub;
 
     this.harness = new PiHarness({
       harness: ({ storage, context }) =>
@@ -88,11 +92,12 @@ export class AgentSession extends DurableObject<Env> {
             registry,
             // Tool execution lives in the Sandbox object, one workspace per
             // conversation. pi asks for the env per use, so this stays lazy.
+            // pi asks per use, so the container is resolved per conversation.
             env: (target) =>
               new ContainerExecutionEnv(
-                sandbox,
+                this.sandboxFor(String(target.conversationId)),
                 String(target.conversationId),
-                `sandbox:${userId}`
+                `sandbox:${target.conversationId}`
               ),
           },
           context
@@ -185,7 +190,7 @@ export class AgentSession extends DurableObject<Env> {
     // would make the confirmation copy a lie.
     let workspaceRemoved = true;
     try {
-      await this.sandbox.removeWorkspace(sessionId);
+      await this.sandboxFor(sessionId).removeWorkspace(sessionId);
     } catch (error: unknown) {
       // The conversation is off the list either way; the workspace is a best
       // effort, because the container may be unreachable. Saying so is the point:
@@ -196,6 +201,16 @@ export class AgentSession extends DurableObject<Env> {
         reason: error instanceof Error ? error.message : String(error),
       });
     }
+    // The container belongs to this conversation, so removal ends it: nothing else
+    // can reach it, and it would otherwise stay warm until the inactivity timeout.
+    await this.sandboxFor(sessionId)
+      .destroy()
+      .catch((error: unknown) => {
+        logAgent('session.container_destroy_failed', {
+          sessionId,
+          reason: error instanceof Error ? error.message : String(error),
+        });
+      });
     return workspaceRemoved;
   }
 

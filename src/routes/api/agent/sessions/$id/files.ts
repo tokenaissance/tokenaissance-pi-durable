@@ -33,10 +33,11 @@ interface SandboxFileReader {
   ): Promise<{ body: Uint8Array; size: number }>;
 }
 
-function sandboxFor(userId: string): SandboxFileReader | null {
+function sandboxFor(sessionId: string): SandboxFileReader | null {
   const env = (globalThis as { __CF_ENV__?: Env }).__CF_ENV__;
   if (!env?.SANDBOX) return null;
-  return env.SANDBOX.getByName(userId) as unknown as SandboxFileReader;
+  // One container per conversation: the id in the path *is* the container.
+  return env.SANDBOX.getByName(sessionId) as unknown as SandboxFileReader;
 }
 
 async function GET({
@@ -54,7 +55,7 @@ async function GET({
   const type = TYPES[extension];
   if (!type) return respErr('Unsupported file type');
 
-  const sandbox = sandboxFor(session.user.id);
+  const sandbox = sandboxFor(params.id);
   if (!sandbox) return respErr('Sandbox is not configured');
 
   try {

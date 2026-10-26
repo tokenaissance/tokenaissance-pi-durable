@@ -42,6 +42,14 @@ erasure. So:
   whether they mean one conversation or their whole account;
 - product copy must say "removed from your list", never "erased".
 
+**The workspace is temporary by platform, not by policy.** A container's disk is
+ephemeral: "when a Container instance goes to sleep, the next time it starts, it uses a
+fresh disk from the container image" ([Lifecycle of a
+Container](https://developers.cloudflare.com/containers/concepts/architecture/)). One
+container per conversation does not change that; it only means the files belong to one
+transcript while the instance lives. Persisting a workspace would need a snapshot on idle
+and a restore on wake, or a FUSE mount over R2 — neither is implemented.
+
 **The workspace is the exception.** Removing a conversation deletes
 `/workspace/<sessionId>` in the sandbox (`Sandbox.removeWorkspace`, `rm -rf` through
 the container). Measured on dev: a PNG readable before the removal returns

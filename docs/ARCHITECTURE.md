@@ -74,6 +74,14 @@ export { Sandbox } from './src/core/agent-runtime/sandbox';
 
 判据只有一条：**代码跑在哪个对象里**。`AgentSession` 是普通 DO（无容器），`Sandbox` 才持有容器。
 
+**粒度：一个会话一个容器。** `Sandbox` 由 `idFromName(<会话 id>)` 寻址，不是用户 id——所以
+工作区 `bash`、`read`/`write`、预览端点 `GET …/files`、移除会话都指向同一个容器，别的会话
+看不到它。实测冷启动（dev，会话 446）：**端到端 1.44 s**（`exec` 内 442 ms），热路径 15 ms；
+容器从未创建过的会话第一次执行命令，用户等待的就是这个量级。
+
+代价与边界：容器磁盘**默认临时**——实例睡下后再启动用的是镜像的原始磁盘（见
+`docs/DATA_RETENTION.md`），所以"文件跨天还在"目前不成立，与容器粒度无关。
+
 ```
 AgentSession DO（沙箱外）                    Sandbox DO → Container（沙箱内）
 ├─ pi 循环 / 工具调度                        ├─ /workspace/<sessionId>/
