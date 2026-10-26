@@ -40,6 +40,7 @@ import type { SessionGateway } from '@/modules/agent/ports';
 import type { Env } from './env';
 import { createWorkerModels, defaultModel } from './models';
 import { ContainerExecutionEnv, type SandboxStub } from './sandbox-env';
+import { createFetchUrlTool } from './tools/fetch-url';
 
 export class AgentSession extends DurableObject<Env> {
   readonly harness: PiHarness;
@@ -55,6 +56,14 @@ export class AgentSession extends DurableObject<Env> {
     // (read + write safe, bash + edit unsafe), so an interrupted run surfaces
     // instead of silently re-executing a shell command.
     registry.install(CodingTools);
+    // Reading a JavaScript-rendered page: `curl` in the sandbox cannot, and the
+    // binding is the credential (no API token in the Worker).
+    if (env.BROWSER) {
+      registry.install({
+        name: 'fetch-url',
+        tools: [createFetchUrlTool(env.BROWSER)],
+      });
+    }
 
     // The object id *is* the user: the Worker addresses it with
     // `idFromName(userId)`, so the sandbox binding is derived, never stored.

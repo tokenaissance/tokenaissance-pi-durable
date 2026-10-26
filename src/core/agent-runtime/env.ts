@@ -47,6 +47,20 @@ export interface AgentSessionEnv extends SandboxEnv {
 
   /** The AI Gateway's name, required when `AI_PROVIDER=gateway`. */
   readonly CLOUDFLARE_GATEWAY_ID?: string;
+
+  /**
+   * Browser Rendering ("Browser Run") binding, used by the `fetch_url` tool.
+   *
+   * Keyless on purpose: the session object launches a remote browser over this
+   * binding instead of storing an API token. Absent when the deployment does not
+   * declare it, and the tool then explains that instead of failing obscurely.
+   */
+  readonly BROWSER?: {
+    launch?(options?: unknown): Promise<{
+      sessionId: string;
+      webSocket: unknown;
+    }>;
+  };
 }
 
 /**

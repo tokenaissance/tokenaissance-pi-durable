@@ -205,6 +205,28 @@ inactivity timeout is 10 minutes, or start a new conversation as a different acc
 to get a fresh container. Symptom of a stale one: `curl` fails with
 `Resolving timed out`, `0600`-style codes, or "network is unreachable".
 
+## 3c. Browser Rendering (the `fetch_url` tool)
+
+Declared as a binding, not a token:
+
+```jsonc
+"browser": { "binding": "BROWSER" }
+```
+
+The agent gets one more tool, `fetch_url`, which renders a JavaScript page in a
+remote browser and returns Markdown. `curl` in the sandbox still handles plain HTML
+and JSON; this is for pages whose content only exists after the app runs.
+
+- Billing is **browser hours**: 10 hours/month included on Workers Paid, then
+  $0.09/hour ([pricing](https://developers.cloudflare.com/browser-run/pricing/)).
+  A fetch is a few seconds. The tool caps a page at 20,000 characters.
+- A session is closed in a `finally`, so a failed navigation does not leave a
+  browser open until its 60-second idle timeout.
+- The tool refuses non-http(s) URLs and private hosts (localhost, 10/8, 192.168/16,
+  169.254/16, 172.16/12) rather than letting the model probe the network it runs on.
+- Local `wrangler dev` cannot reach the binding; the tool reports that plainly
+  instead of failing obscurely.
+
 ## 4. First boot of the container
 
 The container starts lazily: the first **tool call** pulls it up, so the first

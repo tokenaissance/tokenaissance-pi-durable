@@ -44,6 +44,9 @@ conversation survives a deploy, and your sandbox survives the conversation".
 - Four tools in a per-user container: `write`, `read`, `edit`, `bash`, with streamed
   output while a command runs. **The container has outbound internet**, so
   `npm install`, `curl` and API calls work.
+- A fifth tool, `fetch_url`, renders a JavaScript page in a remote browser and
+  returns Markdown — the pages `curl` cannot read. Keyless: the Browser Rendering
+  binding is the credential.
 - Streaming answers over SSE with reconnect (snapshot restores in-flight state),
   reasoning shown folded under "Thought process", markdown responses.
 - Quotas per user counted in the object; optional per-prompt credit charging.

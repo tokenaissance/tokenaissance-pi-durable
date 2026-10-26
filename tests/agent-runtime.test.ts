@@ -14,6 +14,11 @@ import {
   MAX_LIVE_CONVERSATIONS,
 } from '@/modules/agent/domain/limits';
 
+import {
+  assertReadableUrl,
+  toMarkdown,
+} from '../src/core/agent-runtime/tools/fetch-url';
+
 test('gateway URL rewrite keeps the provider segment and the query', () => {
   assert.equal(
     toBindingUrl(
@@ -283,4 +288,38 @@ test('reasoning and usage survive the projection onto an assistant entry', () =>
   // Reasoning is kept apart from the answer, so the UI can fold it away.
   assert.equal(entry.thinking, 'The user wants a count.');
   assert.equal(entry.usage?.totalTokens, 15);
+});
+
+// ── fetch_url helpers ──────────────────────────────────────────────────────
+// The browser itself is remote; what can be tested here is the contract around it.
+
+test('fetch_url refuses anything that is not a public http(s) URL', () => {
+  assert.ok(assertReadableUrl('https://example.com/page'));
+  for (const bad of [
+    'ftp://example.com/x',
+    'file:///etc/passwd',
+    'http://localhost:8787/',
+    'http://127.0.0.1:3000/',
+    'http://192.168.1.1/',
+    'http://169.254.169.254/latest/meta-data/',
+    'not a url',
+  ]) {
+    assert.throws(
+      () => assertReadableUrl(bad),
+      /URL|http|private|Not a URL/i,
+      bad
+    );
+  }
+});
+
+test('fetch_url returns Markdown without scripts, and says when it truncated', () => {
+  const html = `<html><head><style>body{color:red}</style><script>alert(1)</script></head>
+    <body><h1>Report</h1><p>Brent closed at <strong>109.56</strong>.</p></body></html>`;
+  const markdown = toMarkdown(html);
+  assert.match(markdown, /^# Report/m);
+  assert.match(markdown, /Brent closed at \*\*109\.56\*\*\./);
+  assert.doesNotMatch(markdown, /alert\(1\)|color:red/);
+
+  const truncated = toMarkdown('<p>' + 'x'.repeat(500) + '</p>', 100);
+  assert.match(truncated, /\[truncated at 100 characters\]/);
 });
