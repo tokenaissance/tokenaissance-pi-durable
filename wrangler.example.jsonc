@@ -20,6 +20,15 @@
     // sync with .env.production (better-auth trustedOrigins, payment callbacks).
     "VITE_APP_URL": "https://tokenaissance-pi-durable.sakurainlab.workers.dev",
     "VITE_APP_NAME": "My App",
+    // ── Agent runtime ──────────────────────────────────────────────────────
+    // `gateway-binding` reaches AI Gateway through the `ai` binding, so no API
+    // token is stored. `gateway` uses HTTPS + CLOUDFLARE_API_KEY instead.
+    "AI_PROVIDER": "gateway-binding",
+    // The gateway's NAME (a path segment), not its id.
+    "CLOUDFLARE_GATEWAY_ID": "pi-durable",
+    // Optional: makes a reasoning model emit its thinking content, which the UI
+    // shows folded under "Thought process". Costs tokens; omit for answers only.
+    // "AI_REASONING_EFFORT": "medium",
     // Self-hosted Plausible script host(s), comma-separated. Optional.
     // "PLAUSIBLE_SCRIPT_HOSTS": "stats.example.com",
   },
