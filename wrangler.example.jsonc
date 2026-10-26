@@ -19,7 +19,7 @@
     // Server-side runtime fallbacks for the build-time VITE_* values — keep in
     // sync with .env.production (better-auth trustedOrigins, payment callbacks).
     "VITE_APP_URL": "https://tokenaissance-pi-durable.sakurainlab.workers.dev",
-    "VITE_APP_NAME": "My App",
+    "VITE_APP_NAME": "Tokenaissance",
     // ── Agent runtime ──────────────────────────────────────────────────────
     // `gateway-binding` reaches AI Gateway through the `ai` binding, so no API
     // token is stored. `gateway` uses HTTPS + CLOUDFLARE_API_KEY instead.
