@@ -638,3 +638,28 @@ faux 四连 write→read→edit→bash                       → 4 轮 + 'faux: 
 （早期在 `watch()` 上踩过一次，代价是一整轮排查）。
 
 场景链接：https://app.excalidraw.com/s/9Zq6XgRe98z/4XyKqUIjYSS
+
+### 26. 遗留清单 1→9 的执行结果
+
+| #   | 项                       | 结果            | 证据                                                                                             |
+| --- | ------------------------ | --------------- | ------------------------------------------------------------------------------------------------ |
+| 1   | 部署 dry-run 复验        | ✅ 通过         | 179 资源、2.6 MiB gzip、`SESSION`/`SANDBOX`/`DB`/`AI`/`ASSETS` + Sandbox 容器                    |
+| 2   | `gateway-binding` 生产侧 | ⚠️ **仍待真机** | 只在 `wrangler dev` 的 remote binding 下验过；已加 fail-fast：缺 `env.AI.fetch` 时抛出可操作错误 |
+| 3   | `.env.example`           | ✅              | 补 `AI_PROVIDER` / `AI_MODEL` / `CLOUDFLARE_GATEWAY_ID` / key                                    |
+| 4   | `UPGRADING.md`           | ✅              | wrangler 块、env、Docker 依赖、**无 schema 变更**、四个包同版本                                  |
+| 5   | 过期文档                 | ✅              | 第 6/11/16 节加注："已被后续记录取代"                                                            |
+| 6   | agent 测试               | ✅ 7/7          | URL 改写（3 收 3 拒）、entry 映射、帧归并、配额分桶；`pnpm test:agent`                           |
+| 7   | abort 端到端             | ✅              | 提交后 6s 中断 → entries 稳定（3→3），assistant 文本截断在 230 字符                              |
+| 8   | 重连恢复                 | ✅              | 断线重连的快照含 `generation.partial`（479 字）与 `run.inputs`，无重复 entry                     |
+| 9   | token 记账               | ✅              | `UsageState` 求和修正后：912 / 926 tokens，成本 $0.0000335 / $0.0000503                          |
+
+**第 9 项顺带修掉一个静默 bug**：`toUsage` 原来在 `{models, tools}` 上读扁平
+`inputTokens`，于是 usage 永远是 0 且无人报错。
+
+**用量的可读性边界**（已在类型注释里写明）：pi-durable 裸 `Harness` 有
+`usage(context)`，但那是**会话合计**且需要 chord `Context`；`agents` 这层包装
+（`PiHarness`/`PiSession`）完全没有暴露 usage。所以按会话的用量只能从事件流里取，
+我们把它缓存在 DO 的 KV 里供列表读取。
+
+**唯一未闭环**：第 2 项需要一次真实部署（`AI_PROVIDER=gateway-binding`）才能确认
+edge 上的 binding passthrough 行为与 dev 一致。
