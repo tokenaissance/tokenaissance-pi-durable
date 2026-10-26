@@ -663,3 +663,34 @@ faux 四连 write→read→edit→bash                       → 4 轮 + 'faux: 
 
 **唯一未闭环**：第 2 项需要一次真实部署（`AI_PROVIDER=gateway-binding`）才能确认
 edge 上的 binding passthrough 行为与 dev 一致。
+
+### 27. 真实部署（2026-10-26）
+
+**地址**：https://tokenaissance-pi-durable.sakurainlab.workers.dev
+账号 `mengmengmengqiang@gmail.com`，D1 `pi-durable-db`（id `68cf3018-7c3b-44a9-b87b-038c5248594d`）。
+
+按 `docs/DEPLOY_AGENT.md` 逐条执行：
+
+| 步骤          | 结果                                                         |
+| ------------- | ------------------------------------------------------------ |
+| 建库          | `wrangler d1 create pi-durable-db` ✅                        |
+| 远端迁移      | 77 条语句 ✅                                                 |
+| `AUTH_SECRET` | 需要在新 Worker 上**重新设置**——secret 不跟随重命名          |
+| 首次部署      | 175 个资源 + 容器镜像 ✅                                     |
+| 注册/登录     | ✅                                                           |
+| 建会话        | ✅                                                           |
+| 提交          | 202 ✅                                                       |
+| 出答案        | **`edge-ok`**——`gateway-binding` 在 edge 上成立，第 2 项闭环 |
+| 工具调用      | 20 秒内 `tool-result` + `done`，**容器在 edge 冷启成功**     |
+| 用量          | 一轮对话 930 tokens，`costUsd` 有值                          |
+
+**两个 edge 上才暴露的问题**：
+
+1. **配额没拦住**：连续两次提交都返回 202。原因是模板的
+   `enforceMinIntervalRateLimit` 是 **isolate 内存**，两次请求落在不同实例上各自
+   空桶。它只能约束单个实例，不是按用户的全局预算；要真全局需要 DO 计数器。
+2. **一次异常答案**：第二个提示 "again" 返回了上一轮的文本 `edge-ok`。换新会话 +
+   新提示则回答正确（`second-check`），所以不是普遍性故障，但**原因未明**，需要复现。
+
+遗留：旧 Worker `shipany-tanstack` 仍在线上（改名产生的新 Worker 不覆盖旧的），
+删除属于破坏性操作，单独确认后再做。
