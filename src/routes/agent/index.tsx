@@ -173,8 +173,16 @@ function AgentListPage() {
                       remove.mutate(
                         { sessionId: session.id },
                         {
-                          onSuccess: () =>
-                            toast.success(m['settings.agent.deleted']()),
+                          onSuccess: (result) =>
+                            toast[
+                              result?.workspaceRemoved === false
+                                ? 'warning'
+                                : 'success'
+                            ](
+                              result?.workspaceRemoved === false
+                                ? m['settings.agent.deleted_no_files']()
+                                : m['settings.agent.deleted']()
+                            ),
                           onError: (error) => toast.error(error.message),
                         }
                       );

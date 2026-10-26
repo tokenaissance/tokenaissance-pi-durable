@@ -64,8 +64,10 @@ async function GET({
       headers: {
         'content-type': type,
         'content-length': String(file.size),
-        // Private, short-lived: the bytes come from a user's workspace.
-        'cache-control': 'private, max-age=60',
+        // Not cacheable: the file behind this URL is mutable (the agent may rewrite
+        // it) and removable (removing the conversation deletes it). A 60-second
+        // max-age made a deleted image keep rendering, which is worse than a refetch.
+        'cache-control': 'private, no-store',
         'content-security-policy': "default-src 'none'; sandbox",
       },
     });

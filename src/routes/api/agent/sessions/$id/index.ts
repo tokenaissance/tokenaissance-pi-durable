@@ -44,8 +44,8 @@ async function DELETE({
     );
     if (quotaLimited) return quotaLimited;
 
-    const removed = await gateway.remove(params.id);
-    if (!removed) return respErr('Session not found');
+    const workspaceRemoved = await gateway.remove(params.id);
+    const removed = true;
 
     await recordEvent({
       userId: session.user.id,
@@ -53,7 +53,7 @@ async function DELETE({
       detail: { sessionId: params.id },
     });
 
-    return respData({ removed: true });
+    return respData({ removed, workspaceRemoved });
   } catch (error) {
     return respErr(
       error instanceof Error ? error.message : 'Failed to remove session'

@@ -1311,8 +1311,8 @@
   "admin.user_detail.timeline_agent_session_deleted": "Deleted an agent session",
   "settings.agent.messages": "messages",
   "settings.agent.delete": "Delete",
-  "settings.agent.delete_hint": "It disappears from this list. The transcript stays in the sandbox object until the host offers real deletion.",
-  "settings.agent.deleted": "Session removed from the list",
+  "settings.agent.delete_hint": "It disappears from this list and the workspace files are deleted. The transcript stays in the sandbox object until the host offers real deletion.",
+  "settings.agent.deleted": "Session removed and its workspace deleted",
   "settings.agent.conversation": "Conversation",
   "settings.agent.empty_hint": "Start one and ask for something concrete — create a file, run a command, fix an error. Tools run in your own sandbox.",
   "settings.agent.untitled": "New conversation",
@@ -1321,5 +1321,6 @@
   "settings.agent.tool_failed": "failed",
   "settings.agent.copy": "Copy this answer",
   "settings.agent.copied": "Copied",
-  "settings.agent.retry": "Put this prompt back in the composer"
+  "settings.agent.retry": "Put this prompt back in the composer",
+  "settings.agent.deleted_no_files": "Removed from the list, but its files could not be deleted"
 }

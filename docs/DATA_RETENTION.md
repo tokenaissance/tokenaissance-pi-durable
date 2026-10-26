@@ -36,10 +36,19 @@ sign-in, and the `session`/`account` rows with it, but the user's `AgentSession`
 object keeps its `pi_*` tables. Account deletion is a sign-in removal, not an
 erasure. So:
 
-- the retention window for a _deleted_ conversation is **indefinite** today;
+- the retention window for a _removed_ conversation's **transcript** is
+  **indefinite** today;
 - a user who asks "delete my data" cannot be fully served by this deployment,
   whether they mean one conversation or their whole account;
 - product copy must say "removed from your list", never "erased".
+
+**The workspace is the exception.** Removing a conversation deletes
+`/workspace/<sessionId>` in the sandbox (`Sandbox.removeWorkspace`, `rm -rf` through
+the container). Measured on dev: a PNG readable before the removal returns
+`File not found` after it, and the removal response carries `workspaceRemoved: true`.
+If the container cannot be reached, the conversation is still removed from the list
+and the answer says `workspaceRemoved: false` — the UI shows a warning instead of
+claiming the files are gone.
 
 Two ways to close it, in order of preference:
 

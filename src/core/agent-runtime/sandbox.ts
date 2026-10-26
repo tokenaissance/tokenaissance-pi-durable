@@ -404,6 +404,39 @@ export class Sandbox extends DurableObject<SandboxEnv> {
     });
   }
 
+  /**
+   * Delete one conversation's workspace tree.
+   *
+   * Removing a conversation keeps its transcript (pi-durable has no delete) but the
+   * files are the part a user means when they say "remove": they are not referenced
+   * by anything the transcript needs, and leaving them contradicts the copy.
+   *
+   * Refuses anything that is not a session directory — this deletes a tree.
+   */
+  async removeWorkspace(sessionId: string): Promise<void> {
+    const dir = this.workspaceDir(sessionId);
+    if (!dir.startsWith(`${WORKSPACE_ROOT}/`) || dir === WORKSPACE_ROOT) {
+      throw new Error(`Refusing to delete ${dir}: not a session workspace`);
+    }
+    // The Files API deletes one path at a time and leaves the directory; a tree goes
+    // through the shell, which is also what the model would have to use.
+    const container = this.requireContainer();
+    const process = await container.exec(
+      ['sh', '-c', 'rm -rf -- "$1"', 'sh', dir],
+      {
+        cwd: '/',
+        env: {},
+        signal: AbortSignal.timeout(DEFAULT_EXEC_TIMEOUT_MS),
+      }
+    );
+    const { exitCode, stderr } = await process.output();
+    if (exitCode !== 0) {
+      throw new Error(
+        `rm -rf ${dir} exited ${exitCode}: ${stderr.slice(0, 200)}`
+      );
+    }
+  }
+
   async remove(sessionId: string, path: string): Promise<void> {
     await this.files().remove(this.workspacePath(sessionId, path), {
       recursive: true,

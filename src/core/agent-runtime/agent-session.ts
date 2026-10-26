@@ -21,6 +21,7 @@
  * `StreamFrame`, which RPC can structure-clone.
  */
 
+import { logAgent } from '@/server/agent/telemetry';
 import { createRegistry, Harness } from '@earendil-works/pi-durable';
 import { CodingTools } from '@earendil-works/pi-durable/tools';
 import { PiHarness } from 'agents/harness/pi';
@@ -48,6 +49,9 @@ export class AgentSession extends DurableObject<Env> {
 
   private lifecycle?: Lifecycle<Env>;
 
+  /** The user's container handle, for the paths that outlive a run (removal). */
+  private readonly sandbox: SandboxStub;
+
   constructor(ctx: DurableObjectState, env: Env) {
     super(ctx, env);
 
@@ -73,6 +77,7 @@ export class AgentSession extends DurableObject<Env> {
     // `idFromName(userId)`, so the sandbox binding is derived, never stored.
     const userId = this.ctx.id.name ?? 'default';
     const sandbox = env.SANDBOX.getByName(userId) as unknown as SandboxStub;
+    this.sandbox = sandbox;
 
     this.harness = new PiHarness({
       harness: ({ storage, context }) =>
@@ -175,7 +180,23 @@ export class AgentSession extends DurableObject<Env> {
    */
   async remove(sessionId: string): Promise<boolean> {
     await this.ctx.storage.put(`deleted:${sessionId}`, Date.now());
-    return true;
+    // The transcript stays (no host delete) but the workspace does not: the files
+    // are what the reader means by "remove", and a marker that left them behind
+    // would make the confirmation copy a lie.
+    let workspaceRemoved = true;
+    try {
+      await this.sandbox.removeWorkspace(sessionId);
+    } catch (error: unknown) {
+      // The conversation is off the list either way; the workspace is a best
+      // effort, because the container may be unreachable. Saying so is the point:
+      // a silent failure here is a UI that claims files are gone when they are not.
+      workspaceRemoved = false;
+      logAgent('session.workspace_remove_failed', {
+        sessionId,
+        reason: error instanceof Error ? error.message : String(error),
+      });
+    }
+    return workspaceRemoved;
   }
 
   async create(): Promise<{ id: string }> {
