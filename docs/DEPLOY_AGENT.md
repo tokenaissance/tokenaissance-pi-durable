@@ -43,6 +43,43 @@ accounts, and its Durable Object keeps the conversations even after the rows are
 removed (docs/DATA_RETENTION.md). Only promote a change to production once it works on
 dev.
 
+## Continuous deployment
+
+Two workflows, both running the same gates as CI (build → types → agent tests):
+
+| Workflow          | Trigger                               | Ships                          |
+| ----------------- | ------------------------------------- | ------------------------------ |
+| `deploy-dev.yml`  | every push to `dev`, or manual        | `tokenaissance-pi-durable-dev` |
+| `deploy-prod.yml` | manual only, requires typing `deploy` | production                     |
+
+Repository secrets they need:
+
+| Secret                  | What it is                                                                                               |
+| ----------------------- | -------------------------------------------------------------------------------------------------------- |
+| `CLOUDFLARE_API_TOKEN`  | API token: Workers Scripts **Edit**, D1 **Edit**, Workers Containers **Edit**, Account Settings **Read** |
+| `CLOUDFLARE_ACCOUNT_ID` | the account the Worker lives in                                                                          |
+| `WRANGLER_DEV_JSONC`    | the whole `wrangler.dev.jsonc` file                                                                      |
+| `WRANGLER_JSONC`        | the whole `wrangler.jsonc` file                                                                          |
+
+Create the token at <https://dash.cloudflare.com/profile/api-tokens> (template
+"Edit Cloudflare Workers" plus D1 and Containers edit), then:
+
+```bash
+gh secret set CLOUDFLARE_API_TOKEN -R <owner>/<repo>
+```
+
+The two config files are secrets rather than committed files because they carry the
+account's D1 ids and URLs. Update them whenever the deployment changes:
+
+```bash
+gh secret set WRANGLER_DEV_JSONC -R <owner>/<repo> < wrangler.dev.jsonc
+gh secret set WRANGLER_JSONC     -R <owner>/<repo> < wrangler.jsonc
+```
+
+The `production` GitHub environment exists for deployment history, but a plan without
+the required-reviewers feature cannot enforce approval — the gate is the `confirm`
+input and a human pressing Run.
+
 ## 0. Before you start
 
 | Need                             | Why                                                                        |
