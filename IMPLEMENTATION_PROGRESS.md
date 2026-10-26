@@ -477,3 +477,36 @@ workers-ai/@cf/deepseek-ai/deepseek-v4-pro-0813    → openai-completions | gate
 **取舍记录**：`@cf/deepseek-ai/deepseek-v4.1-flash-1017` 不在目录里。要用它必须手写一条
 自定义 `createProvider` 模型条目 —— 那正是上一轮刚删掉的维护负担，所以先用目录版本；
 等 pi-ai 重新生成目录后再升。
+
+### 15. 修正上一轮的过度删除：零密钥网关回来了
+
+上一轮按「②删除手写 provider」执行时，把**零密钥的网关传输也一起删了**，于是 `gateway` 变成需要
+token —— 和我之前说的"零密钥"矛盾。这两个属性其实可以同时成立，已补回：
+
+| 组成          | 来源                                                                                            |
+| ------------- | ----------------------------------------------------------------------------------------------- |
+| 56 个模型目录 | pi-ai `CLOUDFLARE_AI_GATEWAY_MODELS`                                                            |
+| 流解析        | pi-ai `openai-completions` / `anthropic-messages` / `openai-responses`                          |
+| 传输          | 本文件 40 行：填占位符 + 改写到 `workers-binding.ai/ai-gateway/gateways/{gateway}/{provider}/…` |
+| 凭证          | 无（`resolve` 返回空 auth；哨兵头 `cf-aig-authorization`）                                      |
+
+`AI_PROVIDER=gateway-binding` + `CLOUDFLARE_GATEWAY_ID` + `ai` 绑定。
+
+**过程中抓到自己写的 bug**：网关在路径里是**第三段**（`/v1/{account}/{gateway}/{provider}`），
+我按第二段比对，会拒绝所有真实 URL。已修，并用真实形状做了四条断言：
+
+```
+.../v1/{CLOUDFLARE_ACCOUNT_ID}/my-gw/workers-ai/v1/chat/completions → 改写成功
+.../v1/abc123/my-gw/anthropic/v1/messages?x=1                       → 改写成功（含 query）
+.../v1/abc123/other-gw/workers-ai/...                               → null（网关不符）
+https://example.com/x                                               → null（非网关域名）
+```
+
+### 16. 现在的四种模式
+
+| `AI_PROVIDER`     | 凭证                    | 网关能力 | 解析       |
+| ----------------- | ----------------------- | -------- | ---------- |
+| 未设              | key + account           | 无       | pi-ai      |
+| `gateway`         | key + account + gateway | ✅       | pi-ai      |
+| `gateway-binding` | **无**（binding）       | ✅       | pi-ai      |
+| `faux`            | 无                      | 无       | pi-ai faux |
