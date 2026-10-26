@@ -201,12 +201,13 @@ export class AgentSession extends DurableObject<Env> {
         reason: error instanceof Error ? error.message : String(error),
       });
     }
-    // The container belongs to this conversation, so removal ends it: nothing else
-    // can reach it, and it would otherwise stay warm until the inactivity timeout.
+    // The sandbox belongs to this conversation, so removal ends it: the container is
+    // stopped and the object's storage cleared, which lets the platform reclaim both
+    // instead of keeping a warm container (and an empty namespace) until timeouts.
     await this.sandboxFor(sessionId)
-      .destroy()
+      .dispose()
       .catch((error: unknown) => {
-        logAgent('session.container_destroy_failed', {
+        logAgent('session.sandbox_dispose_failed', {
           sessionId,
           reason: error instanceof Error ? error.message : String(error),
         });

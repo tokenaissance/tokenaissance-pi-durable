@@ -25,6 +25,8 @@ interface SandboxProbeStub {
     sessionId: string,
     opts?: { stop?: boolean; file?: 'write' | 'read' }
   ): Promise<SandboxProbeResult>;
+  /** Read-only: does not start the container. */
+  state(): Promise<{ running: boolean }>;
 }
 
 function sandboxFor(sessionId: string): SandboxProbeStub | null {
@@ -49,6 +51,11 @@ async function GET({ request }: { request: Request }) {
     requested === 'write' || requested === 'read' ? requested : undefined;
 
   try {
+    if (params.get('status') === '1') {
+      // Read-only: after a removal this must say the container is gone, and it
+      // must not start one to find out.
+      return respData({ session: sessionId, ...(await sandbox.state()) });
+    }
     const started = performance.now();
     const probe = await sandbox.probe(sessionId, { stop, file });
     return respData({

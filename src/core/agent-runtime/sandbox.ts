@@ -397,6 +397,28 @@ export class Sandbox extends DurableObject<SandboxEnv> {
   }
 
   /**
+   * End this conversation's sandbox for good.
+   *
+   * The container is stopped and the object's storage cleared, which is what lets
+   * the platform reclaim the Durable Object instead of keeping an empty namespace
+   * around. Nothing reads from this object after the conversation is removed: a new
+   * message would create a fresh sandbox anyway.
+   */
+  async dispose(): Promise<void> {
+    await this.destroy().catch(() => {});
+    // `cloudflare:workers` narrows `DurableObjectStorage` and omits `deleteAll`,
+    // which the runtime does provide (workers-types: DurableObjectStorage.deleteAll).
+    await (
+      this.ctx.storage as unknown as { deleteAll(): Promise<void> }
+    ).deleteAll();
+  }
+
+  /** Whether the container is running, without starting it. */
+  async state(): Promise<{ running: boolean }> {
+    return { running: Boolean(this.ctx.container?.running) };
+  }
+
+  /**
    * Diagnostic: time one command and report the lifecycle state around it.
    *
    * Kept on the object (not in the route) because only the object can see

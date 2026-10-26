@@ -80,6 +80,7 @@ export interface SandboxStub {
   remove(sessionId: string, path: string): Promise<void>;
   removeWorkspace(sessionId: string): Promise<void>;
   destroy(): Promise<void>;
+  dispose(): Promise<void>;
   rename(sessionId: string, from: string, to: string): Promise<void>;
 }
 
