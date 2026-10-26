@@ -459,3 +459,21 @@ digest 命中本地镜像库后：**~10 秒**。
 **仍需你提供**：网关名（`CLOUDFLARE_GATEWAY_ID`）与 API token 才能真机验 `gateway`。
 `@cf/deepseek-ai/deepseek-v4.1-flash-1017` 尚未进入 pi-ai 的网关目录（目录里的 DeepSeek 是
 `deepseek-v4-flash-0731` / `deepseek-v4-pro-0813`），要用最新版需自定义模型条目。
+
+### 14. 网关默认模型改用目录版本
+
+`AI_PROVIDER=gateway` 的默认模型改为 `workers-ai/@cf/deepseek-ai/deepseek-v4-flash-0731`。
+
+已对着真实目录核对（不是照抄文档）：
+
+```
+catalog entries: 56
+workers-ai/@cf/deepseek-ai/deepseek-v4-flash-0731  → openai-completions | gateway URL | ctx 1048576
+workers-ai/@cf/deepseek-ai/deepseek-v4-pro-0813    → openai-completions | gateway URL | ctx 1048576
+```
+
+`baseUrl` 里带 `{CLOUDFLARE_ACCOUNT_ID}` 占位符，由 `cloudflareStreams()` 在请求时填充。
+
+**取舍记录**：`@cf/deepseek-ai/deepseek-v4.1-flash-1017` 不在目录里。要用它必须手写一条
+自定义 `createProvider` 模型条目 —— 那正是上一轮刚删掉的维护负担，所以先用目录版本；
+等 pi-ai 重新生成目录后再升。
