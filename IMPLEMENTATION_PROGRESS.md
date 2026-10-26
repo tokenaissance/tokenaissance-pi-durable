@@ -621,3 +621,19 @@ faux 四连 write→read→edit→bash                       → 4 轮 + 'faux: 
 | 图纸要求且已实现 | 全部 | 含本轮补齐的 3 项                                                                        |
 | 遗留偏离         | 0    | 202、30s 超时均已回正                                                                    |
 | 超出图纸         | 8    | 会话元数据、打字机、SSE 监督、零密钥网关、faux、失败可视化、四 provider 模式、pi-ai 升级 |
+
+### 25. 新增图纸：接入层（配额 · 审计 · 输出流）
+
+场景 `4XyKqUIjYSS`（集合 pi-durable），截图存于 `docs/scenes/access-layer.png`。
+三块内容与本轮代码一一对应，底部是实测证据带：
+
+```
+· 提交 202 → 立刻再提交 429（retry-after: 2）→ 2.5s 后又是 202
+· D1 user_event：agent_session_created / agent_prompt_submitted（{sessionId, chars}）
+· for i in 1 2 3; do echo line$i; sleep 1; done → 3 条 tool_execution_update，逐秒到达
+```
+
+图纸明确标注了那条约束：**DO RPC 只能传字节 → 用 NDJSON 帧，不用对象流**
+（早期在 `watch()` 上踩过一次，代价是一整轮排查）。
+
+场景链接：https://app.excalidraw.com/s/9Zq6XgRe98z/4XyKqUIjYSS
