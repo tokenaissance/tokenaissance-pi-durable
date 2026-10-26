@@ -578,3 +578,24 @@ faux 四连 write→read→edit→bash                       → 4 轮 + 'faux: 
 ```
 
 顺带发现：网关的 OpenAI 兼容端点是 `/compat/...`，不是 `workers-ai/...`。
+
+### 21. 图纸 vs 实现的审计结果（2026-10-26）
+
+读完 7 张图逐条比对，**6 处漏、5 处偏离、8 处超出**。本轮修掉 3 处：
+
+| 项                                       | 修法                             | 验证                                                                         |
+| ---------------------------------------- | -------------------------------- | ---------------------------------------------------------------------------- |
+| snapshot 缺 `run / generation / partial` | DO 从宿主快照填充四字段          | 实测首帧 keys = `entries / generation / run / usage`，`run.inputs` 有提交 id |
+| 提交返回 200（图纸要 202）               | POST /messages 返回 202 + 原信封 | `status: 202` + `{"accepted":true}`                                          |
+| exec 默认 120s（图纸 30s）               | 改回 30s，并写明依据             | 代码注释 + 四工具链仍通过                                                    |
+
+图纸同步修正：`工具执行：意图 → 执行 → 结算` 里那条"内置 bash/read/write/edit 均未标 safe"
+与 pi 实际声明矛盾（read/write 是 safe），已改为按工具声明判定，并注明
+"100KB/s 配额节流尚未实现"。
+
+### 22. 审计仍欠的 3 项（未修）
+
+1. **配额**：agent 路由没有任何 rate limit（图纸 M3 明确要求）
+2. **审计**：agent 动作没有 `recordEvent`，admin 时间线看不到
+3. **工具输出流**：`tool_execution_update` 无实时内容 —— `onOutput` 只在 exec 结束时调用一次，
+   长命令期间 UI 空白（需要 Sandbox 用 RPC 字节流把 stdout 分块推给 ExecutionEnv）
