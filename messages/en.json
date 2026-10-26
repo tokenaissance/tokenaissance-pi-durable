@@ -1312,5 +1312,6 @@
   "settings.agent.messages": "messages",
   "settings.agent.delete": "Delete",
   "settings.agent.delete_hint": "It disappears from this list. The transcript stays in the sandbox object until the host offers real deletion.",
-  "settings.agent.deleted": "Session removed from the list"
+  "settings.agent.deleted": "Session removed from the list",
+  "settings.agent.conversation": "Conversation"
 }

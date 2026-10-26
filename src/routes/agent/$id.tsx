@@ -1,8 +1,9 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { createFileRoute } from '@tanstack/react-router';
-import { TriangleAlert } from 'lucide-react';
+import { ArrowLeft, TriangleAlert } from 'lucide-react';
 import { toast } from 'sonner';
 
+import { Link } from '@/core/i18n/navigation';
 import { m } from '@/paraglide/messages.js';
 import { useAbortSession, useSubmitPrompt } from '@/hooks/use-agent-mutations';
 import { useAgentView } from '@/hooks/use-agent-session';
@@ -84,6 +85,18 @@ function AgentSessionPage() {
 
   return (
     <div className="flex h-[calc(100vh-12rem)] flex-col gap-3">
+      <div className="flex items-center gap-3">
+        <Link
+          href="/agent"
+          className="text-muted-foreground hover:text-foreground focus-visible:ring-ring/50 inline-flex items-center gap-1 rounded text-sm transition-colors outline-none focus-visible:ring-3"
+        >
+          <ArrowLeft className="size-4" />
+          {m['settings.agent.title']()}
+        </Link>
+        <h1 className="truncate text-sm font-medium">
+          {m['settings.agent.conversation']()}
+        </h1>
+      </div>
       {limitHit ? (
         <p className="bg-muted text-muted-foreground rounded-md px-3 py-2 text-sm">
           {m['settings.agent.limit']()}
@@ -204,6 +217,6 @@ function AgentSessionPage() {
   );
 }
 
-export const Route = createFileRoute('/settings/agent/$id')({
+export const Route = createFileRoute('/agent/$id')({
   component: AgentSessionPage,
 });

@@ -18,6 +18,17 @@ export function useTypewriter(text: string, charsPerFrame = 2): string {
   targetRef.current = text;
 
   useEffect(() => {
+    // Motion is decoration here: with reduced motion requested, hand the text
+    // over in one step instead of animating it.
+    if (
+      typeof window !== 'undefined' &&
+      window.matchMedia?.('(prefers-reduced-motion: reduce)').matches
+    ) {
+      shownRef.current = targetRef.current;
+      setShown(targetRef.current);
+      return;
+    }
+
     let frame = 0;
     const tick = () => {
       const target = targetRef.current;

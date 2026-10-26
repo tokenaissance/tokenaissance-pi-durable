@@ -49,7 +49,7 @@ function AgentListPage() {
               // happened.
               onSuccess: (created) =>
                 navigate({
-                  to: '/settings/agent/$id',
+                  to: '/agent/$id',
                   params: { id: created.id },
                 }),
             })
@@ -76,7 +76,7 @@ function AgentListPage() {
                 </div>
                 <div className="flex items-center gap-2">
                   <Link
-                    href={`/settings/agent/${session.id}`}
+                    href={`/agent/${session.id}`}
                     className={buttonVariants({
                       variant: 'outline',
                       size: 'sm',
@@ -86,6 +86,7 @@ function AgentListPage() {
                   </Link>
                   <button
                     type="button"
+                    aria-label={`${m['settings.agent.delete']()}: ${session.title}`}
                     className={buttonVariants({
                       variant: 'ghost',
                       size: 'sm',
@@ -126,6 +127,6 @@ function AgentListPage() {
   );
 }
 
-export const Route = createFileRoute('/settings/agent/')({
+export const Route = createFileRoute('/agent/')({
   component: AgentListPage,
 });
