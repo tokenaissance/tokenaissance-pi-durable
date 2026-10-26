@@ -224,11 +224,34 @@ export class AgentSession extends DurableObject<Env> {
           );
         };
 
+        const snap = events.snapshot;
         push({
           kind: 'snapshot',
           data: {
-            entries: events.snapshot.entries.map(toTranscriptEntry),
-            usage: toUsage(events.snapshot.usage),
+            entries: snap.entries.map(toTranscriptEntry),
+            // Everything below is what a reconnect cannot rebuild otherwise:
+            // a client that only got `entries` cannot show that a turn is still
+            // running, which attempt it is on, or the text already streamed.
+            ...(snap.run
+              ? { run: { inputs: [...snap.run.inputs].map(String) } }
+              : {}),
+            ...(snap.generation
+              ? {
+                  generation: {
+                    attempt: snap.generation.attempt,
+                    ...(snap.generation.message
+                      ? { partial: assistantTextOf(snap.generation.message) }
+                      : {}),
+                    ...(snap.generation.retry
+                      ? { retry: snap.generation.retry }
+                      : {}),
+                    ...(snap.generation.deferred
+                      ? { deferred: snap.generation.deferred }
+                      : {}),
+                  },
+                }
+              : {}),
+            usage: toUsage(snap.usage),
           },
         });
 
@@ -260,6 +283,20 @@ export class AgentSession extends DurableObject<Env> {
 }
 
 /** pi entry → the flat transcript shape the UI renders. */
+/** Text of an in-flight assistant message (the snapshot's partial). */
+function assistantTextOf(message: unknown): string {
+  const content = (message as { content?: unknown }).content;
+  if (typeof content === 'string') return content;
+  if (!Array.isArray(content)) return '';
+  return content
+    .map((block) =>
+      block && typeof block === 'object' && 'text' in block
+        ? String((block as { text?: unknown }).text ?? '')
+        : ''
+    )
+    .join('');
+}
+
 function toUsage(usage: unknown) {
   const value = (usage ?? {}) as Record<string, number>;
   const inputTokens = value.inputTokens ?? 0;

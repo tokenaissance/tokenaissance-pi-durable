@@ -108,18 +108,24 @@ export type StreamFrame =
       kind: 'snapshot';
       data: {
         entries: TranscriptEntry[];
-        run?: {
-          id: string;
-          status:
-            | 'pending'
-            | 'running'
-            | 'waiting'
-            | 'completing'
-            | 'completed';
-        };
+        /**
+         * The run in flight, by submission id. Empty when idle.
+         *
+         * A reconnect rebuilds everything from this frame, so anything missing
+         * here is state the client cannot recover: the drawing lists
+         * `entries / run / usage / partial`, and all four are filled.
+         */
+        run?: { inputs: string[] };
+        /**
+         * The in-flight generation: which attempt it is on, whether it is
+         * backing off or polling, and the assistant text produced so far.
+         */
         generation?: {
-          id: string;
-          phase: string;
+          attempt: number;
+          /** Assistant text streamed so far, before the entry is committed. */
+          partial?: string;
+          retry?: { at: number; error: string };
+          deferred?: { pollAt: number };
         };
         usage?: Usage;
       };
