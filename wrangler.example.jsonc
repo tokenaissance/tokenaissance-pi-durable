@@ -50,7 +50,7 @@
   // Other optional bindings — uncomment when needed:
   // "kv_namespaces":  [{ "binding": "CACHE",  "id": "..." }],
   // "r2_buckets":     [{ "binding": "BUCKET", "bucket_name": "..." }]
-  
+
   // ── Agent Durable Objects ──────────────────────────────────────────────────
   // Layer: Frameworks & Drivers
   // DO classes exported in exports.cloudflare.ts. `script_name` is omitted: a
@@ -89,7 +89,7 @@
       },
     },
   ],
-  
+
   // ── Migrations ─────────────────────────────────────────────────────────
   // First deployment: both AgentSession and Sandbox DOs get SQLite storage
   "migrations": [

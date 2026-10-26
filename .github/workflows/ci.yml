@@ -1,0 +1,51 @@
+name: CI
+
+on:
+  push:
+    branches: ['main', 'dev']
+  pull_request:
+    branches: ['main', 'dev']
+  workflow_dispatch:
+
+jobs:
+  verify:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: pnpm/action-setup@v4
+        with:
+          version: 9
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: pnpm
+
+      - name: Install
+        run: pnpm install --frozen-lockfile
+
+      # The build reads VITE_* through Vite's env loading; nothing here is secret.
+      - name: Local env for the build
+        run: |
+          cat > .env.development <<'EOF'
+          VITE_APP_URL=http://127.0.0.1:8787
+          VITE_APP_NAME=CI
+          DATABASE_PROVIDER=d1
+          AUTH_SECRET=ci-placeholder-not-a-secret
+          EOF
+
+      - name: Types
+        run: npx tsc --noEmit -p tsconfig.json
+
+      - name: Agent tests
+        run: pnpm test:agent
+
+      - name: Formatting
+        run: pnpm format:check
+
+      # Same command the deploy uses, so a broken worker fails here and not there.
+      # No Docker needed: the container image is built by `wrangler deploy`, not by
+      # the Vite build.
+      - name: Build for Cloudflare
+        run: pnpm cf:build

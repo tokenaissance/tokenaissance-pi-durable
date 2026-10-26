@@ -56,3 +56,6 @@ coverage
 
 # shadcn/ui components (auto-generated)
 src/components/ui
+
+# Inlang rewrites these itself; formatting them creates churn.
+project.inlang
