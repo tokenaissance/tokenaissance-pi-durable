@@ -42,28 +42,6 @@ const INACTIVITY_TIMEOUT_MS = 10 * 60 * 1000;
 const DEFAULT_EXEC_TIMEOUT_MS = 30_000;
 
 /** Workspace root; every session gets a directory under it. */
-/**
- * Runs a command with its own view of `/workspace`.
- *
- * The container is one per user, so `/workspace` holds every conversation's
- * directory. A model that prints `pwd`, sees `/workspace/241`, and then decides the
- * root is `/workspace` writes next to the session instead of inside it — the file
- * exists in the container but not where `read`/`write`/the preview route look, and
- * the model falls back to printing bytes. Mounting the session directory over
- * `/workspace` in a private namespace removes the wrong directory from view.
- *
- * Probe (dev, session 241): uid=0, unshare present, bind succeeds. The wrapper keeps a
- * plain fallback for an image where it does not: cd to the workspace and exec, which
- * is the previous behaviour.
- */
-const WORKSPACE_VIEW_WRAPPER = [
-  'view="$1"; shift',
-  'if command -v unshare >/dev/null 2>&1; then',
-  '  exec unshare -m --propagation private sh -c \'dir=$1; shift; mount --bind "$dir" /workspace && cd /workspace && exec "$@"\' sh "$view" "$@"',
-  'fi',
-  'cd "$view" && exec "$@"',
-].join('\n');
-
 const WORKSPACE_ROOT = '/workspace';
 
 export interface ExecResult {
@@ -129,48 +107,29 @@ export class Sandbox extends DurableObject<SandboxEnv> {
     return new Files(this.requireContainer());
   }
 
-  /** `<root>/<sessionId>`; the id may not itself contain a separator. */
-  workspaceDir(sessionId: string): string {
-    if (
-      !sessionId ||
-      sessionId.includes('/') ||
-      sessionId.includes('\0') ||
-      sessionId === '.' ||
-      sessionId === '..'
-    ) {
-      throw new OutsideWorkspaceError(sessionId);
-    }
-    return `${WORKSPACE_ROOT}/${sessionId}`;
+  /**
+   * The workspace root.
+   *
+   * One container serves one conversation, so the container's `/workspace` *is* the
+   * workspace — there is no per-conversation subdirectory, and no parent directory
+   * for a run to escape into. `sessionId` stays in the signature because callers
+   * address the Sandbox object with it.
+   */
+  workspaceDir(_sessionId: string): string {
+    return WORKSPACE_ROOT;
   }
 
-  /**
-   * Absolute path inside `<root>/<sessionId>`, or a throw.
-   *
-   * `Files` only rejects empty paths and NUL bytes, so the workspace boundary is
-   * enforced here and nowhere else.
-   */
-  workspacePath(sessionId: string, path: string): string {
-    const dir = this.workspaceDir(sessionId);
+  /** Absolute path inside the workspace; anything else is refused. */
+  workspacePath(_sessionId: string, path: string): string {
     if (path.includes('\0')) throw new OutsideWorkspaceError(path);
-
-    // `bash` runs with the session directory mounted at `/workspace`, so the model
-    // prints `/workspace/chart.png` while this guard speaks `/workspace/<sid>`.
-    // Both spellings name the same file; the session's own prefix stays canonical.
-    let target = path;
-    if (target === WORKSPACE_ROOT || target.startsWith(`${WORKSPACE_ROOT}/`)) {
-      const rest = target.slice(WORKSPACE_ROOT.length).replace(/^\//, '');
-      if (rest === sessionId || rest.startsWith(`${sessionId}/`)) {
-        target = rest ? `${WORKSPACE_ROOT}/${rest}` : dir;
-      } else {
-        target = rest ? `${dir}/${rest}` : dir;
-      }
-    }
-
-    const absolute = target.startsWith('/')
-      ? target
-      : `${dir}/${target.replace(/^\.\//, '')}`;
+    const absolute = path.startsWith('/')
+      ? path
+      : `${WORKSPACE_ROOT}/${path.replace(/^\.\//, '')}`;
     const normalized = normalize(absolute);
-    if (normalized !== dir && !normalized.startsWith(`${dir}/`)) {
+    if (
+      normalized !== WORKSPACE_ROOT &&
+      !normalized.startsWith(`${WORKSPACE_ROOT}/`)
+    ) {
       throw new OutsideWorkspaceError(path);
     }
     return normalized;
@@ -217,17 +176,14 @@ export class Sandbox extends DurableObject<SandboxEnv> {
 
     const timeoutMs = opts.timeoutMs ?? DEFAULT_EXEC_TIMEOUT_MS;
     const controller = new AbortController();
-    const process = await container.exec(
-      ['sh', '-c', WORKSPACE_VIEW_WRAPPER, 'sh', dir, ...argv],
-      {
-        cwd: dir,
-        // A login shell (`bash -lc`) chdirs to $HOME, which put every file the agent
-        // wrote with bash in /root — outside the workspace `read`/`write` are pinned
-        // to, so the tools disagreed about where the work lived.
-        env: { HOME: dir, ...opts.env },
-        signal: controller.signal,
-      }
-    );
+    const process = await container.exec(argv, {
+      cwd: dir,
+      // A login shell (`bash -lc`) chdirs to $HOME, which put every file the agent
+      // wrote with bash in /root — outside the workspace `read`/`write` are pinned
+      // to, so the tools disagreed about where the work lived.
+      env: { HOME: dir, ...opts.env },
+      signal: controller.signal,
+    });
 
     const encoder = new TextEncoder();
     const decoder = new TextDecoder();
@@ -323,14 +279,11 @@ export class Sandbox extends DurableObject<SandboxEnv> {
     const timer = setTimeout(() => controller.abort(), timeoutMs);
     let process: ExecProcess | undefined;
     try {
-      process = await container.exec(
-        ['sh', '-c', WORKSPACE_VIEW_WRAPPER, 'sh', dir, ...argv],
-        {
-          cwd: dir,
-          env: { HOME: dir, ...opts.env },
-          signal: controller.signal,
-        }
-      );
+      process = await container.exec(argv, {
+        cwd: dir,
+        env: { HOME: dir, ...opts.env },
+        signal: controller.signal,
+      });
       const { exitCode, stdout, stderr } = await process.output();
       return {
         exitCode,
@@ -414,13 +367,10 @@ export class Sandbox extends DurableObject<SandboxEnv> {
    * Refuses anything that is not a session directory — this deletes a tree.
    */
   async removeWorkspace(sessionId: string): Promise<void> {
+    // The workspace root is this container's only tree, and the container is
+    // destroyed right after; deleting the contents keeps `remove()` honest for a
+    // container that outlives it.
     const dir = this.workspaceDir(sessionId);
-    if (!dir.startsWith(`${WORKSPACE_ROOT}/`) || dir === WORKSPACE_ROOT) {
-      throw new Error(`Refusing to delete ${dir}: not a session workspace`);
-    }
-    // `remove` takes `recursive` for a tree (index.d.mts: "Directories are rejected
-    // unless `recursive` is set") and `force` for a workspace that never existed.
-    // No shell involved: the SDK does the walk, symlinks are not followed.
     await this.files().remove(dir, { recursive: true, force: true });
   }
 
