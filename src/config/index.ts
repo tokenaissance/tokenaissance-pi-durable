@@ -11,7 +11,11 @@ const metaEnv: Record<string, string | undefined> =
 const procEnv: Record<string, string | undefined> =
   typeof process !== 'undefined' && process.env ? process.env : {};
 
-const publicEnv = (key: string) => metaEnv[key] ?? procEnv[key];
+// Runtime wins over build time. A VITE_* value is baked into *both* bundles, but the
+// Worker also receives it as a wrangler var; preferring `import.meta.env` meant a
+// deployment could not change its public URL without rebuilding — and a stale build
+// made better-auth reject its own origin ("Invalid origin").
+const publicEnv = (key: string) => procEnv[key] ?? metaEnv[key];
 
 export const envConfigs: Record<string, string> = {
   // App (public)

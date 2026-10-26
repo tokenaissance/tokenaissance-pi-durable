@@ -47,11 +47,14 @@ baked.routes = dev.routes;
 writeFileSync(generated, JSON.stringify(baked, null, 2));
 
 console.log(`· deploying ${dev.name}`);
-execFileSync('npx', ['wrangler', 'deploy', '--config', generated], {
-  stdio: 'inherit',
-});
-// Leave the generated config as the production build made it: a later
-// `wrangler deploy` from the repo root would otherwise ship dev's routes.
-writeFileSync(generated, original);
+try {
+  execFileSync('npx', ['wrangler', 'deploy', '--config', generated], {
+    stdio: 'inherit',
+  });
+} finally {
+  // Restore even when the deploy fails: a root-level `wrangler deploy` would
+  // otherwise ship the dev Worker name and route to production.
+  writeFileSync(generated, original);
+}
 
 console.log(`\ndev: ${DEV_URL}`);
