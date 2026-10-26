@@ -50,6 +50,15 @@ export interface SandboxStub {
     argv: string[],
     opts?: { timeoutMs?: number; env?: Record<string, string> }
   ): Promise<{ exitCode: number; stdout: string; stderr: string }>;
+  /**
+   * Same command, streamed as newline-delimited JSON frames
+   * (`{"t":"out"}` per chunk, then `{"t":"end","code":N}`).
+   */
+  execStream(
+    sessionId: string,
+    argv: string[],
+    opts?: { timeoutMs?: number; env?: Record<string, string> }
+  ): Promise<ReadableStream<Uint8Array>>;
   readFile(
     sessionId: string,
     path: string
@@ -374,18 +383,62 @@ export class ContainerExecutionEnv implements ExecutionEnv {
     const argv =
       typeof command === 'string' ? ['bash', '-lc', command] : [...command];
     try {
+      // Stream when the host asked for progress: pi turns each `onOutput` call
+      // into a `tool_execution_update` event, which is what lets a long command
+      // show output while it runs instead of looking like a hang.
+      if (options?.onOutput) {
+        const frames = await this.sandbox.execStream(this.sessionId, argv, {
+          timeoutMs: options?.timeout,
+          env: options?.env,
+        });
+        const reader = frames.getReader();
+        const decoder = new TextDecoder();
+        let buffer = '';
+        let exitCode = 0;
+        for (;;) {
+          const { done, value } = await reader.read();
+          if (done) break;
+          buffer += decoder.decode(value, { stream: true });
+          let cut = buffer.indexOf('\n');
+          while (cut >= 0) {
+            const line = buffer.slice(0, cut);
+            buffer = buffer.slice(cut + 1);
+            cut = buffer.indexOf('\n');
+            if (!line.trim()) continue;
+            const frame = JSON.parse(line) as
+              | { t: 'out'; d: string }
+              | { t: 'end'; code: number; stderr?: string };
+            if (frame.t === 'out' && frame.d) {
+              options.onOutput(
+                frame.d,
+                undefined as never,
+                {
+                  stream: 'stdout',
+                  bytes: frame.d.length,
+                } as never
+              );
+            } else if (frame.t === 'end') {
+              exitCode = frame.code;
+              if (frame.stderr) {
+                options.onOutput(
+                  frame.stderr,
+                  undefined as never,
+                  {
+                    stream: 'stderr',
+                    bytes: frame.stderr.length,
+                  } as never
+                );
+              }
+            }
+          }
+        }
+        return ok({ exitCode });
+      }
+
       const result = await this.sandbox.exec(this.sessionId, argv, {
         timeoutMs: options?.timeout,
         env: options?.env,
       });
-      options?.onOutput?.(
-        result.stdout,
-        undefined as never,
-        {
-          stream: 'stdout',
-          bytes: result.stdout.length,
-        } as never
-      );
       return ok({ exitCode: result.exitCode });
     } catch (error) {
       return execErr({

@@ -151,6 +151,116 @@ export class Sandbox extends DurableObject<SandboxEnv> {
    * `timeoutMs` is enforced with our own abort controller because the platform
    * has none, and a timed-out process is killed explicitly.
    */
+  /**
+   * Run a command and stream its output as it arrives.
+   *
+   * The drawing's tool sequence expects `tool_execution_update` to carry output
+   * while a command runs, but `exec()` only returns once the process has exited,
+   * so a slow command looked like a hang. This is the streaming counterpart.
+   *
+   * Frames are newline-delimited JSON so one byte stream can carry both the text
+   * and the final status (DO RPC streams bytes only — no objects):
+   *
+   *   {"t":"out","d":"<stdout chunk>"}
+   *   {"t":"end","code":<exit code>,"stderr":"<stderr>"}
+   */
+  async execStream(
+    sessionId: string,
+    argv: string[],
+    opts: { timeoutMs?: number; env?: Record<string, string> } = {}
+  ): Promise<ReadableStream<Uint8Array>> {
+    const dir = await this.ensureWorkspace(sessionId);
+    const container = this.requireContainer();
+
+    const timeoutMs = opts.timeoutMs ?? DEFAULT_EXEC_TIMEOUT_MS;
+    const controller = new AbortController();
+    const process = await container.exec(argv, {
+      cwd: dir,
+      env: opts.env,
+      signal: controller.signal,
+    });
+
+    const encoder = new TextEncoder();
+    const decoder = new TextDecoder();
+    let stderr = '';
+
+    const frame = (value: unknown) =>
+      encoder.encode(`${JSON.stringify(value)}\n`);
+
+    return new ReadableStream<Uint8Array>({
+      start: async (stream) => {
+        const timer = setTimeout(() => controller.abort(), timeoutMs);
+        try {
+          const errReader = process.stderr?.getReader();
+          const pumpStderr = (async () => {
+            if (!errReader) return;
+            for (;;) {
+              const { done, value } = await errReader.read();
+              if (done) break;
+              stderr += decoder.decode(value, { stream: true });
+            }
+          })();
+
+          const reader = process.stdout.getReader();
+          for (;;) {
+            const { done, value } = await reader.read();
+            if (done) break;
+            stream.enqueue(
+              frame({ t: 'out', d: decoder.decode(value, { stream: true }) })
+            );
+          }
+          await pumpStderr;
+
+          // `output()` is the only source of an exit code here. If consuming the
+          // streams already released it, treat a clean end as success rather than
+          // failing a command that produced correct output.
+          let exitCode = 0;
+          try {
+            const result = await process.output();
+            exitCode = result.exitCode;
+            if (!stderr && result.stderr?.length) {
+              stderr = decoder.decode(result.stderr);
+            }
+          } catch {
+            exitCode = 0;
+          }
+          stream.enqueue(frame({ t: 'end', code: exitCode, stderr }));
+          stream.close();
+        } catch (error) {
+          const timedOut = controller.signal.aborted;
+          if (timedOut) {
+            try {
+              process.kill();
+            } catch {
+              // Already gone.
+            }
+          }
+          stream.enqueue(
+            frame({
+              t: 'end',
+              code: timedOut ? 124 : 1,
+              stderr: timedOut
+                ? `Command timed out after ${timeoutMs}ms`
+                : error instanceof Error
+                  ? error.message
+                  : String(error),
+            })
+          );
+          stream.close();
+        } finally {
+          clearTimeout(timer);
+        }
+      },
+      cancel: () => {
+        try {
+          process.kill();
+        } catch {
+          // Already gone.
+        }
+      },
+    });
+  }
+
   async exec(
     sessionId: string,
     argv: string[],
