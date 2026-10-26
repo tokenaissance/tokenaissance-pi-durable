@@ -60,7 +60,11 @@ from `wrangler.example.jsonc`):
   `.output/server`, so the `../..` is not a mistake)
 - `migrations` v1 declaring both classes as `new_sqlite_classes`
 - `ai` binding `{ "binding": "AI" }` — only `AI_PROVIDER=gateway-binding` uses it
-- `exports` in `wrangler.jsonc`: `{"cloudflare": "./src/exports.cloudflare.ts"}`
+
+No `exports` key is needed in `wrangler.jsonc`: the nitro build detects
+`src/exports.cloudflare.ts` ("Detected exports.cloudflare.ts as Cloudflare
+entrypoint") and re-exports `AgentSession` / `Sandbox` from the generated
+`.output/server/index.mjs`.
 
 **Env — required, per deployment.** New variables (see `.env.example`):
 `AI_PROVIDER` (`gateway-binding` | `gateway` | `faux` | unset), `AI_MODEL`,

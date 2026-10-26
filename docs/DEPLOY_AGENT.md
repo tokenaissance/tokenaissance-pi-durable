@@ -1,0 +1,152 @@
+# Deploying the agent runtime
+
+A checklist for shipping this project to Cloudflare with the agent pages working.
+Everything here was verified locally (`wrangler deploy --dry-run`, `wrangler dev`)
+except where it says otherwise.
+
+## 0. Before you start
+
+| Need                             | Why                                                                        |
+| -------------------------------- | -------------------------------------------------------------------------- |
+| Workers **Paid**                 | Containers and Workers AI are paid features                                |
+| A Docker daemon where you deploy | the sandbox image is built at deploy time                                  |
+| `pnpm cf:build` succeeds         | it produces `.output/server/wrangler.json`, which is what wrangler deploys |
+| `pnpm test:agent` passes         | 7 pure-function tests over the frame/URL/quota logic                       |
+
+## 1. One-time resources
+
+```bash
+# D1 — then put the printed id into wrangler.jsonc (database_id)
+npx wrangler d1 create shipany-db
+
+# AI Gateway — create a gateway named pi-durable in the dashboard, or reuse one.
+# Its NAME (not its id) is what CLOUDFLARE_GATEWAY_ID takes.
+
+# Schema (drizzle tables: users, config, orders, …)
+npx wrangler d1 migrations apply shipany-db --remote
+```
+
+The agent's own tables do **not** need a migration: `@earendil-works/pi-durable`
+creates its 9 `pi_*` tables inside each Durable Object's SQLite on first use.
+
+## 2. Variables and secrets
+
+| Name                                           | Kind   | Value                                                                   | Needed by                   |
+| ---------------------------------------------- | ------ | ----------------------------------------------------------------------- | --------------------------- |
+| `AUTH_SECRET`                                  | secret | `openssl rand -base64 32`                                               | auth                        |
+| `VITE_APP_URL`                                 | var    | the production origin                                                   | auth redirects, asset URLs  |
+| `AI_PROVIDER`                                  | var    | `gateway-binding`                                                       | the keyless gateway route   |
+| `CLOUDFLARE_GATEWAY_ID`                        | var    | `pi-durable` (the gateway NAME)                                         | `gateway-binding`           |
+| `AI_MODEL`                                     | var    | optional; default `workers-ai/@cf/deepseek-ai/deepseek-v4.1-flash-1017` | model choice                |
+| `CLOUDFLARE_API_KEY` + `CLOUDFLARE_ACCOUNT_ID` | secret | only for `AI_PROVIDER=gateway`                                          | the HTTPS gateway route     |
+| `DATABASE_PROVIDER`                            | var    | `d1`                                                                    | already in `wrangler.jsonc` |
+
+```bash
+npx wrangler secret put AUTH_SECRET
+# vars live in wrangler.jsonc "vars" (VITE_APP_URL, AI_PROVIDER, CLOUDFLARE_GATEWAY_ID)
+```
+
+Without `AI_PROVIDER` the runtime falls back to Workers AI over REST, which needs
+the two `CLOUDFLARE_*` values above. Without any of them, generation fails at the
+first prompt — the pages still load.
+
+## 3. Deploy
+
+```bash
+pnpm cf:deploy        # cf:build + wrangler deploy
+```
+
+What to expect on the first deploy:
+
+- the sandbox image builds (1–3 minutes) and is uploaded with the Worker;
+- the Worker grows to ~12.7 MiB (2.6 MiB gzip) because the agent bundles pi-ai,
+  pi-durable and agents;
+- `migrations` v1 registers `AgentSession` and `Sandbox` as SQLite-backed Durable
+  Objects. Changing that later needs a **new** migration tag, never an edit to v1.
+
+## 4. First boot of the container
+
+The container starts lazily: the first **tool call** pulls it up, so the first
+`write`/`bash` in a conversation is slower (cold start, ~10–30 s) than later ones.
+The Sandbox object also sets a 10-minute inactivity timeout.
+
+```bash
+npx wrangler tail            # watch for sandbox errors during that first tool call
+```
+
+If the tool call fails with a `sandbox-shim` error, the image built from the wrong
+donor: `sandbox/Dockerfile` copies `sandbox-shim` from `cloudflare/sandbox` pinned
+by digest, and that digest must match the installed `@cloudflare/sandbox` version.
+
+## 5. Smoke test (against the deployed origin)
+
+```bash
+BASE=https://<your-worker>.<subdomain>.workers.dev
+JAR=/tmp/cj.txt
+
+# 1. sign in (email + password account)
+curl -s -c $JAR -X POST "$BASE/api/auth/sign-in/email" \
+  -H 'content-type: application/json' \
+  -d '{"email":"you@example.com","password":"…"}'
+
+# 2. create a session  → 200 {data:{id}}
+SID=$(curl -s -b $JAR -X POST "$BASE/api/agent/sessions" \
+  -H 'content-type: application/json' -d '{}' \
+  | python3 -c 'import sys,json;print(json.load(sys.stdin)["data"]["id"])')
+
+# 3. submit  → 202 {accepted:true}
+curl -s -b $JAR -X POST "$BASE/api/agent/sessions/$SID/messages" \
+  -H 'content-type: application/json' \
+  -d '{"text":"Reply with exactly: ok","operationId":"smoke-1"}' -w '%{http_code}\n'
+
+# 4. immediate second submit  → 429 (quota: 2s per submission)
+curl -s -b $JAR -X POST "$BASE/api/agent/sessions/$SID/messages" \
+  -H 'content-type: application/json' \
+  -d '{"text":"again","operationId":"smoke-2"}' -w '%{http_code}\n'
+
+# 5. transcript  → assistant text present
+curl -s -b $JAR "$BASE/api/agent/sessions/$SID/messages" | python3 -m json.tool | head -30
+
+# 6. event stream  → first frame is a snapshot with entries/usage
+curl -sN -b $JAR --max-time 5 "$BASE/api/agent/sessions/$SID/events" | head -4
+
+# 7. tool round  → tool-result entry, and (if the model chooses it) a container start
+#    ask for something like: use the write tool to create smoke.txt containing hi
+```
+
+A successful run ends with an `assistant` entry whose text is the model's answer,
+and `GET /api/agent/sessions` shows `usage.totalTokens` plus a `costUsd` for that
+conversation.
+
+## 6. Triage
+
+| Symptom                                                    | Cause                                                   | Fix                                                                                       |
+| ---------------------------------------------------------- | ------------------------------------------------------- | ----------------------------------------------------------------------------------------- |
+| `no such table: config`                                    | drizzle migrations not applied remotely                 | `wrangler d1 migrations apply … --remote`                                                 |
+| assistant says `Connection error.`                         | `gateway-binding` could not reach the gateway           | check `CLOUDFLARE_GATEWAY_ID`, and that the `ai` binding is in the deployed config        |
+| `AI_PROVIDER=gateway-binding needs the Workers AI binding` | `ai` block missing                                      | add `{"ai":{"binding":"AI"}}`, redeploy                                                   |
+| `401 Unauthorized` on every route                          | `AUTH_SECRET` differs from the one users signed in with | rotate and sign in again                                                                  |
+| `Invalid base URL`                                         | `VITE_APP_URL` unset                                    | set it in `vars`                                                                          |
+| tool errors with `Tool  is not available`                  | the model returned a tool call with no name             | check the provider's tool-call shape (both shapes are handled since the 1.4.0 upgrade)    |
+| container never becomes ready                              | image/shim mismatch or Docker build skipped             | rebuild and confirm the `sandbox-shim` copy step ran                                      |
+| `429 too_many_requests` while testing quickly              | the quota                                               | wait `retry-after`; intervals are 2 s (submit), 3 s (create), 1 s (events), 0.5 s (abort) |
+
+## 7. Cost and rollback
+
+- **Token spend** is per conversation: `GET /api/agent/sessions` returns
+  `usage: {inputTokens, outputTokens, totalTokens, costUsd}`. It is a cache filled
+  while a conversation streams; a conversation that has not streamed since the
+  object restarted reports nothing rather than zero.
+- **Quotas** are per-isolate in memory, not global. They bound a single attacker,
+  not a fleet; a strict global budget needs a Durable Object counter.
+- **Rollback**: `npx wrangler deployments list`, then `npx wrangler rollback <id>`.
+  The container image rolls back with the Worker version.
+
+## 8. The one thing local testing cannot prove
+
+`AI_PROVIDER=gateway-binding` is verified in `wrangler dev` (remote bindings) but
+**not** on edge: it depends on `env.AI.fetch` serving
+`https://workers-binding.ai/ai-gateway/gateways/{gateway}/…`. If the first prompt
+on a real deployment returns `Connection error.`, switch to
+`AI_PROVIDER=gateway` with `CLOUDFLARE_API_KEY` + `CLOUDFLARE_ACCOUNT_ID` — same
+provider, same catalog, same adapters, HTTPS transport instead of the binding.
