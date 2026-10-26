@@ -262,7 +262,7 @@ function AgentSessionPage() {
                                   />
                                 );
                               })()}
-                              <AgentMarkdown text={body} />
+                              <AgentMarkdown text={body} sessionId={id} />
                             </>
                           )}
                           {calls.map((call) => (
@@ -332,7 +332,9 @@ function AgentSessionPage() {
                       {view.liveThinking ? (
                         <Reasoning text={view.liveThinking} streaming />
                       ) : null}
-                      {view.live ? <AgentMarkdown text={revealed} /> : null}
+                      {view.live ? (
+                        <AgentMarkdown text={revealed} sessionId={id} />
+                      ) : null}
                     </MessageContent>
                   </Message>
                 </MessageScrollerItem>

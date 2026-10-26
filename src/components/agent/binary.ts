@@ -66,3 +66,39 @@ export function imagePathIn(args: string): string | null {
 export function isImageKind(kind: string | null): boolean {
   return kind !== null && /image/i.test(kind);
 }
+
+/**
+ * The preview URL for a tool call, or null when there is nothing to show.
+ *
+ * A reader who asks to see an image means the image. So the decision does not
+ * depend on the command naming the file: any image path mentioned by the call or by
+ * its output is enough, and a binary result with a recognisable name is enough on
+ * its own.
+ */
+export function previewUrlFor(input: {
+  args: string;
+  result?: string;
+  sessionId?: string;
+}): string | null {
+  const { args, result, sessionId } = input;
+  if (!sessionId) return null;
+  const path = imagePathIn(args) ?? (result ? imagePathIn(result) : null);
+  if (!path) return null;
+  return `/api/agent/sessions/${sessionId}/files?path=${encodeURIComponent(path)}`;
+}
+
+/** Rewrites relative image references in rendered HTML to the preview endpoint. */
+export function rewriteImageSources(
+  html: string,
+  sessionId: string | undefined
+): string {
+  if (!sessionId) return html;
+  return html.replace(
+    /(<img[^>]+src=")([^"]+)(")/g,
+    (whole, before: string, src: string, after: string) => {
+      if (/^(https?:|data:|\/)/i.test(src)) return whole;
+      if (!IMAGE.test(src)) return whole;
+      return `${before}/api/agent/sessions/${sessionId}/files?path=${encodeURIComponent(src)}${after}`;
+    }
+  );
+}

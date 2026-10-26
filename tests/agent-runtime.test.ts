@@ -402,3 +402,44 @@ test('a block that arrives whole streams before its message commits', () => {
   assert.equal(view.liveThinking, 'Weigh 9.11 against 9.9.');
   assert.equal(view.live, 'No — 9.9 is larger.');
 });
+
+test('a tool that only prints an image still resolves a preview', async () => {
+  const { previewUrlFor, rewriteImageSources } =
+    await import('@/components/agent/binary');
+
+  // The command names the file.
+  assert.equal(
+    previewUrlFor({
+      args: JSON.stringify({ command: 'cat pic.png' }),
+      sessionId: '7',
+    }),
+    '/api/agent/sessions/7/files?path=pic.png'
+  );
+
+  // The command does not, but its output does (`cat *.png`).
+  assert.equal(
+    previewUrlFor({
+      args: JSON.stringify({ command: 'cat *.png' }),
+      result: '\uFFFD\uFFFD\uFFFD file: logo.webp',
+      sessionId: '7',
+    }),
+    '/api/agent/sessions/7/files?path=logo.webp'
+  );
+
+  // Nothing to point at: no preview, and the caller falls back to the note.
+  assert.equal(
+    previewUrlFor({ args: JSON.stringify({ command: 'ls' }), sessionId: '7' }),
+    null
+  );
+
+  // An answer that references a workspace image gets the endpoint, not a 404.
+  assert.equal(
+    rewriteImageSources('<p><img src="pic.png" alt="x"></p>', '7'),
+    '<p><img src="/api/agent/sessions/7/files?path=pic.png" alt="x"></p>'
+  );
+  // Absolute and data URLs are left alone.
+  assert.equal(
+    rewriteImageSources('<img src="https://x/y.png">', '7'),
+    '<img src="https://x/y.png">'
+  );
+});

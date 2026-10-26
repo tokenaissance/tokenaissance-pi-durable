@@ -7,7 +7,11 @@ import { useState } from 'react';
 import { FileWarning, TerminalIcon } from 'lucide-react';
 
 import { useHighlightedCode } from '@/hooks/use-highlighted-code';
-import { binaryKind, byteLength, imagePathIn } from '@/components/agent/binary';
+import {
+  binaryKind,
+  byteLength,
+  previewUrlFor,
+} from '@/components/agent/binary';
 import {
   CodeBlock,
   CodeBlockActions,
@@ -138,36 +142,41 @@ export function ToolTrace({
             {call.result !== undefined
               ? (() => {
                   const kind = binaryKind(call.result);
-                  if (!kind) {
-                    return (
-                      <CodeView
-                        title="Result"
-                        value={call.result}
-                        language="bash"
-                      />
-                    );
-                  }
-                  // An image the tool touched can be shown instead of described:
-                  // the bytes are fetched back from the workspace by path.
-                  const path = imagePathIn(call.args);
-                  const previewable = path && sessionId && !previewBroken;
+                  // Preview on the strength of the file the call names, not of the
+                  // bytes it printed: `file logo.png` prints one line of text and
+                  // still deserves a picture.
+                  const previewUrl = previewBroken
+                    ? null
+                    : previewUrlFor({
+                        args: call.args,
+                        result: call.result,
+                        sessionId,
+                      });
                   return (
                     <div className="space-y-1.5">
-                      {previewable ? (
+                      {previewUrl ? (
                         <img
-                          src={`/api/agent/sessions/${sessionId}/files?path=${encodeURIComponent(path)}`}
-                          alt={path}
+                          src={previewUrl}
+                          alt="Workspace image"
                           onError={() => setPreviewBroken(true)}
                           className="border-border max-h-64 w-auto rounded-md border"
                         />
                       ) : null}
-                      <p className="text-muted-foreground border-border/60 flex items-center gap-2 border-s ps-3 text-xs">
-                        <FileWarning className="size-3.5 shrink-0" />
-                        <span>
-                          {kind} · {byteLength(call.result)} bytes
-                          {previewable ? ` · ${path}` : ' — not shown as text'}
-                        </span>
-                      </p>
+                      {kind ? (
+                        <p className="text-muted-foreground border-border/60 flex items-center gap-2 border-s ps-3 text-xs">
+                          <FileWarning className="size-3.5 shrink-0" />
+                          <span>
+                            {kind} · {byteLength(call.result)} bytes
+                            {previewUrl ? '' : ' — not shown as text'}
+                          </span>
+                        </p>
+                      ) : (
+                        <CodeView
+                          title="Result"
+                          value={call.result}
+                          language="bash"
+                        />
+                      )}
                     </div>
                   );
                 })()

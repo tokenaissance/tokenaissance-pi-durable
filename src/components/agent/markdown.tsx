@@ -6,7 +6,10 @@
 import MarkdownIt from 'markdown-it';
 
 import { cn } from '@/lib/utils';
-import { redactBinaryBlocks } from '@/components/agent/binary';
+import {
+  redactBinaryBlocks,
+  rewriteImageSources,
+} from '@/components/agent/binary';
 
 const md = new MarkdownIt({
   html: false,
@@ -18,16 +21,24 @@ const md = new MarkdownIt({
 export function AgentMarkdown({
   text,
   className,
+  sessionId,
 }: {
   text: string;
   className?: string;
+  /** Lets an answer reference a workspace image by its relative path. */
+  sessionId?: string;
 }) {
   return (
     <div
       className={cn('agent-markdown', className)}
       // Safe: `html: false` escapes raw HTML, so the output is the renderer's
       // own tags only.
-      dangerouslySetInnerHTML={{ __html: md.render(redactBinaryBlocks(text)) }}
+      dangerouslySetInnerHTML={{
+        __html: rewriteImageSources(
+          md.render(redactBinaryBlocks(text)),
+          sessionId
+        ),
+      }}
     />
   );
 }
