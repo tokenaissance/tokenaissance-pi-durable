@@ -49,6 +49,8 @@ baked.routes = dev.routes;
 // in the wrong environment).
 baked.services = dev.services;
 baked.browser = dev.browser;
+// Worker build id; without it the sandbox object cannot report its version.
+baked.version_metadata = dev.version_metadata;
 writeFileSync(generated, JSON.stringify(baked, null, 2));
 
 console.log(`· deploying ${dev.name}`);

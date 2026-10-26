@@ -40,6 +40,9 @@ jobs:
             echo "::error::WRANGLER_DEV_JSONC is not set"; exit 1
           fi
           printf '%s' "$WRANGLER_DEV_JSONC" > wrangler.dev.jsonc
+          # Bindings that carry no values live in the script: a secret is a
+          # snapshot, and a stale one silently drops a binding (twice already).
+          node scripts/ensure-config.mjs wrangler.dev.jsonc
 
       # Vite bakes VITE_* at build time; the deploy reads what this build produced.
       - name: Build env

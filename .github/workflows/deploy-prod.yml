@@ -46,6 +46,9 @@ jobs:
             echo "::error::WRANGLER_JSONC is not set"; exit 1
           fi
           printf '%s' "$WRANGLER_JSONC" > wrangler.jsonc
+          # Bindings that carry no values live in the script: a secret is a
+          # snapshot, and a stale one silently drops a binding (twice already).
+          node scripts/ensure-config.mjs wrangler.jsonc
 
       - name: Build env
         run: |

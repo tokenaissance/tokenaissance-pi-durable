@@ -1,0 +1,115 @@
+#!/usr/bin/env node
+/**
+ * Add the bindings that carry no secret to a config produced from a CI secret.
+ *
+ * The deploy workflows receive the whole Wrangler config as a repository secret
+ * (`WRANGLER_JSONC`, `WRANGLER_DEV_JSONC`). A secret is a snapshot: when the
+ * requirement is added to the repository, the secret keeps describing the old shape and
+ * the deployment silently loses the binding. That already happened twice — `browser` and
+ * `version_metadata` — and both times the symptom was a field quietly reading `unknown`
+ * or `false` in `/api/health`.
+ *
+ * So the keys that are the same everywhere live here, and the secret only carries what is
+ * genuinely environment-specific (names, D1 ids, routes, gateway settings).
+ *
+ * Usage: node scripts/ensure-config.mjs [wrangler.jsonc]
+ */
+import { readFileSync, writeFileSync } from 'node:fs';
+
+/** Bindings with no values to configure; missing or stale, they are replaced. */
+const REQUIRED = {
+  // Worker build id, so a Durable Object can report which script it is running.
+  version_metadata: { binding: 'CF_VERSION_METADATA' },
+  // Browser Rendering, used by the fetch_url tool.
+  browser: { binding: 'BROWSER' },
+};
+
+/** Comments out of a JSONC string, leaving string contents untouched. */
+function stripComments(text) {
+  let out = '';
+  let inString = false;
+  let inLine = false;
+  let inBlock = false;
+  for (let i = 0; i < text.length; i++) {
+    const c = text[i];
+    const next = text[i + 1];
+    if (inLine) {
+      if (c === '\n') {
+        inLine = false;
+        out += c;
+      }
+      continue;
+    }
+    if (inBlock) {
+      if (c === '*' && next === '/') {
+        inBlock = false;
+        i += 1;
+      }
+      continue;
+    }
+    if (inString) {
+      out += c;
+      if (c === '\\') {
+        out += next ?? '';
+        i += 1;
+      } else if (c === '"') {
+        inString = false;
+      }
+      continue;
+    }
+    if (c === '"') {
+      inString = true;
+      out += c;
+      continue;
+    }
+    if (c === '/' && next === '/') {
+      inLine = true;
+      i += 1;
+      continue;
+    }
+    if (c === '/' && next === '*') {
+      inBlock = true;
+      i += 1;
+      continue;
+    }
+    out += c;
+  }
+  return out;
+}
+
+const path = process.argv[2] ?? 'wrangler.jsonc';
+const raw = readFileSync(path, 'utf8');
+
+let config;
+try {
+  // Trailing commas are legal in the Wrangler config and illegal in JSON.
+  config = JSON.parse(stripComments(raw).replace(/,(\s*[}\]])/g, '$1'));
+} catch (error) {
+  console.error(`::error::${path} is not readable as JSONC: ${error.message}`);
+  process.exit(1);
+}
+
+const added = [];
+const replaced = [];
+for (const [key, value] of Object.entries(REQUIRED)) {
+  const current = config[key];
+  if (current === undefined) {
+    config[key] = value;
+    added.push(key);
+  } else if (JSON.stringify(current) !== JSON.stringify(value)) {
+    config[key] = value;
+    replaced.push(key);
+  }
+}
+
+if (!added.length && !replaced.length) {
+  console.log(`· ${path}: required bindings already present`);
+  process.exit(0);
+}
+
+writeFileSync(path, `${JSON.stringify(config, null, 2)}\n`);
+const describe = [
+  ...added.map((k) => `+${k}`),
+  ...replaced.map((k) => `~${k}`),
+];
+console.log(`· ${path}: ${describe.join(' ')}`);

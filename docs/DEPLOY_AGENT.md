@@ -4,6 +4,30 @@ A checklist for shipping this project to Cloudflare with the agent pages working
 Everything here was verified locally (`wrangler deploy --dry-run`, `wrangler dev`)
 except where it says otherwise.
 
+## Bindings the CI secret cannot keep up with
+
+The deploy workflows receive the whole Wrangler config from a repository secret. A secret
+is a snapshot: when a binding is added to the repository, the secret keeps describing the
+old shape, and the deployment loses the binding **silently** — `/api/health` then reads
+`browser: false` or `version: "unknown"`, which looks like a broken feature rather than a
+stale secret. That happened twice (`browser`, `version_metadata`).
+
+So the bindings that carry no values are applied by `scripts/ensure-config.mjs`, which both
+workflows run right after writing the config:
+
+| Key                | Binding               |
+| ------------------ | --------------------- |
+| `version_metadata` | `CF_VERSION_METADATA` |
+| `browser`          | `BROWSER`             |
+
+The secret keeps what is genuinely environment-specific: Worker name, D1 ids, routes,
+service bindings, vars. To add another static binding, add it to `REQUIRED` in that script
+rather than to the secret. Test it locally with:
+
+```bash
+node scripts/ensure-config.mjs wrangler.jsonc   # prints +key / ~key, or "already present"
+```
+
 ## Verifying a deploy that changes Durable Object code
 
 A Durable Object keeps running the code it was created with until it is evicted. A deploy
