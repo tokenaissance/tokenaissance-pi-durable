@@ -3,6 +3,29 @@
 All notable changes to this deployment. Dates are the date of the deploy that
 carried the change.
 
+## [Unreleased]
+
+### Added
+
+- **Streaming that actually streams.** The reducer ignored `thinking_delta`,
+  `thinking_start` and `text_start`, so a thought appeared only when its message
+  committed — next to the answer. Reasoning now renders above the answer, open, while
+  it grows (measured: 104 → 560 characters over 3.5 s).
+- **One reasoning disclosure per turn.** A five-step task produced eight of them; the
+  thinking of every assistant message since the user's prompt is now collected into
+  one panel labelled with the step count.
+- `docs/evidence/` — screenshots and the measurements behind these claims.
+
+### Fixed
+
+- **The transcript follows the stream.** `MessageScrollerProvider` defaults
+  `autoScroll` to false, so the view stayed at the top while the answer grew below the
+  fold; and a commit could make the content shorter, which the browser "fixes" by
+  clamping `scrollTop` — read as the reader scrolling up, it switched follow mode off.
+  The view is pinned after each commit unless the reader had scrolled away.
+- **A committed answer is no longer re-typed.** The typewriter restarted at two
+  characters when the committed text did not begin with the live text (179 → 6).
+
 ## [0.2.0] - 2026-10-26
 
 ### Added

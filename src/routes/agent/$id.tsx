@@ -96,6 +96,47 @@ function AgentSessionPage() {
   const revealed = useTypewriter(view.live || lastAssistantText);
   const mountedAt = useRef(Date.now()).current;
 
+  /**
+   * One reasoning block per user turn.
+   *
+   * A five-step task produced eight separate "Thought process" disclosures, one
+   * between every pair of tool cards — visual noise on a transcript that is
+   * already long. This collects the thinking of every assistant message since the
+   * user's prompt and renders it once, at the turn's first assistant message.
+   */
+  const turnReasoning = useMemo(() => {
+    const map = new Map<number, { text: string; steps: number }>();
+    let turnStart = -1;
+    let buffer: string[] = [];
+    let steps = 0;
+
+    const flush = () => {
+      if (turnStart >= 0 && steps > 0) {
+        map.set(turnStart, { text: buffer.join('\n\n'), steps });
+      }
+      buffer = [];
+      steps = 0;
+    };
+
+    view.entries.forEach((entry, index) => {
+      if (entry.kind === 'user') {
+        flush();
+        turnStart = -1;
+        return;
+      }
+      if (entry.kind === 'assistant' && entry.thinking) {
+        // Anchor on the first assistant of the turn that actually thought: a
+        // `system` entry sits between the prompt and the first reply, so
+        // "user index + 1" pointed at a row that never renders a panel.
+        if (turnStart < 0) turnStart = index;
+        buffer.push(entry.thinking);
+        steps += 1;
+      }
+    });
+    flush();
+    return map;
+  }, [view.entries]);
+
   // The nearest preceding user message: what "retry" puts back in the composer.
   const promptBefore = (index: number): string => {
     for (let i = index - 1; i >= 0; i -= 1) {
@@ -197,15 +238,20 @@ function AgentSessionPage() {
                             </div>
                           ) : (
                             <>
-                              {entry.thinking ? (
-                                <Reasoning
-                                  text={entry.thinking}
-                                  defaultOpen={
-                                    Date.parse(entry.timestamp) >=
-                                    mountedAt - 2000
-                                  }
-                                />
-                              ) : null}
+                              {(() => {
+                                const turn = turnReasoning.get(index);
+                                if (!turn) return null;
+                                return (
+                                  <Reasoning
+                                    text={turn.text}
+                                    steps={turn.steps}
+                                    defaultOpen={
+                                      Date.parse(entry.timestamp) >=
+                                      mountedAt - 2000
+                                    }
+                                  />
+                                );
+                              })()}
                               <AgentMarkdown text={body} />
                             </>
                           )}

@@ -13,6 +13,7 @@ export function Reasoning({
   text,
   streaming = false,
   defaultOpen,
+  steps = 1,
 }: {
   text: string;
   /** Open while the thought is still arriving, so it is visible as it grows. */
@@ -23,6 +24,11 @@ export function Reasoning({
    * scroll position back to the top.
    */
   defaultOpen?: boolean;
+  /**
+   * How many assistant messages in this turn contributed reasoning. Shown when a
+   * task spans several steps, so one disclosure is not mistaken for one thought.
+   */
+  steps?: number;
 }) {
   const [open, setOpen] = useState(streaming || defaultOpen || false);
   const panelId = useId();
@@ -45,6 +51,7 @@ export function Reasoning({
         <BrainCircuit className="size-3.5" />
         <span>Thought process</span>
         {streaming ? <span className="opacity-60">…</span> : null}
+        {steps > 1 ? <span className="opacity-60">· {steps} steps</span> : null}
         <span className="opacity-60">· {words} words</span>
       </button>
       {open ? (
