@@ -31,7 +31,8 @@
     "test:atomic:pg": "TSX_TSCONFIG_PATH=tests/tsconfig.pg.json node --import tsx --test tests/atomic.test.ts",
     "dev:cf": "sh scripts/dev-cf.sh",
     "test:agent": "node --import tsx --test tests/agent-runtime.test.ts",
-    "test:e2e": "python3 scripts/e2e.py"
+    "test:e2e": "python3 scripts/e2e.py",
+    "credits:grant": "tsx scripts/with-env.ts tsx scripts/grant-credits.ts"
   },
   "lint-staged": {
     "*.{ts,tsx,js,jsx,mjs,cjs}": "prettier --write",

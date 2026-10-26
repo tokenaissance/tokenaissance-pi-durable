@@ -92,6 +92,31 @@ Without `AI_PROVIDER` the runtime falls back to Workers AI over REST, which need
 the two `CLOUDFLARE_*` values above. Without any of them, generation fails at the
 first prompt — the pages still load.
 
+## 2b. Granting credits
+
+Support needs a way to credit an account without touching SQL by hand:
+
+```bash
+# the deployed D1
+pnpm credits:grant --email=customer@example.com --credits=100 --remote
+
+# the database DATABASE_URL points at
+pnpm credits:grant --email=customer@example.com --credits=100
+
+# optional: a description and an expiry
+pnpm credits:grant --email=c@example.com --credits=50 --expires-days=30 \
+  --description="Goodwill" --remote
+```
+
+The row is written the way `grant()` writes it — `transaction_type=grant`,
+`transaction_scene=gift`, `status=active`, `remaining_credits` equal to `credits` —
+so the FIFO consumption path treats it like any other grant. The script prints the
+resulting balance and refuses an unknown email, a non-positive amount, or a bad
+expiry.
+
+It writes the database directly, so no `user_event` row is recorded; the credit
+history itself appears in the admin timeline because that reads the `credit` table.
+
 ## 3. Deploy
 
 ```bash
