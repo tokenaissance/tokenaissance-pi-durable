@@ -111,6 +111,16 @@ export class ContainerExecutionEnv implements ExecutionEnv {
   }
 
   private resolve(path: string): string {
+    // `bash` sees the session directory mounted at `/workspace`, so a path it prints
+    // is `/workspace/chart.png` while the tools resolve against `/workspace/<sid>`.
+    // Treating that prefix as the session root keeps one file addressable by both.
+    if (path === this.cwd || path.startsWith(`${this.cwd}/`)) {
+      return normalize(path);
+    }
+    const rooted = path.replace(/^\/workspace\/?/, '');
+    if (rooted !== path) {
+      return normalize(rooted ? `${this.cwd}/${rooted}` : this.cwd);
+    }
     return normalize(path.startsWith('/') ? path : `${this.cwd}/${path}`);
   }
 

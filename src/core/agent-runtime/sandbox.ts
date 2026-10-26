@@ -42,6 +42,28 @@ const INACTIVITY_TIMEOUT_MS = 10 * 60 * 1000;
 const DEFAULT_EXEC_TIMEOUT_MS = 30_000;
 
 /** Workspace root; every session gets a directory under it. */
+/**
+ * Runs a command with its own view of `/workspace`.
+ *
+ * The container is one per user, so `/workspace` holds every conversation's
+ * directory. A model that prints `pwd`, sees `/workspace/241`, and then decides the
+ * root is `/workspace` writes next to the session instead of inside it — the file
+ * exists in the container but not where `read`/`write`/the preview route look, and
+ * the model falls back to printing bytes. Mounting the session directory over
+ * `/workspace` in a private namespace removes the wrong directory from view.
+ *
+ * Probe (dev, session 241): uid=0, unshare present, bind succeeds. The wrapper keeps a
+ * plain fallback for an image where it does not: cd to the workspace and exec, which
+ * is the previous behaviour.
+ */
+const WORKSPACE_VIEW_WRAPPER = [
+  'view="$1"; shift',
+  'if command -v unshare >/dev/null 2>&1; then',
+  '  exec unshare -m --propagation private sh -c \'dir=$1; shift; mount --bind "$dir" /workspace && cd /workspace && exec "$@"\' sh "$view" "$@"',
+  'fi',
+  'cd "$view" && exec "$@"',
+].join('\n');
+
 const WORKSPACE_ROOT = '/workspace';
 
 export interface ExecResult {
@@ -131,9 +153,22 @@ export class Sandbox extends DurableObject<SandboxEnv> {
     const dir = this.workspaceDir(sessionId);
     if (path.includes('\0')) throw new OutsideWorkspaceError(path);
 
-    const absolute = path.startsWith('/')
-      ? path
-      : `${dir}/${path.replace(/^\.\//, '')}`;
+    // `bash` runs with the session directory mounted at `/workspace`, so the model
+    // prints `/workspace/chart.png` while this guard speaks `/workspace/<sid>`.
+    // Both spellings name the same file; the session's own prefix stays canonical.
+    let target = path;
+    if (target === WORKSPACE_ROOT || target.startsWith(`${WORKSPACE_ROOT}/`)) {
+      const rest = target.slice(WORKSPACE_ROOT.length).replace(/^\//, '');
+      if (rest === sessionId || rest.startsWith(`${sessionId}/`)) {
+        target = rest ? `${WORKSPACE_ROOT}/${rest}` : dir;
+      } else {
+        target = rest ? `${dir}/${rest}` : dir;
+      }
+    }
+
+    const absolute = target.startsWith('/')
+      ? target
+      : `${dir}/${target.replace(/^\.\//, '')}`;
     const normalized = normalize(absolute);
     if (normalized !== dir && !normalized.startsWith(`${dir}/`)) {
       throw new OutsideWorkspaceError(path);
@@ -182,14 +217,17 @@ export class Sandbox extends DurableObject<SandboxEnv> {
 
     const timeoutMs = opts.timeoutMs ?? DEFAULT_EXEC_TIMEOUT_MS;
     const controller = new AbortController();
-    const process = await container.exec(argv, {
-      cwd: dir,
-      // A login shell (`bash -lc`) chdirs to $HOME, which put every file the agent
-      // wrote with bash in /root — outside the workspace `read`/`write` are pinned
-      // to, so the tools disagreed about where the work lived.
-      env: { HOME: dir, ...opts.env },
-      signal: controller.signal,
-    });
+    const process = await container.exec(
+      ['sh', '-c', WORKSPACE_VIEW_WRAPPER, 'sh', dir, ...argv],
+      {
+        cwd: dir,
+        // A login shell (`bash -lc`) chdirs to $HOME, which put every file the agent
+        // wrote with bash in /root — outside the workspace `read`/`write` are pinned
+        // to, so the tools disagreed about where the work lived.
+        env: { HOME: dir, ...opts.env },
+        signal: controller.signal,
+      }
+    );
 
     const encoder = new TextEncoder();
     const decoder = new TextDecoder();
@@ -285,11 +323,14 @@ export class Sandbox extends DurableObject<SandboxEnv> {
     const timer = setTimeout(() => controller.abort(), timeoutMs);
     let process: ExecProcess | undefined;
     try {
-      process = await container.exec(argv, {
-        cwd: dir,
-        env: { HOME: dir, ...opts.env },
-        signal: controller.signal,
-      });
+      process = await container.exec(
+        ['sh', '-c', WORKSPACE_VIEW_WRAPPER, 'sh', dir, ...argv],
+        {
+          cwd: dir,
+          env: { HOME: dir, ...opts.env },
+          signal: controller.signal,
+        }
+      );
       const { exitCode, stdout, stderr } = await process.output();
       return {
         exitCode,
