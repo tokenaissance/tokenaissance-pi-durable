@@ -33,9 +33,18 @@ export const AI_GATEWAY_PROVIDER_ID = 'cloudflare-ai-gateway';
 /** The `AI_PROVIDER` value that selects the official gateway provider. */
 export const GATEWAY_PROVIDER_FLAG = 'gateway';
 
-/** Default model on the gateway; any id from its catalog works. */
+/**
+ * Default model on the gateway.
+ *
+ * Gateway ids are `<provider>/<model>` and must exist in pi-ai's generated
+ * catalog (verified against it: 56 entries, this one included). That is why the
+ * newest Workers AI releases cannot be used here until the catalog is
+ * regenerated — `@cf/deepseek-ai/deepseek-v4.1-flash-1017` is not in it, while
+ * the `deepseek-v4-flash-0731` entry is. Both DeepSeek entries report a
+ * 1,048,576-token context and the `openai-completions` API.
+ */
 export const GATEWAY_DEFAULT_MODEL_ID =
-  'workers-ai/@cf/meta/llama-3.3-70b-instruct-fp8-fast';
+  'workers-ai/@cf/deepseek-ai/deepseek-v4-flash-0731';
 
 /** Fallback when `AI_MODEL` is unset. Any id in the provider's catalog works. */
 export const DEFAULT_MODEL_ID = '@cf/meta/llama-3.3-70b-instruct-fp8-fast';
