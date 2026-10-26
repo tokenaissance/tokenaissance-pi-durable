@@ -534,3 +534,47 @@ AI_PROVIDER=gateway-binding CLOUDFLARE_GATEWAY_ID=<name> pnpm dev:cf
 AI_PROVIDER=gateway CLOUDFLARE_GATEWAY_ID=<name> CLOUDFLARE_API_KEY=<token> \
   CLOUDFLARE_ACCOUNT_ID=<account> pnpm dev:cf
 ```
+
+### 19. 升级 pi-ai 1.1.0 → 1.4.0，默认模型切到 DeepSeek V4.1 Flash
+
+**问题**：`workers-ai/@cf/deepseek-ai/deepseek-v4.1-flash-1017` 不在 pi-ai 1.1.0 的网关目录里
+（56 个模型，DeepSeek 只有 `v4-flash-0731` / `v4-pro-0813`）。
+
+**核对**：直接读 1.4.0 的目录文件，58 个模型，**包含 1017**：
+
+```
+catalog models: 58
+has 1017: True
+```
+
+**处置**：升级到 1.4.0，删掉我为 1017 临时加的本地模型条目（那份数据会与上游漂移）。
+默认模型 = `workers-ai/@cf/deepseek-ai/deepseek-v4.1-flash-1017`。
+
+**兼容性**：pi-durable 1.1.0 要求 `^1.1.0`、agents 0.28.0 peer `^1.0.0`，1.4.0 都满足。
+
+**真机验证**（`AI_PROVIDER=gateway-binding` + `CLOUDFLARE_GATEWAY_ID=pi-durable`，零密钥）：
+
+```
+纯文本   user: 'Reply with exactly: v41-ok'         → assistant: 'v41-ok'
+工具调用 user: '...create v41.txt...'                → tool-result: 'Successfully wrote to v41.txt'
+                                                     → assistant: 'done'
+faux 四连 write→read→edit→bash                       → 4 轮 + 'faux: all four tools round-tripped'
+```
+
+### 20. 零密钥网关链路（现已实测）
+
+之前 `Connection error.` 的真正原因是 **OpenAI SDK 把 baseUrl 里的 `{}` 编码成 `%7B…%7D`**：
+
+```
+[gw] enter  https://gateway.ai.cloudflare.com/v1/%7BCLOUDFLARE_ACCOUNT_ID%7D/%7BCLOUDFLARE_GATEWAY_ID%7D/compat/chat/completions
+[gw] target NULL      ← 占位符替换没匹配到编码形式，全部拒绝
+```
+
+修掉后：
+
+```
+[gw] target https://workers-binding.ai/ai-gateway/gateways/pi-durable/compat/chat/completions
+[gw] response 200
+```
+
+顺带发现：网关的 OpenAI 兼容端点是 `/compat/...`，不是 `workers-ai/...`。
