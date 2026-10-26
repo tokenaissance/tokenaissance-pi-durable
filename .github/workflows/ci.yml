@@ -50,5 +50,10 @@ jobs:
       - name: Agent tests
         run: pnpm test:agent
 
+      # vcs MCP: the endpoint against a fake bridge and a fake IdP. It provisions
+      # its own temporary sqlite database, so it does not touch the build env.
+      - name: VCS MCP tests
+        run: pnpm test:vcs
+
       - name: Formatting
         run: pnpm format:check

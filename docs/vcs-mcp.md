@@ -15,13 +15,14 @@ The endpoint is machine-only: cookies never authorize it, and a caller must send
 through the existing admin-key path, and the account's RBAC roles decide what the
 tools may do:
 
-| tool | permission |
-| --- | --- |
-| `vcs_projects` | `vcs.read` |
-| `vcs_status` | `vcs.read` |
-| `vcs_auth_info` | `vcs.read` |
+| tool                | permission  |
+| ------------------- | ----------- |
+| `vcs_projects`      | `vcs.read`  |
+| `vcs_status`        | `vcs.read`  |
+| `vcs_auth_info`     | `vcs.read`  |
+| `vcs_token`         | `vcs.token` |
 | `vcs_branch_create` | `vcs.write` |
-| `vcs_lock` | `vcs.write` |
+| `vcs_lock`          | `vcs.write` |
 
 `vcs.write` is not implied by `vcs.read`: granting read does not let a client
 mutate a working copy. A wildcard role (`vcs.*`, or `*`) covers both.
@@ -31,10 +32,10 @@ silent empty answer, so the agent can tell "not allowed" from "nothing there".
 
 ## Configuration
 
-| var | meaning |
-| --- | --- |
-| `VCS_BRIDGE_URL` | public origin of the bridge, e.g. `https://vcs-bridge.example.com` |
-| `VCS_BRIDGE_TOKEN` | service token the bridge accepts |
+| var                | meaning                                                            |
+| ------------------ | ------------------------------------------------------------------ |
+| `VCS_BRIDGE_URL`   | public origin of the bridge, e.g. `https://vcs-bridge.example.com` |
+| `VCS_BRIDGE_TOKEN` | service token the bridge accepts                                   |
 
 Unset either one and every tool returns `503 VCS bridge is not configured`,
 rather than failing somewhere inside the call.
@@ -55,8 +56,8 @@ knowing anything about accounts.
 ## What does not go through here
 
 `clone` and `push`. They are long-lived and large, and a Worker request is the
-wrong place for them; the client speaks to the VCS directly. What the client
-needs for that is a credential, and minting it is the `vcs_token` step below.
+wrong place for them; the client speaks to the VCS directly. What it needs for
+that is a credential, which `vcs_token` mints (below).
 
 ## `vcs_token`: why a token exchange, and why here
 
@@ -88,11 +89,11 @@ a copy of `A`; it is a token minted after `A` proved who was asking.
 
 ### Why the exchange stays at the edge
 
-| If the bridge exchanged | With the exchange at the edge |
-| --- | --- |
-| the bridge must hold the agent's `A` to use as subject_token | `A` never leaves the edge; the bridge never sees a user credential |
-| `B` is attributable to the service, so VCS audit cannot tell agents apart | `B` is attributable to the real caller |
-| the bridge grows from executor into credential handler | the bridge stays stateless with a service token only |
+| If the bridge exchanged                                                   | With the exchange at the edge                                      |
+| ------------------------------------------------------------------------- | ------------------------------------------------------------------ |
+| the bridge must hold the agent's `A` to use as subject_token              | `A` never leaves the edge; the bridge never sees a user credential |
+| `B` is attributable to the service, so VCS audit cannot tell agents apart | `B` is attributable to the real caller                             |
+| the bridge grows from executor into credential handler                    | the bridge stays stateless with a service token only               |
 
 Both halves of the rule therefore hold: **the exchange happens at the edge, the
 execution happens in the bridge.**
@@ -129,4 +130,3 @@ whole — create a branch over MCP, edit locally, commit, exchange, push directl
 - **Self-signed.** This Worker signs a JWT with audience `vcs` from its own key,
   and the VCS trusts that issuer. Workable, but you have built a small IdP and
   now own its revocation and audit too.
-

@@ -9,6 +9,7 @@ import {
   sanitizeUtm,
 } from './lib/cookie';
 import { paraglideMiddleware } from './paraglide/server.js';
+import { issuerOf, protectedResourceMetadata } from './server/vcs/policy';
 
 // On Cloudflare Workers, stash the binding env (D1, ASSETS, …) on globalThis
 // so synchronous code paths (e.g. the db() singleton with DATABASE_PROVIDER=d1)
@@ -103,6 +104,17 @@ export default {
 };
 
 async function handleRequest(req: Request): Promise<Response> {
+  // RFC 9728 discovery, ahead of the router: an MCP client asks for this before
+  // it knows anything about our routes.
+  if (req.method === 'GET') {
+    const { pathname } = new URL(req.url);
+    if (pathname === '/.well-known/oauth-protected-resource') {
+      return Response.json(protectedResourceMetadata(issuerOf(req)), {
+        headers: { 'cache-control': 'public, max-age=300' },
+      });
+    }
+  }
+
   const response = withPoweredBy(
     await paraglideMiddleware(req, () => handler.fetch(req))
   );
