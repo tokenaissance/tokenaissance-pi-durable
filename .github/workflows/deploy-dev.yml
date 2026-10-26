@@ -20,7 +20,10 @@ jobs:
 
       - uses: pnpm/action-setup@v4
         with:
-          version: 9
+          # Pinned to the version that wrote pnpm-lock.yaml: `9` resolves to whatever
+          # patch is latest on the runner, and a newer patch rejected the lockfile with
+          # ERR_PNPM_LOCKFILE_CONFIG_MISMATCH on a tree that installs cleanly locally.
+          version: 9.15.0
 
       - uses: actions/setup-node@v4
         with:
