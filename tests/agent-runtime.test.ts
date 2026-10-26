@@ -1,0 +1,188 @@
+// Pure-function tests for the agent runtime.
+//
+// These cover the four places the last two rounds of bugs actually lived:
+// tool-call shapes, entry mapping, the gateway URL rewrite, and the quota keying.
+// No database, no Workers runtime — `node --test` with tsx, like the other tests.
+import assert from 'node:assert/strict';
+import { test } from 'node:test';
+import { limitAgentRequest } from '@/server/agent/limits';
+
+import { toBindingUrl } from '@/core/agent-runtime/workers-ai-gateway';
+import { applyFrame, toTranscriptEntry } from '@/modules/agent/domain/frames';
+
+test('gateway URL rewrite keeps the provider segment and the query', () => {
+  assert.equal(
+    toBindingUrl(
+      'https://gateway.ai.cloudflare.com/v1/{CLOUDFLARE_ACCOUNT_ID}/{CLOUDFLARE_GATEWAY_ID}/compat/chat/completions',
+      'pi-durable'
+    ),
+    // Placeholders are filled by the caller before this point; the function
+    // itself only cares about the structure.
+    null
+  );
+  assert.equal(
+    toBindingUrl(
+      'https://gateway.ai.cloudflare.com/v1/acc/pi-durable/compat/chat/completions?x=1',
+      'pi-durable'
+    ),
+    'https://workers-binding.ai/ai-gateway/gateways/pi-durable/compat/chat/completions?x=1'
+  );
+  assert.equal(
+    toBindingUrl(
+      'https://gateway.ai.cloudflare.com/v1/acc/pi-durable/workers-ai/v1/chat/completions',
+      'pi-durable'
+    ),
+    'https://workers-binding.ai/ai-gateway/gateways/pi-durable/workers-ai/v1/chat/completions'
+  );
+});
+
+test('gateway URL rewrite refuses anything else', () => {
+  // A different gateway, a foreign host, and a short path must all be rejected
+  // rather than sent to the public endpoint unauthenticated.
+  assert.equal(
+    toBindingUrl(
+      'https://gateway.ai.cloudflare.com/v1/acc/other/compat',
+      'pi-durable'
+    ),
+    null
+  );
+  assert.equal(
+    toBindingUrl('https://example.com/v1/acc/pi-durable/compat', 'pi-durable'),
+    null
+  );
+  assert.equal(toBindingUrl('not a url', 'pi-durable'), null);
+});
+
+test('an entry reads its text from the model messages, not from data.text', () => {
+  const entry = toTranscriptEntry({
+    kind: 'pi.user',
+    model: [{ role: 'user', content: 'say hi', timestamp: 1_700_000_000_000 }],
+  });
+  assert.equal(entry.kind, 'user');
+  assert.equal(entry.text, 'say hi');
+  assert.equal(entry.timestamp, new Date(1_700_000_000_000).toISOString());
+});
+
+test('an assistant entry keeps its error, so a failure is not a blank bubble', () => {
+  const entry = toTranscriptEntry({
+    kind: 'pi.assistant',
+    model: [
+      {
+        role: 'assistant',
+        content: [{ type: 'text', text: '' }],
+        stopReason: 'error',
+        errorMessage: 'Connection error.',
+        timestamp: 1_700_000_000_000,
+      },
+    ],
+  });
+  assert.equal(entry.kind, 'assistant');
+  assert.equal(entry.error, 'Connection error.');
+});
+
+test('text deltas append, and a whole-message change replaces', () => {
+  // The real protocol: deltas arrive inside `message_update.payload.changes`.
+  const delta = (text: string) =>
+    ({
+      type: 'message_update',
+      payload: { changes: [{ type: 'text_delta', delta: text }] },
+    }) as never;
+
+  let view = applyFrame({ entries: [], live: '' }, {
+    kind: 'batch',
+    data: [delta('hel'), delta('lo')],
+  } as never);
+  assert.equal(view.live, 'hello');
+
+  // Coarse providers get a whole `message` change instead; both must feed live,
+  // or the typing indicator only appears for some providers.
+  view = applyFrame(view, {
+    kind: 'batch',
+    data: [
+      {
+        type: 'message_update',
+        payload: {
+          changes: [
+            {
+              type: 'message',
+              message: { content: [{ type: 'text', text: 'hello world' }] },
+            },
+          ],
+        },
+      },
+    ],
+  } as never);
+  assert.equal(view.live, 'hello world');
+});
+
+test('a committed entry clears the live text and is not duplicated', () => {
+  const frame = {
+    kind: 'batch',
+    data: [
+      {
+        type: 'message_end',
+        payload: {
+          entry: {
+            kind: 'pi.assistant',
+            model: [
+              {
+                role: 'assistant',
+                content: [{ type: 'text', text: 'done' }],
+                timestamp: 1_700_000_000_000,
+              },
+            ],
+          },
+        },
+      },
+    ],
+  } as never;
+
+  const once = applyFrame({ entries: [], live: 'done' }, frame);
+  assert.equal(once.live, '');
+  assert.equal(once.entries.length, 1);
+  assert.equal(once.entries[0]?.kind, 'assistant');
+
+  // A reconnect replays the tail, so the same commit arrives twice; it must not
+  // grow a duplicate bubble.
+  const twice = applyFrame(once, frame);
+  assert.equal(twice.entries.length, 1);
+});
+
+test('the quota key is per user, not per cookie', () => {
+  const makeRequest = (ip: string) =>
+    new Request('http://local/api/agent/sessions/x/messages', {
+      method: 'POST',
+      headers: { 'cf-connecting-ip': ip, 'x-api-key': 'cookie-value' },
+    });
+
+  // Same user, different IP: the user bucket still applies.
+  const first = limitAgentRequest(
+    makeRequest('1.1.1.1'),
+    'test-user',
+    60_000,
+    'user-a'
+  );
+  assert.equal(first, null);
+  const second = limitAgentRequest(
+    makeRequest('2.2.2.2'),
+    'test-user',
+    60_000,
+    'user-a'
+  );
+  assert.equal(second?.status, 429);
+
+  // A different user on the same IP is not blocked by that.
+  const other = limitAgentRequest(
+    makeRequest('1.1.1.1'),
+    'test-user',
+    60_000,
+    'user-b'
+  );
+  assert.equal(other, null);
+
+  // The IP bucket applies before auth, for the same prefix.
+  const ipFirst = limitAgentRequest(makeRequest('9.9.9.9'), 'test-ip', 60_000);
+  assert.equal(ipFirst, null);
+  const ipSecond = limitAgentRequest(makeRequest('9.9.9.9'), 'test-ip', 60_000);
+  assert.equal(ipSecond?.status, 429);
+});
