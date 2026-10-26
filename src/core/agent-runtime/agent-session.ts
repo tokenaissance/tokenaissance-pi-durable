@@ -41,7 +41,6 @@ import type { Env } from './env';
 import { createWorkerModels, defaultModel } from './models';
 import { ContainerExecutionEnv, type SandboxStub } from './sandbox-env';
 import { createFetchUrlTool } from './tools/fetch-url';
-import { createShowFileTool } from './tools/show-file';
 
 export class AgentSession extends DurableObject<Env> {
   readonly harness: PiHarness;
@@ -59,8 +58,6 @@ export class AgentSession extends DurableObject<Env> {
     registry.install(CodingTools);
     // Reading a JavaScript-rendered page: `curl` in the sandbox cannot, and the
     // binding is the credential (no API token in the Worker).
-    // The transcript can show files; this is how the model is told.
-    registry.install({ name: 'show-file', tools: [createShowFileTool()] });
     if (env.BROWSER) {
       registry.install({
         name: 'fetch-url',
