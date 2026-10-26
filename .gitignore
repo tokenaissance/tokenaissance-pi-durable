@@ -69,3 +69,21 @@ package-lock.json
 # wrangler local secrets (never commit)
 .dev.vars
 .dev.vars.*
+
+# Claude Code local settings (per machine, never shared)
+.claude/settings.local.json
+
+# ── Agent skills installed per machine ──────────────────────────────────────
+# `npx impeccable install` and `npx skills add …` write these into the agent
+# directories. They ship platform binaries (darwin-arm64) and duplicate copies per
+# agent, so they are not tracked; skills-lock.json records what to restore:
+#   npx skills experimental_install      # restores from the lockfile
+#   npx impeccable install               # the design detector
+# `.claude/skills/` itself stays tracked for the project's own skills.
+.claude/skills/impeccable/
+.claude/skills/hallmark/
+.claude/agents/
+.github/skills/
+.github/agents/
+.github/hooks/
+.codex/hooks.json
