@@ -3,6 +3,24 @@
 All notable changes to this deployment. Dates are the date of the deploy that
 carried the change.
 
+## [0.1.1] - 2026-10-26
+
+### Fixed
+
+- **Conversation spend was reported as zero** for any conversation nobody had
+  watched: the figure came from a cache filled only while an event stream was
+  attached. It is now summed from the assistant entries, which carry pi-ai's
+  per-message usage, so `/api/agent/sessions` reports tokens and USD cost for every
+  conversation.
+- `toTranscriptEntry` drops nothing now: an assistant entry carries its tool calls
+  and its usage.
+
+### Added
+
+- `pnpm test:e2e <base-url>` — the end-to-end run used during development
+  (sign-up, session, quota, answer, tool round, abort, usage, archive). 10/10
+  against the deployment.
+
 ## [0.1.0] - 2026-10-26
 
 First version of `tokenaissance-pi-durable`: the template plus a durable agent that
