@@ -3,7 +3,7 @@
 // a dropped response is idempotent on the host.
 import { useMutation, useQueryClient } from '@tanstack/react-query';
 
-import { apiPost } from '@/lib/api-client';
+import { apiDelete, apiPost } from '@/lib/api-client';
 import { getUuid } from '@/lib/hash';
 import { agentKeys } from '@/hooks/agent-keys';
 
@@ -58,5 +58,22 @@ export function useAbortSession() {
       apiPost<{ aborted: boolean }>(`/api/agent/sessions/${sessionId}/abort`, {
         operationId,
       }),
+  });
+}
+
+/**
+ * Archive a conversation.
+ *
+ * The host has no delete, so this removes it from the list instead of erasing
+ * pi's rows — see `AgentSession.remove` and docs/UPSTREAM.md.
+ */
+export function useDeleteAgentSession() {
+  const queryClient = useQueryClient();
+  return useMutation({
+    mutationFn: ({ sessionId }: { sessionId: string }) =>
+      apiDelete<{ removed: boolean }>(`/api/agent/sessions/${sessionId}`),
+    onSuccess: () => {
+      queryClient.invalidateQueries({ queryKey: agentKeys.sessions() });
+    },
   });
 }

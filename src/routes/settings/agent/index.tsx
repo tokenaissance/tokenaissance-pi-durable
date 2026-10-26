@@ -1,10 +1,15 @@
 import { createFileRoute, useNavigate } from '@tanstack/react-router';
 import { Plus } from 'lucide-react';
+import { toast } from 'sonner';
 
 import { Link } from '@/core/i18n/navigation';
 import { m } from '@/paraglide/messages.js';
-import { useCreateAgentSession } from '@/hooks/use-agent-mutations';
+import {
+  useCreateAgentSession,
+  useDeleteAgentSession,
+} from '@/hooks/use-agent-mutations';
 import { useAgentSessions } from '@/hooks/use-agent-sessions';
+import { useConfirm } from '@/hooks/use-confirm';
 import { buttonVariants } from '@/components/ui/button';
 import {
   Card,
@@ -17,10 +22,13 @@ import {
 function AgentListPage() {
   const sessions = useAgentSessions();
   const create = useCreateAgentSession();
+  const remove = useDeleteAgentSession();
+  const { confirm, dialog } = useConfirm();
   const navigate = useNavigate();
 
   return (
     <div className="space-y-6">
+      {dialog}
       <div className="flex items-start justify-between gap-4">
         <div>
           <h1 className="text-2xl font-semibold">
@@ -59,14 +67,50 @@ function AgentListPage() {
               <CardHeader className="flex-row items-center justify-between gap-4 space-y-0">
                 <div>
                   <CardTitle className="text-base">{session.title}</CardTitle>
-                  <CardDescription>{session.id}</CardDescription>
+                  <CardDescription>
+                    {session.messageCount} {m['settings.agent.messages']()}
+                    {session.usage
+                      ? ` · ${session.usage.totalTokens.toLocaleString()} tokens · $${session.usage.costUsd?.toFixed(4) ?? '0'}`
+                      : ''}
+                  </CardDescription>
                 </div>
-                <Link
-                  href={`/settings/agent/${session.id}`}
-                  className={buttonVariants({ variant: 'outline', size: 'sm' })}
-                >
-                  {m['settings.agent.open']()}
-                </Link>
+                <div className="flex items-center gap-2">
+                  <Link
+                    href={`/settings/agent/${session.id}`}
+                    className={buttonVariants({
+                      variant: 'outline',
+                      size: 'sm',
+                    })}
+                  >
+                    {m['settings.agent.open']()}
+                  </Link>
+                  <button
+                    type="button"
+                    className={buttonVariants({
+                      variant: 'ghost',
+                      size: 'sm',
+                    })}
+                    disabled={remove.isPending}
+                    onClick={async () => {
+                      const ok = await confirm({
+                        title: m['settings.agent.delete'](),
+                        description: m['settings.agent.delete_hint'](),
+                        destructive: true,
+                      });
+                      if (!ok) return;
+                      remove.mutate(
+                        { sessionId: session.id },
+                        {
+                          onSuccess: () =>
+                            toast.success(m['settings.agent.deleted']()),
+                          onError: (error) => toast.error(error.message),
+                        }
+                      );
+                    }}
+                  >
+                    {m['settings.agent.delete']()}
+                  </button>
+                </div>
               </CardHeader>
             </Card>
           ))}

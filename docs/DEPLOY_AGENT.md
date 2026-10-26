@@ -151,6 +151,17 @@ on a real deployment returns `Connection error.`, switch to
 `AI_PROVIDER=gateway` with `CLOUDFLARE_API_KEY` + `CLOUDFLARE_ACCOUNT_ID` — same
 provider, same catalog, same adapters, HTTPS transport instead of the binding.
 
+## 8b. Deleting a conversation is an archive, not an erase
+
+The host offers no delete (`PiSessions`: get / create / fork / list), so the UI's
+delete marks the conversation archived: it leaves the list and cannot be resumed,
+while **its transcript stays in the Durable Object's SQLite**. The confirm dialog
+says so, and `docs/UPSTREAM.md` records the ask that would replace this with a real
+delete.
+
+Do not describe this as "deleting the user's data" in product copy until that
+upstream API exists (or a schema-versioned cascade is written and tested).
+
 ## 9. Deploying a change to the Durable Object class
 
 A deploy replaces the Worker code, but a Durable Object that is already warm keeps
