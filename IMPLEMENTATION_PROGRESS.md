@@ -510,3 +510,27 @@ https://example.com/x                                               → null（�
 | `gateway`         | key + account + gateway | ✅       | pi-ai      |
 | `gateway-binding` | **无**（binding）       | ✅       | pi-ai      |
 | `faux`            | 无                      | 无       | pi-ai faux |
+
+### 17. `ai` 绑定恢复（`gateway-binding` 的前置）
+
+上一轮删手写 provider 时把 `ai` 绑定也删了，导致 `gateway-binding` 不可用。已加回
+`wrangler.example.jsonc` / `wrangler.jsonc`，并注明只有这一种模式需要它
+（`gateway` 与默认 REST 都是 HTTPS）。
+
+`Env` 里用结构化类型声明（`aiGatewayLogId` + 可选 `fetch`），与 pi-ai 的 `AiBinding` 一致，
+不再为类型而 import pi-ai。
+
+验证：绑定进入 `.output/server/wrangler.json`；本地启动 ~15 秒；faux 四工具链不受影响
+（4 轮工具 + 最终回答）。
+
+### 18. 还差的一步
+
+`gateway` / `gateway-binding` 都需要真实网关名才能真机跑：
+
+```bash
+# 零密钥（需 ai 绑定）
+AI_PROVIDER=gateway-binding CLOUDFLARE_GATEWAY_ID=<name> pnpm dev:cf
+# 或走 token
+AI_PROVIDER=gateway CLOUDFLARE_GATEWAY_ID=<name> CLOUDFLARE_API_KEY=<token> \
+  CLOUDFLARE_ACCOUNT_ID=<account> pnpm dev:cf
+```
