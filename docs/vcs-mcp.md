@@ -20,6 +20,7 @@ tools may do:
 | `vcs_projects` | `vcs.read` |
 | `vcs_status` | `vcs.read` |
 | `vcs_auth_info` | `vcs.read` |
+| `vcs_token` | `vcs.token` |
 | `vcs_branch_create` | `vcs.write` |
 | `vcs_lock` | `vcs.write` |
 
@@ -55,8 +56,8 @@ knowing anything about accounts.
 ## What does not go through here
 
 `clone` and `push`. They are long-lived and large, and a Worker request is the
-wrong place for them; the client speaks to the VCS directly. What the client
-needs for that is a credential, and minting it is the `vcs_token` step below.
+wrong place for them; the client speaks to the VCS directly. What it needs for
+that is a credential, which `vcs_token` mints (below).
 
 ## `vcs_token`: why a token exchange, and why here
 
