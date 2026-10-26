@@ -436,3 +436,26 @@ if (message.role === 'toolResult') continue; // 工具结果被丢弃
 （`failed to fetch anonymous token: connection reset by peer`），一次启动要 60–90 秒甚至失败。
 digest 命中本地镜像库后：**~10 秒**。
 注意 donor 镜像只有 amd64，所以它只作为文件来源，运行基座仍是多架构的 node 镜像。
+
+### 13. 收口：只保留 pi-ai 的 provider（删除两条自建传输）
+
+按"②直接删掉 bound"执行，并连带删掉自建的 keyless 网关传输——两者都在重造 pi-ai 的解析器，
+而**最近一轮的所有 bug 都长在那部分**（流帧形状、工具调用形状）。
+
+删除：`workers-ai-binding.ts`（675 行）、`workers-ai-gateway.ts`（135 行）、wrangler 的 `ai` 绑定。
+
+| `AI_PROVIDER` | 凭证                                           | 适配器                        | 网关能力            |
+| ------------- | ---------------------------------------------- | ----------------------------- | ------------------- |
+| 未设          | `CLOUDFLARE_API_KEY` + `CLOUDFLARE_ACCOUNT_ID` | pi-ai `openai-completions`    | 无                  |
+| `gateway`     | 上述 + `CLOUDFLARE_GATEWAY_ID`                 | pi-ai `cloudflare-ai-gateway` | 缓存/重试/日志/路由 |
+| `faux`        | 无                                             | pi-ai faux                    | 无（测试用）        |
+
+模型 id 在网关下带前缀：`workers-ai/@cf/meta/llama-3.3-70b-instruct-fp8-fast`，
+默认值已按此设置。
+
+**验证**：删除后 faux 四连仍通过（write → read → edit → bash → 回答）；
+`tsc` 0 error；`cf:build` 通过；本地启动 ~10 秒（digest 固定镜像，不再访问 Docker Hub）。
+
+**仍需你提供**：网关名（`CLOUDFLARE_GATEWAY_ID`）与 API token 才能真机验 `gateway`。
+`@cf/deepseek-ai/deepseek-v4.1-flash-1017` 尚未进入 pi-ai 的网关目录（目录里的 DeepSeek 是
+`deepseek-v4-flash-0731` / `deepseek-v4-pro-0813`），要用最新版需自定义模型条目。
