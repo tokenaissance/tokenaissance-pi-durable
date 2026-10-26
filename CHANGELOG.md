@@ -3,6 +3,32 @@
 All notable changes to this deployment. Dates are the date of the deploy that
 carried the change.
 
+## [0.2.0] - 2026-10-26
+
+### Added
+
+- **A browser-rendered read: `fetch_url`.** The sandbox's `curl` could not read a page
+  whose content only exists after JavaScript runs, so the model kept reporting that
+  sites were "blocked". The agent now has a fifth tool that renders the page in a
+  remote browser and returns Markdown (title, prose, tables; 20,000-character cap).
+  Keyless — the Browser Rendering binding is the credential. It refuses non-http(s)
+  URLs and private hosts.
+
+### Changed
+
+- **Billing is metered by tokens.** One credit is reserved when a prompt is accepted;
+  the run settles the difference when it ends, at `agent_credits_per_1k_tokens`
+  credits per 1,000 tokens, rounded up. A four-paragraph answer no longer costs the
+  same as "say DONE".
+- Settlement is idempotent (watermark on the conversation's token total) and does not
+  depend on anyone watching the stream: a prompt sent through the API, or with the tab
+  closed, is still charged.
+
+### Fixed
+
+- A run that could not cover its remainder is charged what the balance holds and
+  recorded as an `agent_tokens_shortfall` event; the delivered answer is not revoked.
+
 ## [0.1.3] - 2026-10-26
 
 ### Changed
