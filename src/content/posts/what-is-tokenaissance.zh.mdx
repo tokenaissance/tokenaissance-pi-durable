@@ -1,7 +1,7 @@
 export const meta = {
   title: 'Tokenaissance 是什么',
   description:
-    '一个把对话托管起来的编程 Agent：会话、工具调用与 token 成本都存在 Durable Object 里，刷新页面或重新部署都不会丢掉正在进行的工作。',
+    '一个把工作托管起来的编程 Agent：对话、工具调用与它们的成本，都能熬过刷新、断线和一次部署。',
   created_at: '2026-10-26',
   author_name: 'Tokenaissance Team',
   author_image: '/logo.svg',
@@ -9,7 +9,7 @@ export const meta = {
 
 Tokenaissance 是一个**托管式编程 Agent**。你描述一个任务，它在容器里用四个工具干活——`write`、`read`、`edit`、`bash`——你看着它做：回答流式输出，每次工具调用在发生的当下就出现，每条回复都标着它花了多少钱。
 
-真正值得在意的差别是**对话存在哪里**。多数对话产品把记录放在浏览器里，然后祈祷连接别断。Tokenaissance 把它放在 Cloudflare 的 Durable Object 里，按用户隔离，和干活的沙箱放在一起。
+真正值得在意的差别是**对话存在哪里**。多数对话产品把记录放在浏览器里，然后祈祷连接别断。Tokenaissance 把对话放在服务端，和干活的沙箱放在一起，浏览器只负责显示：刷新之后，对话还在你离开的地方。
 
 ## 你可以让它做什么
 

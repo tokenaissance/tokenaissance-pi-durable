@@ -11,10 +11,7 @@ import { baseLocale } from '@/paraglide/runtime.js';
  * fetched through the server functions in ./server.ts and merged with the
  * local posts via the pure helpers below.
  */
-export const BLOG_POST_SLUGS = [
-  'what-is-tokenaissance',
-  'durable-conversations',
-] as const;
+export const BLOG_POST_SLUGS = ['what-is-tokenaissance'] as const;
 
 export type BlogPostMeta = {
   title: string;

@@ -1,7 +1,7 @@
 export const meta = {
   title: 'What Tokenaissance is',
   description:
-    'A coding agent whose conversation is hosted, not just streamed: sessions, tool runs and token costs live in a Durable Object, so a reload or a deploy does not lose the work.',
+    'A coding agent whose work is hosted, not just streamed: your conversation, its tool runs and what they cost survive a reload, a dropped connection and a deploy.',
   created_at: '2026-10-26',
   author_name: 'Tokenaissance Team',
   author_image: '/logo.svg',
@@ -14,7 +14,8 @@ what it cost.
 
 The difference worth caring about is where the conversation lives. Most chat products
 keep a transcript in the browser and hope the connection holds. Tokenaissance keeps it
-in a Durable Object on Cloudflare, per user, next to the sandbox that does the work.
+on the server, next to the sandbox that does the work, and treats the browser as a
+viewer: reload the page and the conversation is where you left it.
 
 ## What you can ask for
 

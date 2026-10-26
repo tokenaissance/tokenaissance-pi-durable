@@ -1039,7 +1039,7 @@
   "landing.faq.title": "Frequently asked questions",
   "landing.faq.description": "Everything you need to know before getting started.",
   "landing.faq.stack.question": "What is it built on?",
-  "landing.faq.stack.answer": "TanStack Start with React 19 on Cloudflare Workers. Conversations live in a Durable Object per user, the sandbox is a Cloudflare Container, product data is in D1, and the model is reached through AI Gateway — so no API key has to be stored per deployment.",
+  "landing.faq.stack.answer": "TanStack Start with React 19, running on Cloudflare. Your conversations and the sandbox that runs your tools are hosted for you — nothing to install, nothing to keep open in a tab.",
   "landing.faq.payment.question": "How does billing work?",
   "landing.faq.payment.answer": "One credit per prompt, charged when the prompt is accepted. New accounts start with ten credits. An administrator can raise the price or set it to zero; when you run out, the conversation links you to the purchase page instead of failing silently.",
   "landing.faq.database.question": "Can it reach the internet?",

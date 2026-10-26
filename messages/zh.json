@@ -1039,7 +1039,7 @@
   "landing.faq.title": "常见问题",
   "landing.faq.description": "开始之前你可能想了解的一切。",
   "landing.faq.stack.question": "它是用什么搭的？",
-  "landing.faq.stack.answer": "TanStack Start + React 19，跑在 Cloudflare Workers 上。对话按用户存在 Durable Object 里，沙箱是 Cloudflare Container，产品数据在 D1，模型通过 AI Gateway 访问——所以部署不需要为每个环境存一份 API key。",
+  "landing.faq.stack.answer": "TanStack Start + React 19，跑在 Cloudflare 上。你的对话和执行工具的沙箱都由我们托管——不需要安装任何东西，也不用一直开着标签页。",
   "landing.faq.payment.question": "怎么计费？",
   "landing.faq.payment.answer": "一次提示 1 个积分，在提示被接受时扣除。新账号送 10 个积分。管理员可以调价，也可以设为 0 免费；用完时对话会给出购买入口，而不是静默失败。",
   "landing.faq.database.question": "它能联网吗？",
