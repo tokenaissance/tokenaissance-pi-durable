@@ -57,6 +57,9 @@ conversation survives a deploy, and your sandbox survives the conversation".
   from your list", never "deleted".
 - **Billing is on by default: one credit per prompt**, 1:1. An admin can raise the
   price; setting it to `0` makes the agent free and is an explicit choice.
+- **New accounts receive 10 welcome credits** (`initial_credits_*`), enough to try
+  the agent ten times before buying. Without them a fresh account would meet a 402
+  on its first prompt.
 - One Durable Object per user (50 live conversations max) and one sandbox per user.
 
 ## Accessibility

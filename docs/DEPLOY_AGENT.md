@@ -29,6 +29,30 @@ npx wrangler d1 migrations apply pi-durable-db --remote
 The agent's own tables do **not** need a migration: `@earendil-works/pi-durable`
 creates its 9 `pi_*` tables inside each Durable Object's SQLite on first use.
 
+## 1b. First-run settings (D1, not env)
+
+Three values live in the `config` table, so a fresh deployment starts with the agent
+free and unusable-for-new-users until they are set. Apply once:
+
+```bash
+npx wrangler d1 execute pi-durable-db --remote --config wrangler.jsonc --command "
+  insert or replace into config (name, value) values
+    ('agent_credits_per_prompt','1'),
+    ('initial_credits_enabled','true'),
+    ('initial_credits_amount','10'),
+    ('initial_credits_description','Welcome credits')
+"
+```
+
+- `agent_credits_per_prompt` — credits charged per prompt. Unset means **1**; `0`
+  makes the agent free.
+- `initial_credits_enabled` / `_amount` — welcome credits on signup. Without them a
+  new customer's first prompt answers **402**, which is correct for a paid product
+  only if you _intend_ them to buy before trying.
+
+The values are cached in memory for an hour, so redeploy (or wait) after changing
+them.
+
 ## 2. Variables and secrets
 
 | Name                                           | Kind   | Value                                                                   | Needed by                   |
