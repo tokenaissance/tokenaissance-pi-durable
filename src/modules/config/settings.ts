@@ -463,6 +463,13 @@ export function getSettings(): Setting[] {
 
     // ─── Users / Credits ─────────────────────────────────────────────
     {
+      name: 'agent_credits_per_prompt',
+      title: 'Credits per agent prompt (0 = free)',
+      type: 'text',
+      group: 'credit',
+      tab: 'user',
+    },
+    {
       name: 'initial_credits_enabled',
       title: 'Grant credits on signup',
       type: 'switch',

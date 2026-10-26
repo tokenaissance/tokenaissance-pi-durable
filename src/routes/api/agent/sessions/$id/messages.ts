@@ -1,4 +1,5 @@
 import { createFileRoute } from '@tanstack/react-router';
+import { chargeAgentPrompt } from '@/server/agent/billing';
 import {
   AGENT_QUOTA,
   claimUserQuota,
@@ -78,6 +79,22 @@ async function POST({
     const operationId = body.operationId?.trim();
     if (!text) return respErr('text is required');
     if (!operationId) return respErr('operationId is required');
+
+    // Billing: free unless an admin sets `agent_credits_per_prompt`.
+    const charge = await chargeAgentPrompt({
+      userId: session.user.id,
+      userEmail: session.user.email,
+      operationId,
+    });
+    if (!charge.ok) {
+      const envelope = respErr(
+        'Insufficient credits. Purchase more credits to keep using the agent.'
+      );
+      return new Response(envelope.body, {
+        status: 402,
+        headers: envelope.headers,
+      });
+    }
 
     const receipt = await sessionGatewayFor(session.user.id).submit({
       sessionId: params.id,
