@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { createFileRoute } from '@tanstack/react-router';
 import { TriangleAlert } from 'lucide-react';
+import { toast } from 'sonner';
 
 import { m } from '@/paraglide/messages.js';
 import { useAbortSession, useSubmitPrompt } from '@/hooks/use-agent-mutations';
@@ -27,6 +28,15 @@ function AgentSessionPage() {
   });
 
   const running = Boolean(view.live) || submit.isPending;
+
+  // A rejected submit (quota, auth, a dead object) must say so: without this the
+  // composer clears the text and nothing appears to happen.
+  useEffect(() => {
+    if (submit.error) toast.error(submit.error.message);
+  }, [submit.error]);
+  useEffect(() => {
+    if (abort.error) toast.error(abort.error.message);
+  }, [abort.error]);
 
   // 2. Pair each tool result with the call that produced it. The transcript
   //    carries the request on the assistant entry (`toolCalls`, no id) and the
