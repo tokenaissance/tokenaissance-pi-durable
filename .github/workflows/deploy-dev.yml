@@ -51,6 +51,11 @@ jobs:
           AUTH_SECRET=ci-placeholder-not-a-secret
           EOF
 
+      # src/paraglide/ is generated (gitignored); types reference it, so compile it
+      # before tsc, exactly as the Vite build would.
+      - name: Compile translations
+        run: npx @inlang/paraglide-js compile --project ./project.inlang --outdir ./src/paraglide
+
       - name: Types
         run: npx tsc --noEmit -p tsconfig.json
 
