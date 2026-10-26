@@ -1,0 +1,77 @@
+name: Deploy dev
+
+# Every push to `dev` ships the dev Worker. Production is a separate, manual
+# workflow — see deploy-prod.yml — because a broken deploy there reaches customers.
+on:
+  push:
+    branches: ['dev']
+  workflow_dispatch:
+
+concurrency:
+  group: deploy-dev
+  cancel-in-progress: true
+
+jobs:
+  deploy:
+    runs-on: ubuntu-latest
+    environment: dev
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: pnpm/action-setup@v4
+        with:
+          version: 9
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: pnpm
+
+      - name: Install
+        run: pnpm install --frozen-lockfile
+
+      # The deploy configs carry account ids and URLs, so they are not in the repo.
+      # The dev one arrives from the `WRANGLER_DEV_JSONC` secret.
+      - name: Write the dev deploy config
+        env:
+          WRANGLER_DEV_JSONC: ${{ secrets.WRANGLER_DEV_JSONC }}
+        run: |
+          if [ -z "$WRANGLER_DEV_JSONC" ]; then
+            echo "::error::WRANGLER_DEV_JSONC is not set"; exit 1
+          fi
+          printf '%s' "$WRANGLER_DEV_JSONC" > wrangler.dev.jsonc
+
+      # Vite bakes VITE_* at build time; the deploy step needs them present.
+      - name: Build env
+        run: |
+          cat > .env.production <<'EOF'
+          VITE_APP_URL=https://tokenaissance-pi-durable-dev.sakurainlab.workers.dev
+          VITE_APP_NAME=Tokenaissance
+          DATABASE_PROVIDER=d1
+          AUTH_SECRET=ci-placeholder-not-a-secret
+          EOF
+
+      - name: Types
+        run: npx tsc --noEmit -p tsconfig.json
+
+      - name: Agent tests
+        run: pnpm test:agent
+
+      - name: Build and deploy
+        run: node scripts/deploy-dev.mjs
+        env:
+          CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+          CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
+
+      - name: Smoke test
+        run: |
+          set -e
+          base="https://tokenaissance-pi-durable-dev.sakurainlab.workers.dev"
+          for i in $(seq 1 20); do
+            code=$(curl -s -o /dev/null -w '%{http_code}' --max-time 20 "$base/api/health" || true)
+            if [ "$code" = "200" ]; then
+              echo "health: 200"; exit 0
+            fi
+            echo "health: $code (attempt $i)"; sleep 5
+          done
+          echo "::error::dev health did not return 200"; exit 1

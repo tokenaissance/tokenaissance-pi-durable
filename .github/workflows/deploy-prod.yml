@@ -1,0 +1,85 @@
+name: Deploy production
+
+# Manual only. The job binds to the `production` GitHub environment, which also gives
+# a per-environment deployment history — but this repository's plan cannot enforce
+# required reviewers or wait timers, so the gate is the `confirm` input below plus a
+# human pressing Run. Configure reviewers on the environment when the plan allows.
+on:
+  workflow_dispatch:
+    inputs:
+      confirm:
+        description: 'Type "deploy" to ship the current ref to production'
+        required: true
+        type: string
+
+concurrency:
+  group: deploy-prod
+  cancel-in-progress: false
+
+jobs:
+  deploy:
+    if: inputs.confirm == 'deploy'
+    runs-on: ubuntu-latest
+    environment: production
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: pnpm/action-setup@v4
+        with:
+          version: 9
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: pnpm
+
+      - name: Install
+        run: pnpm install --frozen-lockfile
+
+      # Production's D1 id, URL and gateway settings come from the
+      # `WRANGLER_JSONC` secret, so the repository never carries them.
+      - name: Write the production deploy config
+        env:
+          WRANGLER_JSONC: ${{ secrets.WRANGLER_JSONC }}
+        run: |
+          if [ -z "$WRANGLER_JSONC" ]; then
+            echo "::error::WRANGLER_JSONC is not set"; exit 1
+          fi
+          printf '%s' "$WRANGLER_JSONC" > wrangler.jsonc
+
+      # Vite bakes VITE_* at build time; the deploy step needs them present.
+      - name: Build env
+        run: |
+          cat > .env.production <<'EOF'
+          VITE_APP_URL=https://tokenaissance-pi-durable.sakurainlab.workers.dev
+          VITE_APP_NAME=Tokenaissance
+          DATABASE_PROVIDER=d1
+          AUTH_SECRET=ci-placeholder-not-a-secret
+          EOF
+
+      - name: Types
+        run: npx tsc --noEmit -p tsconfig.json
+
+      - name: Agent tests
+        run: pnpm test:agent
+
+      - name: Build and deploy
+        run: |
+          pnpm cf:build
+          npx wrangler deploy
+        env:
+          CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+          CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
+
+      - name: Smoke test
+        run: |
+          set -e
+          base="https://tokenaissance-pi-durable.sakurainlab.workers.dev"
+          for i in $(seq 1 20); do
+            code=$(curl -s -o /dev/null -w '%{http_code}' --max-time 20 "$base/api/health" || true)
+            if [ "$code" = "200" ]; then
+              echo "health: 200"; exit 0
+            fi
+            echo "health: $code (attempt $i)"; sleep 5
+          done
+          echo "::error::production health did not return 200"; exit 1
