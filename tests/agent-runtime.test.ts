@@ -263,3 +263,24 @@ test('an assistant entry carries the usage of the response', () => {
   assert.equal(entry.usage?.totalTokens, 921);
   assert.equal(entry.usage?.costUsd, 0.0000443);
 });
+
+test('reasoning and usage survive the projection onto an assistant entry', () => {
+  const entry = toTranscriptEntry({
+    kind: 'pi.assistant',
+    model: [
+      {
+        role: 'assistant',
+        content: [
+          { type: 'thinking', thinking: 'The user wants a count.' },
+          { type: 'text', text: '1 2 3' },
+        ],
+        usage: { input: 10, output: 5, totalTokens: 15 },
+        timestamp: 1_700_000_000_000,
+      },
+    ],
+  }) as { thinking?: string; usage?: { totalTokens: number } };
+
+  // Reasoning is kept apart from the answer, so the UI can fold it away.
+  assert.equal(entry.thinking, 'The user wants a count.');
+  assert.equal(entry.usage?.totalTokens, 15);
+});

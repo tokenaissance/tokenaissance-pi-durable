@@ -57,6 +57,12 @@ export type TranscriptEntry =
       timestamp: string;
       text: string;
       toolCalls?: ToolCall[];
+      /**
+       * The model's reasoning for this response, when the provider exposes it
+       * (DeepSeek's `reasoning_content`, OpenAI's `reasoning`, Anthropic thinking).
+       * Kept separate from `text` so the UI can fold it away.
+       */
+      thinking?: string;
       /** Tokens this response cost, when the provider reported them. */
       usage?: {
         inputTokens: number;

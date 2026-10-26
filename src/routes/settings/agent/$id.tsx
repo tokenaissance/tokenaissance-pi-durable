@@ -10,6 +10,7 @@ import { useAgentStream } from '@/hooks/use-agent-stream';
 import { useTypewriter } from '@/hooks/use-typewriter';
 import { AgentMarkdown } from '@/components/agent/markdown';
 import { PromptInput } from '@/components/agent/prompt-input';
+import { Reasoning } from '@/components/agent/reasoning';
 import { ToolTrace } from '@/components/agent/tool-trace';
 import { Bubble, BubbleContent } from '@/components/ui/bubble';
 import { Message, MessageContent } from '@/components/ui/message';
@@ -133,7 +134,21 @@ function AgentSessionPage() {
                               <span>{entry.error}</span>
                             </div>
                           ) : (
-                            <AgentMarkdown text={body} />
+                            <>
+                              {entry.thinking ? (
+                                <Reasoning text={entry.thinking} />
+                              ) : null}
+                              <AgentMarkdown text={body} />
+                              {entry.usage ? (
+                                <p className="text-muted-foreground text-xs">
+                                  {entry.usage.totalTokens.toLocaleString()}{' '}
+                                  tokens
+                                  {entry.usage.costUsd
+                                    ? ` · $${entry.usage.costUsd.toFixed(4)}`
+                                    : ''}
+                                </p>
+                              ) : null}
+                            </>
                           )}
                           {calls.map((call) => (
                             <ToolTrace

@@ -52,6 +52,8 @@ const BINDING_ACCOUNT = 'binding';
 
 export interface KeylessGatewayEnv {
   readonly AI?: AiBinding;
+  /** Optional reasoning effort forwarded to the provider (e.g. `medium`). */
+  readonly AI_REASONING_EFFORT?: string;
   /** The gateway's name; it is a path segment on the binding route. */
   readonly CLOUDFLARE_GATEWAY_ID?: string;
 }
@@ -156,8 +158,14 @@ export function createKeylessGatewayModels(env: KeylessGatewayEnv): Models {
   };
 
   /** Binding calls are pre-authenticated; the adapters' placeholder auth must not leak. */
+  // Forward a reasoning effort when the deployment asks for one. The adapter
+  // sends it to the provider, which is what makes a reasoning model emit its
+  // thinking content at all; without it the stream carries only the answer.
+  const effort = env.AI_REASONING_EFFORT;
+
   const withTransport = (options: object | undefined) => ({
     ...options,
+    ...(effort ? { reasoningEffort: effort as never } : {}),
     fetch: rewrittenFetch as never,
     headers: {
       ...((options as { headers?: Record<string, string | null> })?.headers ??

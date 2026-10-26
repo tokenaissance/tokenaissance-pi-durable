@@ -65,11 +65,13 @@ export function toTranscriptEntry(entry: {
       // output arrives later as its own `tool-result` entry keyed by their id.
       const calls = assistantToolCalls(messages);
       const usage = assistantUsage(messages);
+      const thinking = assistantThinking(messages);
       return {
         kind: 'assistant',
         timestamp,
         text,
         ...(calls.length ? { toolCalls: calls } : {}),
+        ...(thinking ? { thinking } : {}),
         ...(usage ? { usage } : {}),
         ...(failure ? { error: failure } : {}),
       };
@@ -89,6 +91,25 @@ export function toTranscriptEntry(entry: {
     default:
       return { kind: 'system', timestamp, message: text };
   }
+}
+
+/** Reasoning blocks of an assistant turn, concatenated. */
+function assistantThinking(messages: unknown[]): string {
+  const parts: string[] = [];
+  for (const message of messages) {
+    const content = (message as { content?: unknown }).content;
+    if (!Array.isArray(content)) continue;
+    for (const block of content) {
+      const typed = block as { type?: unknown; thinking?: unknown };
+      // Redacted reasoning keeps its payload in `thinkingSignature`; there is
+      // nothing readable to show, so an empty string is skipped below.
+      if (typed?.type !== 'thinking') continue;
+      if (typeof typed.thinking === 'string' && typed.thinking.trim()) {
+        parts.push(typed.thinking);
+      }
+    }
+  }
+  return parts.join('\n\n');
 }
 
 /**
