@@ -3,6 +3,32 @@
 All notable changes to this deployment. Dates are the date of the deploy that
 carried the change.
 
+## [0.1.3] - 2026-10-26
+
+### Changed
+
+- **The conversation page is a reading surface.** It fills the space the shell
+  actually gives it, so the composer can no longer cover the last line of a turn;
+  the heading is the conversation's title instead of the word "Conversation"; the
+  cost closes its turn instead of sitting under the sentence; reasoning is an inline
+  disclosure rather than a full-width dashed box.
+- **A failed tool call looks failed.** The card carries `destructive` and the
+  reason — `write /workspace/hello.txt: Path escapes the session workspace` — where
+  a successful call prints `write Successfully wrote to …`. Both were the same
+  neutral chip before.
+
+### Added
+
+- Per-turn **timestamp**, **copy**, and **retry** (puts the prompt back in the
+  composer). Retry is a prefill, not a resubmit: re-sending would append a duplicate
+  user message to the record.
+
+### Fixed
+
+- Every interactive target is at least 44 px on touch, including the scroll-to-end
+  button (was 42 px) and the tool cards (were 20 px).
+- The composer keeps its Send button out from under the support bubble on a phone.
+
 ## [0.1.2] - 2026-10-26
 
 ### Added
