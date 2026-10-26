@@ -18,17 +18,16 @@ container-backed sandbox; D1 for product data; better-auth; shadcn/ui (Base UI,
 
 ## Users
 
-**(inferred)** Developers and technical operators who already have an account on a
-deployment of this product and want an agent that can act on files in a sandbox, not
-just chat. They arrive with a task ("create this file", "run this command", "explain
+**External customers**: people who buy credits and use the agent on this hosted
+product. They arrive with a task ("create this file", "run this command", "explain
 this error") and expect to read the answer while it is being produced.
 
 ## Product Purpose
 
-**(inferred)** A durable, self-hosted coding agent: one conversation per session, a
-real sandbox per user, tool calls that write and run code, and a transcript that
-survives reloads, disconnects and redeploys. Success is a user finishing a small
-piece of work without leaving the page, and being able to see what it cost.
+A hosted coding agent sold to customers: one conversation per session, a real sandbox
+per user, tool calls that write and run code, and a transcript that survives reloads,
+disconnects and redeploys. Success is a customer finishing a small piece of work
+without leaving the page, seeing what it cost, and paying for it.
 
 ## Positioning
 
@@ -52,9 +51,12 @@ conversation survives a deploy, and your sandbox survives the conversation".
 
 ## Constraints
 
-- Deleting a conversation archives it; the host offers no `sessions.delete()`
-  (docs/UPSTREAM.md), so data is retained.
-- Billing is a fixed number of credits per prompt, off by default.
+- **Deleting a conversation marks it removed and filters it out of the list.** The
+  product does not promise deletion: the rows stay in the object's own storage
+  (docs/DATA_RETENTION.md, docs/UPSTREAM.md). Copy and support answers say "removed
+  from your list", never "deleted".
+- **Billing is on by default: one credit per prompt**, 1:1. An admin can raise the
+  price; setting it to `0` makes the agent free and is an explicit choice.
 - One Durable Object per user (50 live conversations max) and one sandbox per user.
 
 ## Accessibility
@@ -64,8 +66,8 @@ reduced-motion is honoured by the reveal, disclosures carry `aria-expanded` and
 `aria-controls`, and every page has one `h1`. Still open: 44 px touch targets for the
 small action buttons, and a keyboard pass over the transcript scroller.
 
-## Open questions
+## Decisions
 
-- Is the audience internal (one team's deployment) or external (customers)?
-- Is credit charging meant to be on by default, and at what price per prompt?
-- Does the product promise data erasure? Today it cannot (docs/DATA_RETENTION.md).
+- Audience: external customers.
+- Billing: on by default, one credit per prompt.
+- Deletion: a `removed` marker filtered from the list; no erasure promise.

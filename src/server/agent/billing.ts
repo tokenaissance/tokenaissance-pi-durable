@@ -1,11 +1,12 @@
 /**
  * Credits charged per agent prompt.
  *
- * Layer: Interface Adapters. The agent spends model tokens, so it has to be able
- * to spend credits — but the template ships with signup grants off, so a deployment
- * that never configures credits would block every prompt. Hence the switch:
- * `agent_credits_per_prompt` (admin → Settings → Users → Credits) defaults to 0,
- * which means free. Set it to charge.
+ * Layer: Interface Adapters.
+ *
+ * The product is sold to external customers, so billing is on by default: one
+ * prompt costs one credit (`agent_credits_per_prompt`, admin → Settings → Users →
+ * Credits). An administrator can raise the price, and setting it to `0` makes the
+ * agent free — the latter is an explicit choice, not the fallback.
  *
  * Deliberately not token-based: settlement would need to wait for the run to
  * finish, and the DO cannot write the credit tables (modules own them). Charging a
@@ -28,7 +29,10 @@ async function creditsPerPrompt(): Promise<number> {
     string,
     string | undefined
   >;
-  const raw = Number.parseInt(String(configs.agent_credits_per_prompt ?? '0'));
+  // Unset means the product default, one credit per prompt.
+  const configured = configs.agent_credits_per_prompt;
+  if (configured === undefined) return 1;
+  const raw = Number.parseInt(String(configured));
   return Number.isFinite(raw) && raw > 0 ? raw : 0;
 }
 

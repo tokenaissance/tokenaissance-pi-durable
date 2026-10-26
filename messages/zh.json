@@ -1313,5 +1313,7 @@
   "settings.agent.delete": "删除",
   "settings.agent.delete_hint": "会话会从列表消失。记录仍留在沙箱对象里，直到宿主提供真正的删除接口。",
   "settings.agent.deleted": "会话已从列表移除",
-  "settings.agent.conversation": "对话"
+  "settings.agent.conversation": "对话",
+  "settings.agent.empty_hint": "新建一个会话，直接让它做具体的事——创建文件、执行命令、修复报错。工具在你自己的沙箱里运行。",
+  "settings.agent.untitled": "新对话"
 }

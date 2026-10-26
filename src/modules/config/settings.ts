@@ -464,7 +464,7 @@ export function getSettings(): Setting[] {
     // ─── Users / Credits ─────────────────────────────────────────────
     {
       name: 'agent_credits_per_prompt',
-      title: 'Credits per agent prompt (0 = free)',
+      title: 'Credits per agent prompt (default 1; 0 = free)',
       type: 'text',
       group: 'credit',
       tab: 'user',

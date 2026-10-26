@@ -170,7 +170,7 @@ export function AppLayout({
           )}
         >
           <div className="flex items-center gap-2 px-4">
-            <SidebarTrigger className="-ml-1" />
+            <SidebarTrigger className="-ml-1 min-h-11 min-w-11 sm:min-h-0 sm:min-w-0" />
           </div>
           <div className="flex-1" />
           {headerExtra && (

@@ -6,6 +6,7 @@
 import { useEffect, useRef } from 'react';
 import { Send, Square } from 'lucide-react';
 
+import { cn } from '@/lib/utils';
 import { m } from '@/paraglide/messages.js';
 import { buttonVariants } from '@/components/ui/button';
 
@@ -53,7 +54,10 @@ export function PromptInput({
       {running ? (
         <button
           type="button"
-          className={buttonVariants({ variant: 'outline' })}
+          className={cn(
+            buttonVariants({ variant: 'outline' }),
+            'min-h-11 sm:min-h-0'
+          )}
           onClick={onStop}
         >
           <Square className="mr-2 size-4" />
@@ -62,7 +66,7 @@ export function PromptInput({
       ) : (
         <button
           type="button"
-          className={buttonVariants()}
+          className={cn(buttonVariants(), 'min-h-11 sm:min-h-0')}
           disabled={disabled || !value.trim()}
           onClick={onSend}
         >

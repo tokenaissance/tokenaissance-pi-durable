@@ -1,8 +1,9 @@
 import { createFileRoute, useNavigate } from '@tanstack/react-router';
-import { Plus } from 'lucide-react';
+import { Bot, Plus } from 'lucide-react';
 import { toast } from 'sonner';
 
 import { Link } from '@/core/i18n/navigation';
+import { cn } from '@/lib/utils';
 import { m } from '@/paraglide/messages.js';
 import {
   useCreateAgentSession,
@@ -40,7 +41,7 @@ function AgentListPage() {
         </div>
         <button
           type="button"
-          className={buttonVariants()}
+          className={cn(buttonVariants(), 'min-h-11 sm:min-h-0')}
           disabled={create.isPending}
           onClick={() =>
             create.mutate(undefined, {
@@ -66,7 +67,11 @@ function AgentListPage() {
             <Card key={session.id}>
               <CardHeader className="flex-row items-center justify-between gap-4 space-y-0">
                 <div>
-                  <CardTitle className="text-base">{session.title}</CardTitle>
+                  <CardTitle className="text-base">
+                    {session.messageCount === 0
+                      ? m['settings.agent.untitled']()
+                      : session.title}
+                  </CardTitle>
                   <CardDescription>
                     {session.messageCount} {m['settings.agent.messages']()}
                     {session.usage
@@ -77,20 +82,20 @@ function AgentListPage() {
                 <div className="flex items-center gap-2">
                   <Link
                     href={`/agent/${session.id}`}
-                    className={buttonVariants({
-                      variant: 'outline',
-                      size: 'sm',
-                    })}
+                    className={cn(
+                      buttonVariants({ variant: 'outline', size: 'sm' }),
+                      'min-h-11 sm:min-h-0'
+                    )}
                   >
                     {m['settings.agent.open']()}
                   </Link>
                   <button
                     type="button"
                     aria-label={`${m['settings.agent.delete']()}: ${session.title}`}
-                    className={buttonVariants({
-                      variant: 'ghost',
-                      size: 'sm',
-                    })}
+                    className={cn(
+                      buttonVariants({ variant: 'ghost', size: 'sm' }),
+                      'min-h-11 sm:min-h-0'
+                    )}
                     disabled={remove.isPending}
                     onClick={async () => {
                       const ok = await confirm({
@@ -118,8 +123,30 @@ function AgentListPage() {
         </div>
       ) : (
         <Card>
-          <CardContent className="text-muted-foreground py-10 text-center text-sm">
-            {m['settings.agent.empty']()}
+          <CardContent className="flex flex-col items-center gap-3 py-14 text-center">
+            <Bot className="text-muted-foreground size-8" aria-hidden />
+            <div className="space-y-1">
+              <p className="text-sm font-medium">
+                {m['settings.agent.empty']()}
+              </p>
+              <p className="text-muted-foreground max-w-sm text-sm">
+                {m['settings.agent.empty_hint']()}
+              </p>
+            </div>
+            <button
+              type="button"
+              className={cn(buttonVariants(), 'min-h-11 sm:min-h-0')}
+              disabled={create.isPending}
+              onClick={() =>
+                create.mutate(undefined, {
+                  onSuccess: (created) =>
+                    navigate({ to: '/agent/$id', params: { id: created.id } }),
+                })
+              }
+            >
+              <Plus className="mr-2 size-4" />
+              {m['settings.agent.new']()}
+            </button>
           </CardContent>
         </Card>
       )}

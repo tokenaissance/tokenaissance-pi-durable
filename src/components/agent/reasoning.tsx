@@ -21,7 +21,7 @@ export function Reasoning({ text }: { text: string }) {
         onClick={() => setOpen((value) => !value)}
         aria-expanded={open}
         aria-controls={panelId}
-        className="text-muted-foreground hover:text-foreground focus-visible:ring-ring/50 flex w-full items-center gap-2 rounded-lg px-3 py-2 text-xs transition-colors outline-none focus-visible:ring-3"
+        className="text-muted-foreground hover:text-foreground focus-visible:ring-ring/50 flex min-h-11 w-full items-center gap-2 rounded-lg px-3 py-2 text-xs transition-colors outline-none focus-visible:ring-3 sm:min-h-0"
       >
         <ChevronRight
           className={cn('size-3.5 transition-transform', open && 'rotate-90')}
