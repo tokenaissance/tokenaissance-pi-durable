@@ -16,6 +16,11 @@
  * and handed to `env.AI.fetch`. No parsing is duplicated here; that was the
  * mistake the deleted hand-written providers made.
  *
+ * The catalog is pi-ai's generated one. It gained
+ * `workers-ai/@cf/deepseek-ai/deepseek-v4.1-flash-1017` in pi-ai 1.4.0 (56 models
+ * at 1.1.0, 58 at 1.4.0), so no local model entry is needed — a temporary one
+ * existed only while the dependency was pinned to 1.1.0.
+ *
  * Auth: the provider's `cloudflareAIGatewayAuth()` resolves only when a key,
  * account and gateway are present. A credential store answers that with a
  * placeholder key and the real gateway name, which is what materialises the
@@ -88,6 +93,17 @@ const ACCOUNT_PLACEHOLDER = '{CLOUDFLARE_ACCOUNT_ID}';
 const GATEWAY_PLACEHOLDER = '{CLOUDFLARE_GATEWAY_ID}';
 
 /**
+ * The same placeholders as they appear on the wire.
+ *
+ * The OpenAI SDK builds the request URL by resolving the baseUrl, which
+ * percent-encodes the braces: `%7BCLOUDFLARE_ACCOUNT_ID%7D`. Replacing only the
+ * literal form never matched, every URL failed the rewrite check, and the run
+ * surfaced as four "Connection error." cells with no clue why.
+ */
+const ACCOUNT_ENCODED = encodeURIComponent(ACCOUNT_PLACEHOLDER);
+const GATEWAY_ENCODED = encodeURIComponent(GATEWAY_PLACEHOLDER);
+
+/**
  * `Models` for this route.
  *
  * Built from pi-ai's own pieces rather than by wrapping its provider: the module
@@ -122,9 +138,13 @@ export function createKeylessGatewayModels(env: KeylessGatewayEnv): Models {
     // them through cloudflareStreams, which we are replacing, so fill them here.
     const resolved = raw
       .replaceAll(ACCOUNT_PLACEHOLDER, BINDING_ACCOUNT)
-      .replaceAll(GATEWAY_PLACEHOLDER, gateway);
+      .replaceAll(ACCOUNT_ENCODED, BINDING_ACCOUNT)
+      .replaceAll(GATEWAY_PLACEHOLDER, gateway)
+      .replaceAll(GATEWAY_ENCODED, gateway);
     const target = toBindingUrl(resolved, gateway);
     if (!target) {
+      // Not a gateway URL for this gateway: fail loudly rather than sending an
+      // unauthenticated request to the public endpoint.
       return Promise.reject(
         new Error(`Not an AI Gateway URL for ${gateway}: ${resolved}`)
       );

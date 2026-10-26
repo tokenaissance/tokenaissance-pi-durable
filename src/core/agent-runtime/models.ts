@@ -48,7 +48,7 @@ export const GATEWAY_PROVIDER_FLAG = 'gateway';
  * 1,048,576-token context and the `openai-completions` API.
  */
 export const GATEWAY_DEFAULT_MODEL_ID =
-  'workers-ai/@cf/deepseek-ai/deepseek-v4-flash-0731';
+  'workers-ai/@cf/deepseek-ai/deepseek-v4.1-flash-1017';
 
 /** Fallback when `AI_MODEL` is unset. Any id in the provider's catalog works. */
 export const DEFAULT_MODEL_ID = '@cf/meta/llama-3.3-70b-instruct-fp8-fast';
