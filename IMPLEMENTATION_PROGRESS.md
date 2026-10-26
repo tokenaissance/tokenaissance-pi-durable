@@ -703,3 +703,20 @@ edge 上的 binding passthrough 行为与 dev 一致。
 旧 Worker `shipany-tanstack` 已删除（`wrangler delete --name shipany-tanstack`）：
 旧域名现在返回 404，新域名 200。注意删除 Worker **不会**删除它绑定的 D1——
 `pi-durable-db` 完好，所以改名不会丢数据。
+
+### 28. 线上测试账号清理（2026-10-26）
+
+测试过程中在生产库建了三个账号，密码是公开的，已删除：
+
+```
+edge-tester@example.com / quota-tester@example.com / prod-tester@example.com
+顺序：session → account → user（避免 better-auth 孤儿行）
+结果：user / session / account 三张表均为 0 行；登录返回 401 INVALID_EMAIL_OR_PASSWORD
+```
+
+**留下的教训**：账号删了，**DO 里的数据没删**。三个用户各自的 `AgentSession`
+对象仍持有全部对话、entry 与工具输出——`wrangler d1` 够不着 DO 存储，宿主又没有
+`sessions.delete()`。已写进 `docs/UPSTREAM.md` 与 `docs/DATA_RETENTION.md`：
+"删账号"目前只是**移除登录**，不是**抹除数据**。
+
+顺带确认：`agent_credits_per_prompt` 已复位为 `0`（免费），`/api/health` 四个绑定全 true。

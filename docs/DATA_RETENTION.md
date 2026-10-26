@@ -31,10 +31,14 @@ every tool output, and a container's workspace resets with the container.
 ## What is still owed
 
 **Physical deletion.** Archiving keeps the rows (the host has no delete — see
-`docs/UPSTREAM.md`). So:
+`docs/UPSTREAM.md`). The same holds for accounts: deleting the user in D1 removes
+sign-in, and the `session`/`account` rows with it, but the user's `AgentSession`
+object keeps its `pi_*` tables. Account deletion is a sign-in removal, not an
+erasure. So:
 
 - the retention window for a _deleted_ conversation is **indefinite** today;
-- a user who asks "delete my data" cannot be fully served by this deployment;
+- a user who asks "delete my data" cannot be fully served by this deployment,
+  whether they mean one conversation or their whole account;
 - product copy must say "removed from your list", never "erased".
 
 Two ways to close it, in order of preference:

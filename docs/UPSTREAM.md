@@ -38,6 +38,18 @@ dialog says the session leaves the list and the transcript remains
 live-conversation cap (`MAX_LIVE_CONVERSATIONS`) is the only bound on growth. See
 `docs/DATA_RETENTION.md` for the store-by-store picture and the purge options.
 
+**Account deletion does not cover the object.** Deleting the user row in D1 removes
+sign-in, and the `session`/`account` rows with it — but the user's `AgentSession`
+Durable Object keeps every conversation, entry and tool output in its own SQLite.
+Observed while cleaning up the deployment's test accounts: `user`, `session` and
+`account` went to zero and sign-in answered 401, while the object's `pi_*` tables
+were untouched, because `wrangler d1` cannot reach Durable Object storage and the
+host has no delete.
+
+So "delete my account" is currently a **sign-in removal, not a data erasure**. If a
+compliance requirement says otherwise, this deployment cannot meet it until one of
+the two purge paths in `docs/DATA_RETENTION.md` exists.
+
 **What would let us retire the workaround**
 
 ```ts
