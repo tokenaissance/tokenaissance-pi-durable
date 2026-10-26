@@ -10,7 +10,17 @@ import { useAgentStream } from '@/hooks/use-agent-stream';
 import { useTypewriter } from '@/hooks/use-typewriter';
 import { AgentMarkdown } from '@/components/agent/markdown';
 import { PromptInput } from '@/components/agent/prompt-input';
-import { ToolCallCard, type ToolCallView } from '@/components/agent/tool-call';
+import { ToolTrace, type ToolCallView } from '@/components/agent/tool-trace';
+import { Bubble, BubbleContent } from '@/components/ui/bubble';
+import { Message, MessageContent } from '@/components/ui/message';
+import {
+  MessageScroller,
+  MessageScrollerButton,
+  MessageScrollerContent,
+  MessageScrollerItem,
+  MessageScrollerProvider,
+  MessageScrollerViewport,
+} from '@/components/ui/message-scroller';
 
 function AgentSessionPage() {
   const { id } = Route.useParams();
@@ -19,7 +29,6 @@ function AgentSessionPage() {
   const abort = useAbortSession();
   const [text, setText] = useState('');
   const [limitHit, setLimitHit] = useState(false);
-  const scrollerRef = useRef<HTMLDivElement>(null);
 
   // 1. The stream is the only writer of the transcript after mount.
   useAgentStream({
@@ -29,8 +38,8 @@ function AgentSessionPage() {
 
   const running = Boolean(view.live) || submit.isPending;
 
-  // A rejected submit (quota, auth, a dead object) must say so: without this the
-  // composer clears the text and nothing appears to happen.
+  // 2. A rejected submit (quota, auth, a dead object) must say so: without this
+  //    the composer clears the text and nothing appears to happen.
   useEffect(() => {
     if (submit.error) toast.error(submit.error.message);
   }, [submit.error]);
@@ -38,10 +47,9 @@ function AgentSessionPage() {
     if (abort.error) toast.error(abort.error.message);
   }, [abort.error]);
 
-  // 2. Pair each tool result with the call that produced it. The transcript
-  //    carries the request on the assistant entry (`toolCalls`, no id) and the
-  //    output on a `tool-result` entry keyed by call id, so the two are matched
-  //    in order: a result settles the oldest unpaired call.
+  // 3. Pair each tool result with the call that produced it: the request lives on
+  //    the assistant entry (`toolCalls`), the output on its own entry, matched in
+  //    order because a result settles the oldest unpaired call.
   const toolsByIndex = useMemo(() => {
     let pending: ToolCallView[] = [];
     let index = 0;
@@ -69,9 +77,9 @@ function AgentSessionPage() {
     });
   }, [view.entries]);
 
-  // 3. A whole-message provider commits the answer in one batch, so the
-  //    typewriter also has to smooth the newest committed entry — not just the
-  //    live text, which never appears in that case.
+  // 4. A whole-message provider commits the answer in one batch, so the reveal
+  //    also has to smooth the newest committed entry — not just `live`, which
+  //    never appears in that case. History renders whole.
   const lastAssistantText = useMemo(() => {
     for (let i = view.entries.length - 1; i >= 0; i -= 1) {
       const entry = view.entries[i];
@@ -81,16 +89,7 @@ function AgentSessionPage() {
     return '';
   }, [view.entries]);
   const revealed = useTypewriter(view.live || lastAssistantText);
-  // Entries that were already there when the page opened must render whole; only
-  // a response that lands while we watch gets the reveal.
   const mountedAt = useRef(Date.now()).current;
-
-  // 4. Follow the newest content, the way a chat transcript should.
-  useEffect(() => {
-    const node = scrollerRef.current;
-    if (!node) return;
-    node.scrollTop = node.scrollHeight;
-  }, [view.entries.length, revealed.length]);
 
   const send = () => {
     const prompt = text.trim();
@@ -107,59 +106,84 @@ function AgentSessionPage() {
         </p>
       ) : null}
 
-      <div ref={scrollerRef} className="flex-1 overflow-y-auto pr-1">
-        <div className="mx-auto max-w-3xl space-y-5 py-4">
-          {view.entries.length === 0 && !view.live ? (
-            <p className="text-muted-foreground py-16 text-center text-sm">
-              {m['settings.agent.placeholder']()}
-            </p>
-          ) : null}
+      <MessageScrollerProvider>
+        <MessageScroller className="min-h-0 flex-1">
+          <MessageScrollerViewport>
+            <MessageScrollerContent className="mx-auto w-full max-w-3xl py-4">
+              {view.entries.length === 0 && !view.live ? (
+                <p className="text-muted-foreground py-16 text-center text-sm">
+                  {m['settings.agent.placeholder']()}
+                </p>
+              ) : null}
 
-          {view.entries.map((entry, index) => {
-            const key = `${entry.kind}-${entry.timestamp}-${index}`;
+              {view.entries.map((entry, index) => {
+                const key = `${entry.kind}-${entry.timestamp}-${index}`;
 
-            if (entry.kind === 'user') {
-              return (
-                <div key={key} className="flex justify-end">
-                  <div className="bg-primary text-primary-foreground max-w-[85%] rounded-2xl px-4 py-2 text-sm whitespace-pre-wrap">
-                    {entry.text}
-                  </div>
-                </div>
-              );
-            }
+                if (entry.kind === 'user') {
+                  return (
+                    <MessageScrollerItem key={key} messageId={key} scrollAnchor>
+                      <Message align="end">
+                        <MessageContent>
+                          <Bubble align="end">
+                            <BubbleContent>{entry.text}</BubbleContent>
+                          </Bubble>
+                        </MessageContent>
+                      </Message>
+                    </MessageScrollerItem>
+                  );
+                }
 
-            if (entry.kind === 'assistant') {
-              const isLast = index === view.entries.length - 1;
-              const arrivedLive =
-                Date.parse(entry.timestamp) >= mountedAt - 2000;
-              const body =
-                isLast && arrivedLive && !view.live ? revealed : entry.text;
-              return (
-                <div key={key} className="space-y-2">
-                  {entry.error ? (
-                    <div className="border-destructive/40 bg-destructive/10 text-destructive flex items-start gap-2 rounded-lg border px-3 py-2 text-sm">
-                      <TriangleAlert className="mt-0.5 size-4 shrink-0" />
-                      <span>{entry.error}</span>
-                    </div>
-                  ) : (
-                    <AgentMarkdown text={body} />
-                  )}
-                </div>
-              );
-            }
+                if (entry.kind === 'assistant') {
+                  const isLast = index === view.entries.length - 1;
+                  const arrivedLive =
+                    Date.parse(entry.timestamp) >= mountedAt - 2000;
+                  const body =
+                    isLast && arrivedLive && !view.live ? revealed : entry.text;
+                  return (
+                    <MessageScrollerItem key={key} messageId={key}>
+                      <Message>
+                        <MessageContent>
+                          {entry.error ? (
+                            <div className="border-destructive/40 bg-destructive/10 text-destructive flex items-start gap-2 rounded-lg border px-3 py-2 text-sm">
+                              <TriangleAlert className="mt-0.5 size-4 shrink-0" />
+                              <span>{entry.error}</span>
+                            </div>
+                          ) : (
+                            <AgentMarkdown text={body} />
+                          )}
+                        </MessageContent>
+                      </Message>
+                    </MessageScrollerItem>
+                  );
+                }
 
-            if (entry.kind === 'tool-result') {
-              const call = toolsByIndex[index];
-              if (!call) return null;
-              return <ToolCallCard key={key} call={call} />;
-            }
+                if (entry.kind === 'tool-result') {
+                  const call = toolsByIndex[index];
+                  if (!call) return null;
+                  return (
+                    <MessageScrollerItem key={key} messageId={key}>
+                      <ToolTrace call={call} />
+                    </MessageScrollerItem>
+                  );
+                }
 
-            return null;
-          })}
+                return null;
+              })}
 
-          {view.live ? <AgentMarkdown text={revealed} /> : null}
-        </div>
-      </div>
+              {view.live ? (
+                <MessageScrollerItem messageId="live">
+                  <Message>
+                    <MessageContent>
+                      <AgentMarkdown text={revealed} />
+                    </MessageContent>
+                  </Message>
+                </MessageScrollerItem>
+              ) : null}
+            </MessageScrollerContent>
+          </MessageScrollerViewport>
+          <MessageScrollerButton />
+        </MessageScroller>
+      </MessageScrollerProvider>
 
       <PromptInput
         value={text}
