@@ -1,0 +1,66 @@
+export const meta = {
+  title: 'Why the conversation lives in a Durable Object',
+  description:
+    'A streaming chat is easy. Keeping the work alive across a reload, a dropped connection and a deploy is the part that needs a place to live — here is what that buys, and what it costs.',
+  created_at: '2026-10-26',
+  author_name: 'Tokenaissance Team',
+  author_image: '/logo.svg',
+};
+
+A chat UI is a loop: send text, stream tokens, render them. It takes an afternoon and
+breaks the first time the tab reloads mid-answer.
+
+Tokenaissance puts the conversation in a **Durable Object** — one per user, on
+Cloudflare — and the browser becomes a viewer. That single decision is behind most of
+what feels different about the product.
+
+## What the object owns
+
+```
+conversation ── title, message count, tokens, cost
+transcript  ── user / assistant / tool-result entries
+run state   ── is a turn in flight, which tool is running
+sandbox     ── the container with your files
+```
+
+The browser holds none of it. Reload the page and a **snapshot** arrives: the entries,
+the in-flight run, the partial answer. Nothing is replayed, nothing is re-sent.
+
+## The stream is events, not text
+
+The client subscribes to a stream of frames, not a firehose of characters:
+
+| Frame                  | What the UI does                                   |
+| ---------------------- | -------------------------------------------------- |
+| `snapshot`             | Replace the transcript, restore `running`          |
+| `message_end`          | Commit an assistant turn (text, tool calls, usage) |
+| `tool_execution_start` | Show the tool card **as running**                  |
+| `tool_execution_end`   | Attach the result to that same card                |
+| `usage_changed`        | Update the cost on the turn                        |
+| `run_end`              | Clear the live text, hide Stop                     |
+
+Two things this fixes that a token stream cannot:
+
+- **Stop stays where it belongs.** It is driven by the host's `run_start` / `run_end`,
+  not by "did my fetch return yet" — so it does not vanish the moment the request is
+  accepted.
+- **A tool call is visible while it runs.** The card is rendered from the assistant
+  entry that carries the call, and the result is attached by call id when it lands.
+
+## What it costs
+
+Hosted state is not free, and it is honest to say where the edges are:
+
+- **One object per user.** Sessions and the sandbox belong to that object, so a user's
+  conversations are capped (50 live) rather than unbounded.
+- **Data outlives the button.** "Remove" marks a session removed and filters the list;
+  the object keeps the rows. We do not describe that as deletion.
+- **The object is not a database you can query.** Cross-user reporting reads D1, not
+  the objects; the object is the runtime, not the warehouse.
+
+## What it buys
+
+The work survives the things that normally kill it: a refresh, a dropped connection, a
+deploy that rolls the Worker while a tool is mid-run. You come back and the transcript
+is there, the run is where it was, and the cost is still attached to the answer that
+produced it.
