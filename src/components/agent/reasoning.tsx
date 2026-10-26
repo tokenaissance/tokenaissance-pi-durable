@@ -15,13 +15,15 @@ export function Reasoning({ text }: { text: string }) {
   const words = text.trim().split(/\s+/).length;
 
   return (
-    <div className="border-border/60 rounded-lg border border-dashed">
+    // A full-width dashed box per turn read as an empty form field and drew three
+    // horizontal rules down the transcript; the disclosure is now an inline line.
+    <div>
       <button
         type="button"
         onClick={() => setOpen((value) => !value)}
         aria-expanded={open}
         aria-controls={panelId}
-        className="text-muted-foreground hover:text-foreground focus-visible:ring-ring/50 flex min-h-11 w-full items-center gap-2 rounded-lg px-3 py-2 text-xs transition-colors outline-none focus-visible:ring-3 sm:min-h-0"
+        className="text-muted-foreground hover:text-foreground focus-visible:ring-ring/50 -ml-1 flex min-h-11 items-center gap-1.5 rounded-md px-1 text-xs transition-colors outline-none focus-visible:ring-3 sm:min-h-0"
       >
         <ChevronRight
           className={cn('size-3.5 transition-transform', open && 'rotate-90')}
@@ -33,7 +35,7 @@ export function Reasoning({ text }: { text: string }) {
       {open ? (
         <div
           id={panelId}
-          className="text-muted-foreground max-h-72 overflow-auto border-t px-3 py-2 text-xs whitespace-pre-wrap"
+          className="border-border/60 text-muted-foreground mt-1 max-h-72 overflow-auto border-s ps-3 text-xs whitespace-pre-wrap"
         >
           {text}
         </div>

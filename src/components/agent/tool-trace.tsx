@@ -61,18 +61,61 @@ function CodeView({
   );
 }
 
+/**
+ * How a failed call reads in one line.
+ *
+ * The tool layer reports failures by throwing, and the string that reaches the
+ * transcript starts with the error (`Error: …`, `Command exited with code 1`) or
+ * says the write was rejected. The card used to render the same neutral chip for
+ * both outcomes, so a rejected write was invisible until you opened it — these
+ * two regexes are the whole contract, kept in one place.
+ */
+const FAILED =
+  /\[error\]|^(error|rejected)\b|\bcommand exited with code [1-9]/i;
+
+/**
+ * The first line of a result, trimmed to what fits on the chip.
+ *
+ * Two shapes reach this: a plain string (`Successfully wrote to …`), and the
+ * harness envelope — `<harness>` wrapping an `[error]` line — or shell output that
+ * opens with the working directory and separates sections with `---`. Both are
+ * stripped so the chip shows the outcome, not the envelope.
+ */
+function summarize(result: string): string | undefined {
+  const lines = result
+    .replace(/<\/?harness>/g, '')
+    .split('\n')
+    .map((line) => line.trim())
+    .filter((line) => line && line !== '---')
+    // A bare absolute path is the working directory the harness prints first.
+    .filter((line) => !/^\/[\w./-]+$/.test(line));
+  const first = lines[0];
+  if (!first) return undefined;
+  const text = first.replace(/^\[error\]\s*/, '');
+  return text.length > 64 ? `${text.slice(0, 63)}…` : text;
+}
+
 export function ToolTrace({ call }: { call: ToolCallView }) {
   const running = call.result === undefined;
+  const failed = !running && FAILED.test(call.result ?? '');
+  const summary = running ? undefined : summarize(call.result ?? '');
 
   return (
     <Trace>
       <TraceCollapsible>
-        <TraceCollapsibleTrigger>
-          <TraceLine status={running ? 'running' : undefined}>
+        <TraceCollapsibleTrigger className="min-h-11 sm:min-h-0">
+          <TraceLine
+            status={running ? 'running' : failed ? 'error' : undefined}
+          >
             <TraceIcon>
               <TerminalIcon />
             </TraceIcon>
-            <TraceTitle>{call.name}</TraceTitle>
+            <TraceTitle className="shrink-0">{call.name}</TraceTitle>
+            {summary ? (
+              <span className="text-muted-foreground max-w-[42ch] truncate text-xs">
+                {summary}
+              </span>
+            ) : null}
           </TraceLine>
         </TraceCollapsibleTrigger>
         <TraceCollapsibleContent>

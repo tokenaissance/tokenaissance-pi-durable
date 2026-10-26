@@ -1317,5 +1317,6 @@
   "settings.agent.empty_hint": "Start one and ask for something concrete — create a file, run a command, fix an error. Tools run in your own sandbox.",
   "settings.agent.untitled": "New conversation",
   "settings.agent.insufficient": "You are out of credits. One prompt costs one credit.",
-  "settings.agent.buy_credits": "Buy credits"
+  "settings.agent.buy_credits": "Buy credits",
+  "settings.agent.tool_failed": "failed"
 }

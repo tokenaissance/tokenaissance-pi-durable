@@ -8,6 +8,7 @@ import { cn } from '@/lib/utils';
 import { m } from '@/paraglide/messages.js';
 import { useAbortSession, useSubmitPrompt } from '@/hooks/use-agent-mutations';
 import { useAgentView } from '@/hooks/use-agent-session';
+import { useAgentSessions } from '@/hooks/use-agent-sessions';
 import { useAgentStream } from '@/hooks/use-agent-stream';
 import { useTypewriter } from '@/hooks/use-typewriter';
 import { AgentMarkdown } from '@/components/agent/markdown';
@@ -29,6 +30,12 @@ import {
 function AgentSessionPage() {
   const { id } = Route.useParams();
   const view = useAgentView(id);
+  const sessions = useAgentSessions();
+  // The page is named after the conversation, not after its type: "Conversation"
+  // told the reader nothing and sat at the same weight as the back link.
+  const title =
+    sessions.data?.find((session) => session.id === id)?.title ??
+    m['settings.agent.conversation']();
   const submit = useSubmitPrompt();
   const abort = useAbortSession();
   const [text, setText] = useState('');
@@ -95,19 +102,19 @@ function AgentSessionPage() {
   };
 
   return (
-    <div className="flex h-[calc(100vh-12rem)] flex-col gap-3">
-      <div className="flex items-center gap-3">
+    // The shell gives `main` the space under a 3.5rem header; filling exactly that
+    // is what stops the composer from covering the last line of the transcript.
+    <div className="mx-auto flex h-[calc(100dvh-3.5rem)] w-full flex-col">
+      <header className="flex shrink-0 items-center gap-1 px-3 py-2">
         <Link
           href="/agent"
-          className="text-muted-foreground hover:text-foreground focus-visible:ring-ring/50 inline-flex items-center gap-1 rounded text-sm transition-colors outline-none focus-visible:ring-3"
+          aria-label={m['settings.agent.title']()}
+          className="text-muted-foreground hover:text-foreground focus-visible:ring-ring/50 inline-flex size-11 shrink-0 items-center justify-center rounded-md transition-colors outline-none focus-visible:ring-3 sm:size-8"
         >
           <ArrowLeft className="size-4" />
-          {m['settings.agent.title']()}
         </Link>
-        <h1 className="truncate text-sm font-medium">
-          {m['settings.agent.conversation']()}
-        </h1>
-      </div>
+        <h1 className="min-w-0 truncate text-base font-medium">{title}</h1>
+      </header>
       {needsCredits ? (
         <div className="border-border bg-muted/40 flex flex-wrap items-center gap-3 rounded-lg border px-3 py-2 text-sm">
           <span>{m['settings.agent.insufficient']()}</span>
@@ -132,7 +139,7 @@ function AgentSessionPage() {
       <MessageScrollerProvider>
         <MessageScroller className="min-h-0 flex-1">
           <MessageScrollerViewport>
-            <MessageScrollerContent className="mx-auto w-full max-w-3xl py-4">
+            <MessageScrollerContent className="mx-auto w-full max-w-3xl px-4 pb-16">
               {view.entries.length === 0 && !view.live ? (
                 <p className="text-muted-foreground py-16 text-center text-sm">
                   {m['settings.agent.placeholder']()}
@@ -178,15 +185,6 @@ function AgentSessionPage() {
                                 <Reasoning text={entry.thinking} />
                               ) : null}
                               <AgentMarkdown text={body} />
-                              {entry.usage ? (
-                                <p className="text-muted-foreground text-xs">
-                                  {entry.usage.totalTokens.toLocaleString()}{' '}
-                                  tokens
-                                  {entry.usage.costUsd
-                                    ? ` · $${entry.usage.costUsd.toFixed(4)}`
-                                    : ''}
-                                </p>
-                              ) : null}
                             </>
                           )}
                           {calls.map((call) => (
@@ -204,6 +202,17 @@ function AgentSessionPage() {
                               }}
                             />
                           ))}
+                          {/* The turn's price closes the turn: it used to sit
+                              between the sentence and the tool card, where it
+                              read as the price of that sentence. */}
+                          {entry.usage ? (
+                            <p className="text-muted-foreground pt-1 text-xs tabular-nums">
+                              {entry.usage.totalTokens.toLocaleString()} tokens
+                              {entry.usage.costUsd
+                                ? ` · $${entry.usage.costUsd.toFixed(4)}`
+                                : ''}
+                            </p>
+                          ) : null}
                         </MessageContent>
                       </Message>
                     </MessageScrollerItem>
@@ -227,18 +236,24 @@ function AgentSessionPage() {
               ) : null}
             </MessageScrollerContent>
           </MessageScrollerViewport>
-          <MessageScrollerButton />
+          <MessageScrollerButton className="inset-s-auto end-4 min-h-11 min-w-11 translate-x-0 sm:size-8 sm:min-h-0 sm:min-w-0" />
         </MessageScroller>
       </MessageScrollerProvider>
 
-      <PromptInput
-        value={text}
-        onChange={setText}
-        onSend={send}
-        onStop={() => abort.mutate({ sessionId: id })}
-        running={running}
-        disabled={submit.isPending}
-      />
+      <div className="bg-background shrink-0 border-t px-3 py-3">
+        {/* The support bubble is fixed to the viewport's bottom-right corner; keep
+            the composer's own controls out from under it on a phone. */}
+        <div className="mx-auto w-full max-w-3xl pe-16 sm:pe-0">
+          <PromptInput
+            value={text}
+            onChange={setText}
+            onSend={send}
+            onStop={() => abort.mutate({ sessionId: id })}
+            running={running}
+            disabled={submit.isPending}
+          />
+        </div>
+      </div>
     </div>
   );
 }
