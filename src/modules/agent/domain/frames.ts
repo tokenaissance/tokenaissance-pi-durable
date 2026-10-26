@@ -6,7 +6,7 @@
  * events the same way. One function means the two never drift.
  */
 
-import type { StreamFrame, TranscriptEntry } from './session';
+import type { StreamFrame, ToolCall, TranscriptEntry } from './session';
 
 /** What the conversation view holds: committed entries plus in-flight text. */
 export interface AgentView {
@@ -53,10 +53,14 @@ export function toTranscriptEntry(entry: {
       return { kind: 'user', timestamp, text };
     case 'pi.assistant': {
       const failure = assistantError(messages);
+      // The tool requests live in the message content as `toolCall` blocks; the
+      // output arrives later as its own `tool-result` entry keyed by their id.
+      const calls = assistantToolCalls(messages);
       return {
         kind: 'assistant',
         timestamp,
         text,
+        ...(calls.length ? { toolCalls: calls } : {}),
         ...(failure ? { error: failure } : {}),
       };
     }
@@ -75,6 +79,34 @@ export function toTranscriptEntry(entry: {
     default:
       return { kind: 'system', timestamp, message: text };
   }
+}
+
+/** Tool requests of an assistant turn, in the order the model made them. */
+function assistantToolCalls(messages: unknown[]): ToolCall[] {
+  const calls: ToolCall[] = [];
+  for (const message of messages) {
+    const content = (message as { content?: unknown }).content;
+    if (!Array.isArray(content)) continue;
+    for (const block of content) {
+      const typed = block as {
+        type?: unknown;
+        id?: unknown;
+        name?: unknown;
+        arguments?: unknown;
+      };
+      if (typed?.type !== 'toolCall' || typeof typed.name !== 'string')
+        continue;
+      calls.push({
+        id: typeof typed.id === 'string' ? typed.id : `call_${calls.length}`,
+        name: typed.name,
+        arguments:
+          typed.arguments && typeof typed.arguments === 'object'
+            ? (typed.arguments as Record<string, unknown>)
+            : {},
+      });
+    }
+  }
+  return calls;
 }
 
 /** One pi-ai message → its text: a string content, or its text blocks. */

@@ -87,14 +87,15 @@ export type TranscriptEntry =
     };
 
 /**
- * ToolCall: Model requests tool execution
+ * ToolCall: the model asking for a tool run.
  *
- * Fields match pi-durable model response format (DESIGN.md §8.2).
- * operationId used for idempotent retry.
+ * Matches pi-ai's `toolCall` content block. `id` is what pairs the request with
+ * the `tool-result` entry (which carries `toolCallId`); without it the UI can
+ * only show an anonymous output blob.
  */
 export interface ToolCall {
-  operationId: string; // Idempotent key
-  toolName: string; // 'bash', 'read', 'write'
+  id: string;
+  name: string; // 'bash', 'read', 'write', 'edit'
   arguments: Record<string, unknown>;
 }
 

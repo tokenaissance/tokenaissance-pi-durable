@@ -1,0 +1,75 @@
+// Composer for one conversation.
+//
+// Enter sends, Shift+Enter breaks the line, and the box grows with the text —
+// the behaviour a chat composer is expected to have. `running` decides whether
+// Stop is offered, so the two buttons are never shown at once.
+import { useEffect, useRef } from 'react';
+import { Send, Square } from 'lucide-react';
+
+import { m } from '@/paraglide/messages.js';
+import { buttonVariants } from '@/components/ui/button';
+
+export function PromptInput({
+  value,
+  onChange,
+  onSend,
+  onStop,
+  running,
+  disabled,
+}: {
+  value: string;
+  onChange: (next: string) => void;
+  onSend: () => void;
+  onStop: () => void;
+  running: boolean;
+  disabled?: boolean;
+}) {
+  const ref = useRef<HTMLTextAreaElement>(null);
+
+  // Grow to fit, up to a limit so a long paste does not swallow the transcript.
+  useEffect(() => {
+    const node = ref.current;
+    if (!node) return;
+    node.style.height = 'auto';
+    node.style.height = `${Math.min(node.scrollHeight, 200)}px`;
+  }, [value]);
+
+  return (
+    <div className="flex items-end gap-2">
+      <textarea
+        ref={ref}
+        value={value}
+        onChange={(event) => onChange(event.target.value)}
+        onKeyDown={(event) => {
+          if (event.key === 'Enter' && !event.shiftKey) {
+            event.preventDefault();
+            if (!running) onSend();
+          }
+        }}
+        rows={1}
+        placeholder={m['settings.agent.placeholder']()}
+        className="bg-background max-h-[200px] flex-1 resize-none rounded-lg border px-3 py-2 text-sm"
+      />
+      {running ? (
+        <button
+          type="button"
+          className={buttonVariants({ variant: 'outline' })}
+          onClick={onStop}
+        >
+          <Square className="mr-2 size-4" />
+          {m['settings.agent.stop']()}
+        </button>
+      ) : (
+        <button
+          type="button"
+          className={buttonVariants()}
+          disabled={disabled || !value.trim()}
+          onClick={onSend}
+        >
+          <Send className="mr-2 size-4" />
+          {m['settings.agent.send']()}
+        </button>
+      )}
+    </div>
+  );
+}

@@ -198,3 +198,29 @@ test('a denied claim answers 429 with retry-after, like the template limiter', a
   // A fractional or zero wait still produces a positive header.
   assert.equal(quotaResponse(0.2).headers.get('retry-after'), '1');
 });
+
+test('an assistant entry carries its tool calls, with the id that pairs the result', () => {
+  const entry = toTranscriptEntry({
+    kind: 'pi.assistant',
+    model: [
+      {
+        role: 'assistant',
+        content: [
+          { type: 'text', text: 'On it.' },
+          {
+            type: 'toolCall',
+            id: 'call-1',
+            name: 'write',
+            arguments: { path: 'a.txt', content: 'hi' },
+          },
+        ],
+        timestamp: 1_700_000_000_000,
+      },
+    ],
+  }) as { toolCalls?: Array<{ id: string; name: string }> };
+
+  assert.deepEqual(
+    entry.toolCalls?.map((call) => [call.id, call.name]),
+    [['call-1', 'write']]
+  );
+});

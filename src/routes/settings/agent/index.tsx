@@ -1,4 +1,4 @@
-import { createFileRoute } from '@tanstack/react-router';
+import { createFileRoute, useNavigate } from '@tanstack/react-router';
 import { Plus } from 'lucide-react';
 
 import { Link } from '@/core/i18n/navigation';
@@ -17,6 +17,7 @@ import {
 function AgentListPage() {
   const sessions = useAgentSessions();
   const create = useCreateAgentSession();
+  const navigate = useNavigate();
 
   return (
     <div className="space-y-6">
@@ -33,7 +34,18 @@ function AgentListPage() {
           type="button"
           className={buttonVariants()}
           disabled={create.isPending}
-          onClick={() => create.mutate()}
+          onClick={() =>
+            create.mutate(undefined, {
+              // Land in the new conversation: the list would otherwise sort an
+              // empty session last and leave the click looking like nothing
+              // happened.
+              onSuccess: (created) =>
+                navigate({
+                  to: '/settings/agent/$id',
+                  params: { id: created.id },
+                }),
+            })
+          }
         >
           <Plus className="mr-2 size-4" />
           {m['settings.agent.new']()}
