@@ -249,6 +249,12 @@ export class AgentSession extends DurableObject<Env> {
       operationId: input.operationId,
       whenBusy: input.whenBusy,
     });
+    // Settle when *this run* ends, not when a spectator happens to be watching:
+    // the earlier hook lived in `watch()`, so a prompt submitted through the API
+    // (or with the tab closed) was never charged.
+    (this.ctx as unknown as { waitUntil(p: Promise<unknown>): void }).waitUntil(
+      this.settleWhenDone(input.sessionId, receipt.operationId)
+    );
     return { accepted: receipt.accepted, operationId: receipt.operationId };
   }
 
@@ -308,6 +314,67 @@ export class AgentSession extends DurableObject<Env> {
    * Encoding to SSE text keeps the route a pure pipe, which is what the design
    * drawing calls the adapter.
    */
+  /**
+   * Wait for the session to go idle, then settle.
+   *
+   * `wait()` resolves when the current turn finishes, which is exactly when the
+   * assistant entry carrying usage is committed. No stream subscription is
+   * involved, so this works for an API client and for a closed tab.
+   */
+  private async settleWhenDone(
+    sessionId: string,
+    operationId: string
+  ): Promise<void> {
+    try {
+      await this.harness.session(sessionId).wait(operationId);
+    } catch {
+      // A failed run still spent tokens; settle on what the transcript shows.
+    }
+    await this.settleRun(sessionId);
+    await this.ctx.storage.put(`settled-op:${operationId}`, Date.now());
+  }
+
+  /**
+   * Charge the tokens a finished run actually spent.
+   *
+   * Credits are reserved per prompt at submit time; the difference between the
+   * reservation and the real cost is settled here, when the run ends and the
+   * assistant entry with its usage is committed.
+   *
+   * Idempotent by construction: the watermark is the conversation's total token
+   * count, so a second `run_end` (a reconnect replays events) finds a zero delta.
+   * The DO cannot write the credit tables — modules own them — so it calls the
+   * Worker back over a self service binding with a shared secret.
+   */
+  private async settleRun(sessionId: string): Promise<void> {
+    const self = this.env.SELF;
+    const secret = this.env.AGENT_SETTLE_SECRET;
+    if (!self || !secret) return;
+
+    const records = await this.harness.messages({ session: sessionId });
+    const total = usageOfEntries(records.map(toTranscriptEntry)).totalTokens;
+    const key = `settled:${sessionId}`;
+    const settled = (await this.ctx.storage.get<number>(key)) ?? 0;
+    const delta = total - settled;
+    if (delta <= 0) return;
+    await this.ctx.storage.put(key, total);
+
+    const userId = this.ctx.id.name ?? 'default';
+    // `DurableObjectState.waitUntil` exists at runtime; the bundled type omits it.
+    (this.ctx as unknown as { waitUntil(p: Promise<unknown>): void }).waitUntil(
+      self
+        .fetch('https://settle.internal/api/agent/settle', {
+          method: 'POST',
+          headers: {
+            'content-type': 'application/json',
+            'x-agent-settle': secret,
+          },
+          body: JSON.stringify({ userId, sessionId, tokens: delta }),
+        })
+        .catch(() => {})
+    );
+  }
+
   async watch(sessionId: string): Promise<ReadableStream<Uint8Array>> {
     const events = await this.harness.session(sessionId).events();
     const encoder = new TextEncoder();
@@ -356,6 +423,9 @@ export class AgentSession extends DurableObject<Env> {
         });
 
         void events.start(async (batch) => {
+          if (batch.some((event) => event.type === 'run_end')) {
+            void this.settleRun(sessionId);
+          }
           push({
             kind: 'batch',
             data: batch.map((event) => ({

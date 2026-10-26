@@ -205,6 +205,34 @@ inactivity timeout is 10 minutes, or start a new conversation as a different acc
 to get a fresh container. Symptom of a stale one: `curl` fails with
 `Resolving timed out`, `0600`-style codes, or "network is unreachable".
 
+## 3b-2. Token settlement
+
+A prompt reserves one credit; the rest is settled when its run ends, on the tokens the
+run actually spent:
+
+```
+submit → reserve 1 credit
+run ends → AgentSession.settleRun()
+           tokens since the last settlement × agent_credits_per_1k_tokens, rounded up
+           → POST /api/agent/settle (self binding + AGENT_SETTLE_SECRET)
+           → consume the difference
+```
+
+Why the callback exists: the Durable Object cannot write the credit tables (modules
+own them), so it asks the Worker's own request path to do it. The secret stops a
+browser from calling the endpoint and paying nothing.
+
+- **Rate**: `agent_credits_per_1k_tokens` in the config table (default 1). A 1,511-token
+  run costs 2 credits; a 1,000-token run costs 1.
+- **Idempotent**: the watermark is the conversation's total token count, so a
+  reconnect or a replayed `run_end` finds a zero delta.
+- **No spectator needed**: settlement is driven by `submit()` awaiting the operation,
+  not by someone watching the stream — an API client or a closed tab still pays.
+- **Shortfall**: a run whose balance cannot cover the remainder is charged what is
+  left and recorded as an `agent_tokens_shortfall` event. The answer is not revoked.
+- **Required**: an `AGENT_SETTLE_SECRET` secret, and the `SELF` service binding in the
+  deploy config. Without either, settlement is skipped (the reservation still applies).
+
 ## 3c. Browser Rendering (the `fetch_url` tool)
 
 Declared as a binding, not a token:

@@ -464,7 +464,16 @@ export function getSettings(): Setting[] {
     // ─── Users / Credits ─────────────────────────────────────────────
     {
       name: 'agent_credits_per_prompt',
-      title: 'Credits per agent prompt (default 1; 0 = free)',
+      title: 'Credits reserved per agent prompt (default 1; 0 = free)',
+      type: 'text',
+      group: 'credit',
+      tab: 'user',
+    },
+    // Settled when a run ends, on the tokens it actually spent. The reservation
+    // above covers the first credit, so a short answer costs what it did before.
+    {
+      name: 'agent_credits_per_1k_tokens',
+      title: 'Credits per 1,000 agent tokens (default 1)',
       type: 'text',
       group: 'credit',
       tab: 'user',

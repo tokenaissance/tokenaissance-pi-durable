@@ -55,6 +55,16 @@ export interface AgentSessionEnv extends SandboxEnv {
    * binding instead of storing an API token. Absent when the deployment does not
    * declare it, and the tool then explains that instead of failing obscurely.
    */
+  /**
+   * The Worker itself, bound as a service so the Durable Object can ask the
+   * request path to write the credit tables (modules own them; the object cannot).
+   */
+  readonly SELF?: {
+    fetch(input: string | Request, init?: RequestInit): Promise<Response>;
+  };
+  /** Shared secret for the self-binding settlement call. */
+  readonly AGENT_SETTLE_SECRET?: string;
+
   readonly BROWSER?: {
     launch?(options?: unknown): Promise<{
       sessionId: string;

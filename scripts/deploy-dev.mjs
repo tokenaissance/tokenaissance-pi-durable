@@ -44,6 +44,11 @@ baked.vars = { ...baked.vars, ...dev.vars };
 baked.d1_databases = dev.d1_databases;
 // Without this the dev build inherits production's custom domain and takes it over.
 baked.routes = dev.routes;
+// Bindings that name a resource: leaving these from the production build pointed
+// dev's self-binding at the production Worker (and would quietly settle credits
+// in the wrong environment).
+baked.services = dev.services;
+baked.browser = dev.browser;
 writeFileSync(generated, JSON.stringify(baked, null, 2));
 
 console.log(`· deploying ${dev.name}`);

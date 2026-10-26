@@ -59,8 +59,11 @@ conversation survives a deploy, and your sandbox survives the conversation".
   product does not promise deletion: the rows stay in the object's own storage
   (docs/DATA_RETENTION.md, docs/UPSTREAM.md). Copy and support answers say "removed
   from your list", never "deleted".
-- **Billing is on by default: one credit per prompt**, 1:1. An admin can raise the
-  price; setting it to `0` makes the agent free and is an explicit choice.
+- **Billing is metered by tokens.** One credit is reserved when a prompt is accepted,
+  then the run settles on what it actually spent: `agent_credits_per_1k_tokens`
+  credits per 1,000 tokens, rounded up, minimum one per prompt. A run that exhausts
+  the balance is charged what is left and recorded as a shortfall; the work already
+  delivered is never cut off.
 - **New accounts receive 10 welcome credits** (`initial_credits_*`), enough to try
   the agent ten times before buying. Without them a fresh account would meet a 402
   on its first prompt.

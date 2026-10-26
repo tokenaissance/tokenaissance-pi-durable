@@ -41,6 +41,9 @@ export const userEvents = {
   agent_prompt_submitted: { tone: 'amber' },
   agent_run_aborted: { tone: 'red' },
   agent_session_deleted: { tone: 'gray' },
+  // Tokens a run spent beyond what the credit balance could cover. The work is
+  // already delivered, so this is a marker for support, not a block.
+  agent_tokens_shortfall: { tone: 'red' },
 } satisfies Record<string, EventDefinition>;
 
 export type UserEventKind = keyof typeof userEvents;
