@@ -3,7 +3,7 @@
 All notable changes to this deployment. Dates are the date of the deploy that
 carried the change.
 
-## [Unreleased]
+## [0.2.1] - 2026-10-26
 
 ### Added
 
