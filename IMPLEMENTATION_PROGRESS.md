@@ -692,5 +692,6 @@ edge 上的 binding passthrough 行为与 dev 一致。
 2. **一次异常答案**：第二个提示 "again" 返回了上一轮的文本 `edge-ok`。换新会话 +
    新提示则回答正确（`second-check`），所以不是普遍性故障，但**原因未明**，需要复现。
 
-遗留：旧 Worker `shipany-tanstack` 仍在线上（改名产生的新 Worker 不覆盖旧的），
-删除属于破坏性操作，单独确认后再做。
+旧 Worker `shipany-tanstack` 已删除（`wrangler delete --name shipany-tanstack`）：
+旧域名现在返回 404，新域名 200。注意删除 Worker **不会**删除它绑定的 D1——
+`pi-durable-db` 完好，所以改名不会丢数据。
