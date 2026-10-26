@@ -1318,5 +1318,8 @@
   "settings.agent.untitled": "New conversation",
   "settings.agent.insufficient": "You are out of credits. One prompt costs one credit.",
   "settings.agent.buy_credits": "Buy credits",
-  "settings.agent.tool_failed": "failed"
+  "settings.agent.tool_failed": "failed",
+  "settings.agent.copy": "Copy this answer",
+  "settings.agent.copied": "Copied",
+  "settings.agent.retry": "Put this prompt back in the composer"
 }

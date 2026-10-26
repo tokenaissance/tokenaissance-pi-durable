@@ -15,6 +15,7 @@ import { AgentMarkdown } from '@/components/agent/markdown';
 import { PromptInput } from '@/components/agent/prompt-input';
 import { Reasoning } from '@/components/agent/reasoning';
 import { ToolTrace } from '@/components/agent/tool-trace';
+import { TurnActions } from '@/components/agent/turn-actions';
 import { Bubble, BubbleContent } from '@/components/ui/bubble';
 import { buttonVariants } from '@/components/ui/button';
 import { Message, MessageContent } from '@/components/ui/message';
@@ -93,6 +94,15 @@ function AgentSessionPage() {
   }, [view.entries]);
   const revealed = useTypewriter(view.live || lastAssistantText);
   const mountedAt = useRef(Date.now()).current;
+
+  // The nearest preceding user message: what "retry" puts back in the composer.
+  const promptBefore = (index: number): string => {
+    for (let i = index - 1; i >= 0; i -= 1) {
+      const entry = view.entries[i];
+      if (entry?.kind === 'user') return entry.text;
+    }
+    return '';
+  };
 
   const send = () => {
     const prompt = text.trim();
@@ -202,17 +212,36 @@ function AgentSessionPage() {
                               }}
                             />
                           ))}
-                          {/* The turn's price closes the turn: it used to sit
-                              between the sentence and the tool card, where it
-                              read as the price of that sentence. */}
-                          {entry.usage ? (
-                            <p className="text-muted-foreground pt-1 text-xs tabular-nums">
-                              {entry.usage.totalTokens.toLocaleString()} tokens
-                              {entry.usage.costUsd
-                                ? ` · $${entry.usage.costUsd.toFixed(4)}`
+                          {/* The turn's price and its actions close the turn: the
+                              price used to sit between the sentence and the tool
+                              card, where it read as the price of that sentence. */}
+                          <div className="flex flex-wrap items-center justify-between gap-2 pt-1">
+                            <p className="text-muted-foreground text-xs tabular-nums">
+                              {entry.usage
+                                ? `${entry.usage.totalTokens.toLocaleString()} tokens${
+                                    entry.usage.costUsd
+                                      ? ` · $${entry.usage.costUsd.toFixed(4)}`
+                                      : ''
+                                  }`
                                 : ''}
                             </p>
-                          ) : null}
+                            <TurnActions
+                              text={entry.text}
+                              timestamp={entry.timestamp}
+                              onRetry={
+                                promptBefore(index)
+                                  ? () => {
+                                      setText(promptBefore(index));
+                                      document
+                                        .querySelector<HTMLTextAreaElement>(
+                                          'textarea'
+                                        )
+                                        ?.focus();
+                                    }
+                                  : undefined
+                              }
+                            />
+                          </div>
                         </MessageContent>
                       </Message>
                     </MessageScrollerItem>
@@ -236,7 +265,7 @@ function AgentSessionPage() {
               ) : null}
             </MessageScrollerContent>
           </MessageScrollerViewport>
-          <MessageScrollerButton className="inset-s-auto end-4 min-h-11 min-w-11 translate-x-0 sm:size-8 sm:min-h-0 sm:min-w-0" />
+          <MessageScrollerButton className="inset-s-auto end-4 min-h-12 min-w-12 translate-x-0 sm:size-8 sm:min-h-0 sm:min-w-0" />
         </MessageScroller>
       </MessageScrollerProvider>
 

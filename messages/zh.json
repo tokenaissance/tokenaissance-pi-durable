@@ -1318,5 +1318,8 @@
   "settings.agent.untitled": "新对话",
   "settings.agent.insufficient": "积分已用完。一次提示消耗 1 个积分。",
   "settings.agent.buy_credits": "购买积分",
-  "settings.agent.tool_failed": "失败"
+  "settings.agent.tool_failed": "失败",
+  "settings.agent.copy": "复制这条回答",
+  "settings.agent.copied": "已复制",
+  "settings.agent.retry": "把这条提示放回输入框"
 }
