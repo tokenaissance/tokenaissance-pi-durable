@@ -55,5 +55,78 @@ knowing anything about accounts.
 ## What does not go through here
 
 `clone` and `push`. They are long-lived and large, and a Worker request is the
-wrong place for them; the client is expected to speak to the VCS directly. Token
-minting for that direct access is the next piece on this endpoint.
+wrong place for them; the client speaks to the VCS directly. What the client
+needs for that is a credential, and minting it is the `vcs_token` step below.
+
+## `vcs_token`: why a token exchange, and why here
+
+The agent holds two different credentials in this flow, and the VCS accepts only
+one of them:
+
+```
+agent ──Bearer A──▶ MCP Worker      A: "who I am to this application"
+agent ──Bearer B──▶ VCS :41337      B: "what I may read or write in partition X"
+```
+
+`A` has this application as its audience, so the VCS rejects it. `B` must name
+the VCS as audience and, under Tier 2 authorisation, carry
+`resource=…/partitions/<id>`. Something has to trade one for the other, under
+control, which is what RFC 8693 defines:
+
+```
+POST https://idp.example.com/token
+grant_type=urn:ietf:params:oauth:grant-type:token-exchange
+subject_token=<A>
+subject_token_type=urn:ietf:params:oauth:token-type:access_token
+audience=vcs
+resource=https://vcs.example.com/partitions/wayfare
+```
+
+The IdP validates `A`, checks that this user may touch `wayfare`, and issues a
+**new, narrower** `B`: audience `vcs`, that one resource, a short TTL. It is not
+a copy of `A`; it is a token minted after `A` proved who was asking.
+
+### Why the exchange stays at the edge
+
+| If the bridge exchanged | With the exchange at the edge |
+| --- | --- |
+| the bridge must hold the agent's `A` to use as subject_token | `A` never leaves the edge; the bridge never sees a user credential |
+| `B` is attributable to the service, so VCS audit cannot tell agents apart | `B` is attributable to the real caller |
+| the bridge grows from executor into credential handler | the bridge stays stateless with a service token only |
+
+Both halves of the rule therefore hold: **the exchange happens at the edge, the
+execution happens in the bridge.**
+
+### The closed loop
+
+```
+1. agent → MCP   vcs_token({ partition: "wayfare" })
+                 ← { access_token: B, resource: "…/partitions/wayfare", expires_in: 300 }
+2. agent → VCS   direct, 41337 / QUIC, Authorization: Bearer B
+                 clone · commit · push
+```
+
+Step 2 never touches this Worker: the control plane carries small requests and
+credentials, the data plane carries bytes. That is what makes the agent workflow
+whole — create a branch over MCP, edit locally, commit, exchange, push directly.
+
+### Three prerequisites
+
+1. **The IdP supports RFC 8693.** Keycloak does out of the box; Auth0 needs an
+   Action; Cloudflare Access does not. This is a hard constraint when choosing an
+   IdP, not a detail.
+2. **The VCS enforces Tier 2.** Without `resource_claim` and
+   `resource_id_template` in `[server.auth]`, the `resource` on `B` is not
+   checked and nothing was actually narrowed.
+3. **Short TTL, never persisted.** Minutes, not hours, and the credential appears
+   only in the tool result — it must not be written to a transcript or a log.
+
+### If the IdP cannot do token exchange
+
+- **Long-lived per-partition tokens.** The IdP issues `B` directly and the agent
+  uses it as-is. Simple, but there is no step-down: `B` is itself the standing
+  credential.
+- **Self-signed.** This Worker signs a JWT with audience `vcs` from its own key,
+  and the VCS trusts that issuer. Workable, but you have built a small IdP and
+  now own its revocation and audit too.
+
