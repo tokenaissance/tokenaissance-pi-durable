@@ -83,6 +83,28 @@ npx wrangler d1 execute pi-durable-db --remote --config wrangler.jsonc --command
 #    when its Durable Object is evicted; its disk is discarded with it
 ```
 
+## Open question: the backup on dev reports success, the key is absent
+
+Recorded 2026-10-27, unresolved. On dev, a finished run's `syncUp` RPC returns `ok`
+and the worker logs no skip (`session.backup_skipped` is emitted only for `files: 0`),
+so the object claims it copied at least one file. Reading the expected key back does
+not find it:
+
+```bash
+npx wrangler r2 object get \
+  tokenaissance-workspaces/workspaces/<userId>:<conversation>/manifest.json --pipe
+# The specified key does not exist.
+```
+
+The same command against the same bucket with a hand-written key works, including one
+containing a colon (`probe/colon:key.txt` round-trips). `pnpm verify:sandbox` copies a
+file to R2 and restores it against a real container, so the code path is exercised
+locally — what is unverified is the deployed binding.
+
+Two things to check next, in this order: whether the dev `BACKUPS` binding names a
+different bucket than the one being read, and whether the key really has the shape above
+(dump it from the object rather than reconstructing it).
+
 ## Carrying workspace backups over the user-namespaced prefix
 
 Before 0.2.6 the R2 prefix was `workspaces/<conversation>/`, and a conversation id is a
