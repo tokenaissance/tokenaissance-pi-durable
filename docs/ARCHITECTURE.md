@@ -76,10 +76,53 @@ export { Sandbox } from './src/core/agent-runtime/sandbox';
 
 **粒度：一个会话一个容器。** `Sandbox` 由 `idFromName(<会话 id>)` 寻址，不是用户 id——所以
 工作区 `bash`、`read`/`write`、预览端点 `GET …/files`、移除会话都指向同一个容器，别的会话
-看不到它。实测冷启动（dev，会话 7，三次样本）：**端到端 1,346 / 1,353 / 1,408 ms**（`exec` 内 91–159 ms），
-热路径 181–244 ms（`exec` 7–8 ms）；首次测量（会话 446）为 1.44 s。样本里的 `exec` 数字随容器
-启动快慢浮动，端到端是用户实际等待的量，
-容器从未创建过的会话第一次执行命令，用户等待的就是这个量级。
+看不到它。
+
+冷启动有两条量，引用时不要混。**容器本身**：`GET /api/agent/sandbox-probe?session=<id>&stop=1`
+（`stop=1` 先 `destroy()` 再计时一次 `exec`；`ms` 是对象内的 exec，`endToEndMs` 是 Worker →
+DO RPC → exec）。**用户实际等待**：`node scripts/bench-cold-start.mjs --runs 3`，它注册（或登录）
+一个账号、建一条会话，然后从提交 prompt 量到 202 / 首帧 / `run_end`；同一会话第一次是冷样本，
+其余是热样本。
+
+> 历史样本（dev，会话 7，三次）：`endToEndMs` **1,346 / 1,353 / 1,408 ms**，`exec` 91–159 ms；
+> 热路径 181–244 ms（`exec` 7–8 ms）；首次测量（会话 446）1.44 s。这是**探针量**：量的是
+> 「路由 → DO → 一次 `exec`」，不含模型调用和工作区还原，不是 prompt 端到端。
+
+**prompt 路径实测**（dev，2026-10-27，部署 `16724cad`）。四个新会话各取一个冷样本（ms）：
+
+| 冷样本 |    202 |   首帧 | `run_end` | `bash` 工具 |
+| -----: | -----: | -----: | --------: | ----------: |
+|      1 | 12,859 | 12,867 |    18,467 |         360 |
+|      2 |  1,538 |  1,489 |     6,637 |          90 |
+|      3 |    557 |    507 |     6,137 |         149 |
+|      4 |    529 |    470 |     5,460 |         310 |
+
+热样本（同一会话的后续提交）：202 485–2,044 ms、首帧 439–2,043 ms、`run_end` 2,758–11,998 ms、
+`bash` 8–90 ms。第一个冷样本的 12.9 s 看起来是部署后第一次起容器（镜像还没缓存在那台机器
+上），之后三次冷启动是 1.5 / 0.56 / 0.53 s。冷启动落在 202 还是落在首次 `bash`，取决于
+`submit()` 里的 `syncDown` / `workspaceBytes` 有没有等到容器就绪：`syncDown` 把失败 `.catch`
+掉了，于是也可能「先失败、容器在后台继续起」——0.53 s 那次启动与模型首 token 重叠，所以
+`bash` 反而花了 310 ms；1.5 s 那次在 202 里就把容器等起来了（`bash` 90 ms）；0.56 s 那次两者
+各占一半（`bash` 149 ms）。`run_end` 之间的差额主要是模型生成，与容器无关。容器只冷启动一次，
+之后 10 分钟内都是热路径。
+
+一次冷样本的模型 152 s 才结束、一个工具都没调（`ok:false`，脚本退出 1）：这是模型侧的抖动，
+不是容器；脚本把「没有 `bash` 工具」的样本判为失败并给出模型最后一句（`reply`），重跑即可。
+
+复现：
+
+```bash
+node scripts/bench-cold-start.mjs                 # 默认 dev，URL 取 .env.development 的 VITE_APP_URL
+node scripts/bench-cold-start.mjs --runs 4
+node scripts/bench-cold-start.mjs --email bench-cold-x@example.com --password '…'
+node scripts/bench-cold-start.mjs https://<host> --runs 3   # 指定别处
+```
+
+不带 `--email` 时脚本自己注册 `bench-cold-<random>@example.com` 并打印这个地址以便回收；每次
+采样都花模型 token，credits 由部署的 `agent_credits_per_prompt` 决定。**生产环境不要顺手跑**：
+那里注册账号花真 credits，账号和会话都会留下；脚本只要目标 host 命中 `.env.production` 就拒绝，
+确需时显式加 `--allow-production`。dev 部署若还带不上探针路由，命令会打印 `probe unavailable`，
+prompt 路径的样本不受影响（2026-10-27 那次 dev 部署就是这样）。
 
 **移除会话 = 标记 + 释放沙盒，两步。** `remove()` 写 `deleted:<id>` 标记（转写保留），
 然后 `dispose()`：停容器 + 清空该对象的存储。**没有单独的"删工作区"步骤**——容器磁盘是

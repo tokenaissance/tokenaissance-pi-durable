@@ -348,9 +348,13 @@ and JSON; this is for pages whose content only exists after the app runs.
 
 ## 4. First boot of the container
 
-The container starts lazily: the first **tool call** pulls it up, so the first
-`write`/`bash` in a conversation is slower (cold start, ~10–30 s) than later ones.
-The Sandbox object also sets a 10-minute inactivity timeout.
+The container starts lazily, and the first **prompt** is what reaches it: `submit()` restores the
+workspace (and measures it) before accepting the prompt, which is where a dormant container is
+started. That restoration swallows its own failures, so the start can instead overlap the first
+model generation and the first `write`/`bash` pays the remainder — either way the first turn is the
+slow one (cold start, ~10–30 s on a cold image). `node scripts/bench-cold-start.mjs` measures it;
+docs/ARCHITECTURE.md §2.1 has the recorded spans. The Sandbox object also sets a 10-minute
+inactivity timeout.
 
 ```bash
 npx wrangler tail            # watch for sandbox errors during that first tool call
