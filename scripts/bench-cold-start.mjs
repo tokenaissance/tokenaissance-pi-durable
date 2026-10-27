@@ -35,12 +35,11 @@
  * slow `submitMs` with a fast `toolMs`, or the other way round. `run_endMs` is
  * the end of the turn, so it contains the whole cold cost wherever it landed.
  *
- * The container has its own ground truth on a deployment that has the
- * diagnostic route: `/api/agent/sandbox-probe?session=<id>` times one `exec`
- * inside the Sandbox object, and `&stop=1` destroys the container first. When
- * that route is present the script also prints `probe-cold` and `probe-warm`;
- * when the deployment predates it, it prints `probe unavailable` and the stream
- * numbers stand on their own.
+ * The container has its own ground truth, and it is not on the deployment: the
+ * probe route this script used to query was removed in 0.2.5, because a route any
+ * signed-in user could reach was a worse way to answer it than `pnpm verify:sandbox`
+ * (a real container, locally and in CI). What is left here is the path the user
+ * takes; for "how long does starting the container itself take", use that command.
  *
  * Usage:
  *
@@ -94,7 +93,6 @@ function usage() {
   --password <secret>    password for --email
   --session <id>         append to an existing conversation instead of creating one
   --timeout <seconds>    per-sample wait for run_end (default 180)
-  --no-probe             do not call the sandbox-probe diagnostic route
   --json                 print one JSON document instead of labelled lines
   --allow-production     permit a target whose host matches .env.production
   -h, --help             this text
@@ -115,7 +113,6 @@ function parseArgs(argv) {
     password: null,
     session: null,
     timeoutMs: 180_000,
-    probe: true,
     json: false,
     allowProduction: false,
   };
@@ -136,10 +133,6 @@ function parseArgs(argv) {
     }
     if (arg === '--json') {
       opts.json = true;
-      continue;
-    }
-    if (arg === '--no-probe') {
-      opts.probe = false;
       continue;
     }
     if (arg === '--allow-production') {
@@ -629,20 +622,6 @@ async function main() {
     if (!sample.ok) failed = true;
   }
 
-  // ── container ground truth ─────────────────────────────────────────────────
-  // After the samples, so destroying the container for the cold probe cannot
-  // change what they measured.
-  let probe = { unavailable: 'not requested' };
-  if (opts.probe) {
-    try {
-      probe = await measureProbe(client, sessionId);
-    } catch (error) {
-      probe = {
-        unavailable: error instanceof Error ? error.message : String(error),
-      };
-    }
-  }
-
   // ── output ─────────────────────────────────────────────────────────────────
   if (opts.json) {
     console.log(
@@ -653,78 +632,17 @@ async function main() {
         session: sessionId,
         sessionCreated: createdSession,
         samples,
-        probe,
       })
     );
   } else {
     for (const sample of samples) {
       console.log(`${sample.phase.padEnd(10)}  ${JSON.stringify(sample)}`);
     }
-    if (probe.cold) console.log(`probe-cold  ${JSON.stringify(probe.cold)}`);
-    if (probe.warm) console.log(`probe-warm  ${JSON.stringify(probe.warm)}`);
-    if (probe.warmUnavailable)
-      console.log(
-        `probe-warm  ${JSON.stringify({ unavailable: probe.warmUnavailable })}`
-      );
-    if (probe.unavailable)
-      console.log(
-        `probe  ${JSON.stringify({ unavailable: probe.unavailable })}`
-      );
     console.log(`raw   ${JSON.stringify(samples)}`);
   }
 
   feed.stop();
   process.exitCode = failed ? 1 : 0;
-}
-
-/**
- * The sandbox diagnostic's own numbers, when the deployment has the route.
- *
- * `stop=1` destroys the container and then times one `exec`, so `ms` is the
- * container's cold start as the Sandbox object sees it; the following call is
- * the warm one. `endToEndMs` adds Worker → object RPC. Absent on a deployment
- * older than the route (dev may lag dev), which is reported, not fatal.
- */
-async function measureProbe(client, sessionId) {
-  const path = (query) =>
-    `/api/agent/sandbox-probe?session=${encodeURIComponent(sessionId)}${query}`;
-  const cold = await client.json('GET', path('&stop=1'));
-  const coldData = probeData(cold);
-  if (!coldData) return { unavailable: probeReason(cold) };
-  // `stop=1` left the container running again, so this second call is warm.
-  const warm = await client.json('GET', path(''));
-  const warmData = probeData(warm);
-  return {
-    cold: probeFields(coldData),
-    ...(warmData
-      ? { warm: probeFields(warmData) }
-      : { warmUnavailable: probeReason(warm) }),
-  };
-}
-
-function probeData(response) {
-  return response.status === 200 && response.data?.code === 0
-    ? response.data.data
-    : null;
-}
-
-/** Why the diagnostic route could not answer: an old build, or a refusal. */
-function probeReason(response) {
-  const detail =
-    response.status === 200
-      ? (response.data?.message ?? firstLine(response.text, 80))
-      : firstLine(response.text, 80);
-  return `HTTP ${response.status} ${detail}`;
-}
-
-function probeFields(data) {
-  return {
-    ms: round(data.ms),
-    endToEndMs: round(data.endToEndMs),
-    runningAtStart: data.runningAtStart,
-    runningAfter: data.runningAfter,
-    ok: data.ok,
-  };
 }
 
 await main();

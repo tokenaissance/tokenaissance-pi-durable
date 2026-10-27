@@ -78,15 +78,21 @@ export { Sandbox } from './src/core/agent-runtime/sandbox';
 工作区 `bash`、`read`/`write`、预览端点 `GET …/files`、移除会话都指向同一个容器，别的会话
 看不到它。
 
-冷启动有两条量，引用时不要混。**容器本身**：`GET /api/agent/sandbox-probe?session=<id>&stop=1`
-（`stop=1` 先 `destroy()` 再计时一次 `exec`；`ms` 是对象内的 exec，`endToEndMs` 是 Worker →
-DO RPC → exec）。**用户实际等待**：`node scripts/bench-cold-start.mjs --runs 3`，它注册（或登录）
-一个账号、建一条会话，然后从提交 prompt 量到 202 / 首帧 / `run_end`；同一会话第一次是冷样本，
-其余是热样本。
+冷启动有两条量，引用时不要混。
 
-> 历史样本（dev，会话 7，三次）：`endToEndMs` **1,346 / 1,353 / 1,408 ms**，`exec` 91–159 ms；
-> 热路径 181–244 ms（`exec` 7–8 ms）；首次测量（会话 446）1.44 s。这是**探针量**：量的是
-> 「路由 → DO → 一次 `exec`」，不含模型调用和工作区还原，不是 prompt 端到端。
+**容器本身**：`pnpm verify:sandbox`（0.2.5 起）。它对一个真容器起 `wrangler dev`，`destroy()`
+之后计时一次 `exec`，并顺带断言 `HOME`、R2 往返和工作区大小。它量的是容器，不是用户。
+早于 0.2.5 的版本用一条诊断路由 `/api/agent/sandbox-probe`（0.2.5 已删：任何登录用户都能打，
+而 `verify:sandbox` 能回答同样的问题且不必对外暴露一个诊断面）。
+
+**用户实际等待**：`node scripts/bench-cold-start.mjs --runs 3`，它注册（或登录）一个账号、建一条
+会话，然后从提交 prompt 量到 202 / 首帧 / `run_end`；同一会话第一次是冷样本，其余是热样本。
+脚本只走用户路径，不再查任何诊断路由。
+
+> 历史样本（dev，会话 7，三次，用已删除的探针路由测得）：`endToEndMs` **1,346 / 1,353 /
+> 1,408 ms**，`exec` 91–159 ms；热路径 181–244 ms（`exec` 7–8 ms）；首次测量（会话 446）
+> 1.44 s。这是**探针量**：量的是「路由 → DO → 一次 `exec`」，不含模型调用和工作区还原，
+> **不是 prompt 端到端**。引用成"用户冷启动"是错的——见下面 0.5–1.5 s 的那组数。
 
 **prompt 路径实测**（dev，2026-10-27，部署 `16724cad`）。四个新会话各取一个冷样本（ms）：
 
@@ -121,8 +127,7 @@ node scripts/bench-cold-start.mjs https://<host> --runs 3   # 指定别处
 不带 `--email` 时脚本自己注册 `bench-cold-<random>@example.com` 并打印这个地址以便回收；每次
 采样都花模型 token，credits 由部署的 `agent_credits_per_prompt` 决定。**生产环境不要顺手跑**：
 那里注册账号花真 credits，账号和会话都会留下；脚本只要目标 host 命中 `.env.production` 就拒绝，
-确需时显式加 `--allow-production`。dev 部署若还带不上探针路由，命令会打印 `probe unavailable`，
-prompt 路径的样本不受影响（2026-10-27 那次 dev 部署就是这样）。
+确需时显式加 `--allow-production`。容器本身的那条量用 `pnpm verify:sandbox`，不在这个脚本里。
 
 **移除会话 = 标记 + 释放沙盒，两步。** `remove()` 写 `deleted:<id>` 标记（转写保留），
 然后 `dispose()`：停容器 + 清空该对象的存储。**没有单独的"删工作区"步骤**——容器磁盘是
