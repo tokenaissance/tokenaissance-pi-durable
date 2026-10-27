@@ -3,7 +3,6 @@ import {
   AGENT_QUOTA,
   claimUserQuota,
   limitAgentRequest,
-  quotaResponse,
 } from '@/server/agent/limits';
 import { sessionGatewayFor } from '@/server/agent/session-gateway';
 
