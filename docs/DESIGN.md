@@ -371,15 +371,15 @@ CMD ["sleep", "infinity"]
 
 ## 10. M3：接入层
 
-| 项       | 约定                                                                                                                                                                   |
-| -------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| 鉴权     | **better-auth 会话 cookie（同源）**；脚本/CLI 的 Bearer 留到 M3（需 per-user token，复用 `apikey` 表，**不复用** admin `validateAdminKey`，也不设单一 `ACCESS_TOKEN`） |
-| 身份     | cookie → `session.user.id`；DO 名 = `idFromName(userId)`；**DO id 不下发**                                                                                             |
-| 会话归属 | `sessions.list()` 校验 `sid` 属于该用户，否则 404（不泄露存在性）                                                                                                      |
-| 幂等     | 客户端生成 `operationId`（UUIDv7），重试复用                                                                                                                           |
-| 限流     | API route 用模板 `enforceMinIntervalRateLimit`（先 IP、再 `session.user.id`），429 体是 `{error,message}`；SSE 并发 ≤2 由 DO 限，超出 `429 + Retry-After`              |
-| CORS     | 仅同源；SSE 用 `fetch` + `credentials: 'include'`（**不用 EventSource**，它带不了自定义头）                                                                            |
-| 审计     | 每次 submit/abort 记 `{userId, sid, operationId, ts}` 到 `console.log`（Workers Logs）                                                                                 |
+| 项       | 约定                                                                                                                                                                                                                                                |
+| -------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| 鉴权     | **better-auth 会话 cookie（同源）**；脚本/CLI 的 Bearer 留到 M3（需 per-user token，复用 `apikey` 表，**不复用** admin `validateAdminKey`，也不设单一 `ACCESS_TOKEN`）                                                                              |
+| 身份     | cookie → `session.user.id`；DO 名 = `idFromName(userId)`；**DO id 不下发**                                                                                                                                                                          |
+| 会话归属 | `sessions.list()` 校验 `sid` 属于该用户，否则 404（不泄露存在性）                                                                                                                                                                                   |
+| 幂等     | 客户端生成 `operationId`（UUIDv7），重试复用                                                                                                                                                                                                        |
+| 限流     | API route 用模板 `enforceMinIntervalRateLimit`（先 IP、再 `session.user.id`），429 体是 `{error,message}`；SSE 并发 ≤2 由 DO 限，超出 `429 + Retry-After`                                                                                           |
+| CORS     | 仅同源；SSE 用 `fetch` + `credentials: 'include'`（**不用 EventSource**，它带不了自定义头）                                                                                                                                                         |
+| 审计     | 每次 submit / abort / 建会话 / 删会话写一行 `user_event`（D1，append-only，见 `src/config/events.ts`；abort 记 `agent_run_aborted`，详情带 `sessionId` 与 `aborted`）。Workers Logs 里另有一份运行日志（`scope=agent`），那是诊断用的，不是审计记录 |
 
 ---
 
