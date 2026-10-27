@@ -3,6 +3,24 @@
 All notable changes to this deployment. Dates are the date of the deploy that
 carried the change.
 
+## [0.2.7] - 2026-10-27
+
+### Changed
+
+- **The landing page lost four template shapes**, chosen from a detector audit rather
+  than guessed at: the tracked-caps eyebrow above the headline became the first words of
+  the headline; the six 40 px icon tiles became icons beside their headings; the dot
+  pattern behind the hero is gone, and the emptiness is now a rule in `DESIGN.md` (the
+  Empty First Screen rule, with one exception — a hero may show the product, never a
+  drawing of an idea); the orphan word is gone twice over, via `text-wrap: pretty` and a
+  shorter sentence.
+- **The hero headline is one size down** (4xl/5xl/6xl). Folding nine characters of brand
+  into the `h1` made a 52-character sentence render at 72 px and fill 30 % of the
+  viewport; `impeccable detect` caught it against the deployed dev site and not against
+  localhost, which is the argument for scanning the deployment.
+- **`/blog` no longer skips a heading level**: `<h1>Blog</h1>` was followed by `h3` card
+  titles, so the outline jumped from one to three. The card takes its level now.
+
 ## [0.2.6] - 2026-10-27
 
 ### Fixed
