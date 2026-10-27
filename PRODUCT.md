@@ -56,9 +56,12 @@ conversation survives a deploy, and your sandbox survives the conversation".
 ## Constraints
 
 - **Deleting a conversation marks it removed and filters it out of the list.** The
-  product does not promise deletion: the rows stay in the object's own storage
-  (docs/DATA_RETENTION.md, docs/UPSTREAM.md). Copy and support answers say "removed
-  from your list", never "deleted".
+  product does not promise deletion of one conversation: the rows stay in the object's
+  own storage (docs/DATA_RETENTION.md, docs/UPSTREAM.md). Copy and support answers say
+  "removed from your list", never "deleted".
+- **Deleting an account does promise erasure**, and delivers it: `DELETE /api/account`
+  clears the agent object's storage (pi's tables included) and every conversation's R2
+  prefix, then deletes the user's rows. It refuses while a conversation is running.
 - **Billing is metered by tokens.** One credit is reserved when a prompt is accepted,
   then the run settles on what it actually spent: `agent_credits_per_1k_tokens`
   credits per 1,000 tokens, rounded up, minimum one per prompt. A run that exhausts
@@ -67,7 +70,7 @@ conversation survives a deploy, and your sandbox survives the conversation".
 - **New accounts receive 10 welcome credits** (`initial_credits_*`), enough to try
   the agent ten times before buying. Without them a fresh account would meet a 402
   on its first prompt.
-- One Durable Object per user (50 live conversations max) and one sandbox per user.
+- One Durable Object per user (50 live conversations max) and one sandbox per **conversation**, addressed `<userId>:<conversationId>`.
 
 ## Accessibility
 
@@ -80,4 +83,5 @@ small action buttons, and a keyboard pass over the transcript scroller.
 
 - Audience: external customers.
 - Billing: on by default, one credit per prompt.
-- Deletion: a `removed` marker filtered from the list; no erasure promise.
+- Deleting a **conversation** marks it removed and filters it out of the list; the rows stay.
+- Deleting the **account** erases: the agent object clears its storage and each conversation's R2 prefix, then the user's rows go with it.
