@@ -24,6 +24,8 @@ const REQUIRED = {
   browser: { binding: 'BROWSER' },
   // Workers AI, the keyless gateway route (`AI_PROVIDER=gateway-binding`).
   ai: { binding: 'AI' },
+  // Workspace backups: one bucket, one prefix per conversation.
+  r2_buckets: [{ binding: 'BACKUPS', bucket_name: 'tokenaissance-workspaces' }],
   // The structure of this Worker: the two Durable Object classes, their migration and
   // the container. Identical in every environment, and losing them deploys a Worker
   // that answers "The SESSION Durable Object binding is missing".

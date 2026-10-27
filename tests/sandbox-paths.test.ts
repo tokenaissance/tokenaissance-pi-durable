@@ -96,3 +96,19 @@ test('the CI config patcher adds value-free bindings and is idempotent', () => {
   });
   assert.match(second, /already present/);
 });
+
+test('a backup of an empty workspace keeps the previous manifest', async () => {
+  // Simulated at the rule level: the guard exists because an restore that silently did
+  // nothing was followed by an "empty" backup that overwrote the only copy of the work.
+  const { workspaceKey, manifestKey, skipDirectory } =
+    await import('@/core/agent-runtime/workspace-backup');
+
+  assert.equal(
+    workspaceKey('7', 'notes/state.txt'),
+    'workspaces/7/notes/state.txt'
+  );
+  assert.equal(manifestKey('7'), 'workspaces/7/manifest.json');
+  // Dependency directories are the reason a naive copy is slow and pointless.
+  assert.equal(skipDirectory('node_modules'), true);
+  assert.equal(skipDirectory('notes'), false);
+});

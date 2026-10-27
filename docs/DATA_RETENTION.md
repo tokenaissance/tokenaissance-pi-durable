@@ -42,6 +42,26 @@ erasure. So:
   whether they mean one conversation or their whole account;
 - product copy must say "removed from your list", never "erased".
 
+**The workspace survives a restart, in R2.** The container disk is still ephemeral, but the
+workspace is copied to the `tokenaissance-workspaces` bucket after each run and copied back
+before the next one (`Sandbox.syncUp` / `syncDown`, wired into `AgentSession.submit` and
+`settleWhenDone`). Measured on dev (session 7): write `notes/state.txt`, destroy the
+container, restore → `files: 1, bytes: 19`, then `cat notes/state.txt` →
+`kept-across-restart`.
+
+What that means in practice:
+
+- files survive sleep, redeploys and image changes — snapshots would not (they are bound to
+  the image they were taken from), and FUSE over R2 cannot run the `npm install` an agent
+  does constantly;
+- dependency and cache directories (`node_modules`, `.git`, `.cache`, …) are **not** copied:
+  they are rebuilt by the command that needs them and would dominate every sync;
+- one conversation keeps at most 50 MB, 10 MB per file; anything skipped is reported by the
+  sync rather than dropped silently;
+- an empty workspace never overwrites an existing backup — that guard exists because it
+  happened once, on a run whose restore had failed, and the only copy was gone;
+- removing a conversation deletes its backup prefix before the sandbox is disposed.
+
 **The workspace is temporary by platform, not by policy.** A container's disk is
 ephemeral: "when a Container instance goes to sleep, the next time it starts, it uses a
 fresh disk from the container image" ([Lifecycle of a

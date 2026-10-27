@@ -289,6 +289,18 @@ export class AgentSession extends DurableObject<Env> {
     operationId: string;
     whenBusy?: 'followUp' | 'steer';
   }): Promise<{ accepted: boolean; operationId: string }> {
+    // The container's disk does not survive a sleep, so the previous run's files are
+    // copied back before this one starts. It is a no-op when the workspace still has
+    // files (a warm container) or when this conversation has never written anything.
+    await this.sandboxFor(input.sessionId)
+      .syncDown(input.sessionId)
+      .catch((error: unknown) => {
+        logAgent('session.backup_restore_failed', {
+          sessionId: input.sessionId,
+          reason: error instanceof Error ? error.message : String(error),
+        });
+      });
+
     const receipt = await this.harness.submit(input.text, {
       session: input.sessionId,
       operationId: input.operationId,
@@ -376,6 +388,16 @@ export class AgentSession extends DurableObject<Env> {
       // A failed run still spent tokens; settle on what the transcript shows.
     }
     await this.settleRun(sessionId);
+    // The run is over and the conversation is quiet: this is the cheapest moment to copy
+    // the workspace out, and the only one where the files cannot change mid-walk.
+    await this.sandboxFor(sessionId)
+      .syncUp(sessionId)
+      .catch((error: unknown) => {
+        logAgent('session.backup_failed', {
+          sessionId,
+          reason: error instanceof Error ? error.message : String(error),
+        });
+      });
     await this.ctx.storage.put(`settled-op:${operationId}`, Date.now());
   }
 

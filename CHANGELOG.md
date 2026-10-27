@@ -3,6 +3,29 @@
 All notable changes to this deployment. Dates are the date of the deploy that
 carried the change.
 
+## [0.2.3] - 2026-10-27
+
+### Added
+
+- **The workspace survives a restart.** A container's disk is discarded when it sleeps, so a
+  conversation's files used to disappear with no explanation. `Sandbox.syncUp` copies the
+  workspace to R2 after each run and `syncDown` copies it back before the next one. Measured
+  on dev: write `notes/state.txt`, destroy the container, restore → `files: 1, bytes: 19`,
+  then `cat notes/state.txt` → `kept-across-restart`.
+  - dependency and cache directories are skipped by design (`node_modules`, `.git`, `.cache`,
+    …): they are rebuilt on demand and would dominate every sync;
+  - 50 MB per conversation, 10 MB per file, and every skip is reported;
+  - an empty workspace never overwrites an existing backup;
+  - removing a conversation deletes its backup prefix.
+
+### Fixed
+
+- **`Sandbox.writeFile` creates the parent directory.** `Files.writeFile` refuses a missing
+  parent, and only the tool path created one — restoring any file inside a directory failed
+  until the shared method did it.
+- **A restore report no longer counts a failed write.** It reported `files: 1` and
+  `skipped: [same file]` at once, which hid the failure behind a success.
+
 ## [0.2.2] - 2026-10-27
 
 ### Changed

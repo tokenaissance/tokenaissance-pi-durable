@@ -27,6 +27,12 @@ interface SandboxProbeStub {
   ): Promise<SandboxProbeResult>;
   /** Read-only: does not start the container. */
   state(): Promise<{ running: boolean }>;
+  syncUp(
+    sessionId: string
+  ): Promise<{ files: number; bytes: number; skipped: string[] }>;
+  syncDown(
+    sessionId: string
+  ): Promise<{ files: number; bytes: number; skipped: string[] }>;
 }
 
 function sandboxFor(sessionId: string): SandboxProbeStub | null {
@@ -51,6 +57,16 @@ async function GET({ request }: { request: Request }) {
     requested === 'write' || requested === 'read' ? requested : undefined;
 
   try {
+    const backup = params.get('backup');
+    if (backup === 'up' || backup === 'down') {
+      // Diagnostic: the backup path, with its own return value, so a silent no-op is
+      // visible instead of inferred from a missing file.
+      const result =
+        backup === 'up'
+          ? await sandbox.syncUp(sessionId)
+          : await sandbox.syncDown(sessionId);
+      return respData({ session: sessionId, backup, ...result });
+    }
     if (params.get('status') === '1') {
       // Read-only: after a removal this must say the container is gone, and it
       // must not start one to find out.

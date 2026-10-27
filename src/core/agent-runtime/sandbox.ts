@@ -26,6 +26,17 @@ import { Files } from '@cloudflare/sandbox';
 import { DurableObject } from 'cloudflare:workers';
 
 import type { SandboxEnv } from './env';
+import {
+  joinPath,
+  manifestKey,
+  MAX_FILE_BYTES,
+  MAX_TOTAL_BYTES,
+  skipDirectory,
+  workspaceKey,
+  type BackupFile,
+  type BackupManifest,
+  type SyncResult,
+} from './workspace-backup';
 
 /** How long an idle container is kept alive (drawing: 官方示例 10 分钟). */
 const INACTIVITY_TIMEOUT_MS = 10 * 60 * 1000;
@@ -327,7 +338,14 @@ export class Sandbox extends DurableObject<SandboxEnv> {
     path: string,
     content: string | Uint8Array
   ): Promise<void> {
-    await this.files().writeFile(this.workspacePath(sessionId, path), content);
+    const target = this.workspacePath(sessionId, path);
+    // `Files.writeFile` requires the parent to exist; the tool path creates it itself and
+    // the restore path did not, which failed on every file inside a directory.
+    const parent = target.slice(0, target.lastIndexOf('/')) || WORKSPACE_ROOT;
+    await this.files()
+      .mkdir(parent, { recursive: true })
+      .catch(() => {});
+    await this.files().writeFile(target, content);
   }
 
   async stat(
@@ -387,6 +405,151 @@ export class Sandbox extends DurableObject<SandboxEnv> {
    * around. Nothing reads from this object after the conversation is removed: a new
    * message would create a fresh sandbox anyway.
    */
+  /**
+   * Copy the workspace to R2.
+   *
+   * Runs after a run finishes, when the conversation is quiet: the cost is paid between
+   * requests instead of during one. Failure is reported, never thrown at the caller — a
+   * conversation that worked should not fail because a backup did not.
+   */
+  async syncUp(sessionId: string): Promise<SyncResult> {
+    const bucket = this.env.BACKUPS;
+    const skipped: string[] = [];
+    if (!bucket)
+      return { files: 0, bytes: 0, skipped: [], reason: 'no-binding' };
+
+    const files: BackupFile[] = [];
+    let bytes = 0;
+
+    const walk = async (prefix: string): Promise<void> => {
+      let entries: Array<{ name: string; type: string }>;
+      try {
+        entries = await this.readDirectory(sessionId, prefix || '.');
+      } catch {
+        return;
+      }
+      for (const entry of entries) {
+        const path = joinPath(prefix, entry.name);
+        if (entry.type === 'directory' || entry.type === 'dir') {
+          if (skipDirectory(entry.name)) {
+            skipped.push(`${path}/`);
+            continue;
+          }
+          await walk(path);
+          continue;
+        }
+        const file = await this.readFile(sessionId, path).catch(() => null);
+        if (!file) {
+          skipped.push(path);
+          continue;
+        }
+        if (file.size > MAX_FILE_BYTES) {
+          skipped.push(`${path} (${Math.round(file.size / 1024)} KB)`);
+          continue;
+        }
+        if (bytes + file.size > MAX_TOTAL_BYTES) {
+          skipped.push(
+            `${path} (over the ${MAX_TOTAL_BYTES / 1024 / 1024} MB total)`
+          );
+          continue;
+        }
+        await bucket.put(workspaceKey(sessionId, path), file.body);
+        files.push({ path, size: file.size });
+        bytes += file.size;
+      }
+    };
+
+    await walk('');
+    const existingManifest =
+      files.length === 0 ? await bucket.get(manifestKey(sessionId)) : null;
+    if (files.length === 0 && existingManifest) {
+      // An empty workspace is usually "the container restarted and nothing has been
+      // restored yet", not "the user deleted every file". Writing this manifest would
+      // destroy the only copy of the work — it happened once, on a run whose restore had
+      // already failed, and the backup was gone before anyone noticed.
+      return {
+        files: 0,
+        bytes: 0,
+        skipped,
+        reason: 'empty-workspace-kept-backup',
+      };
+    }
+    const manifest: BackupManifest = {
+      version: 1,
+      savedAt: new Date().toISOString(),
+      files,
+    };
+    // Written last: a manifest listing a file that was never stored would fail the restore
+    // on a path that does not exist.
+    await bucket.put(manifestKey(sessionId), JSON.stringify(manifest));
+
+    return { files: files.length, bytes, skipped };
+  }
+
+  /**
+   * Copy the workspace back, if this container's disk is empty.
+   *
+   * Runs before a prompt is submitted. An instance that is still warm keeps its files and
+   * is left alone — restoring over a live workspace would resurrect deleted files.
+   */
+  async syncDown(sessionId: string): Promise<SyncResult> {
+    const bucket = this.env.BACKUPS;
+    if (!bucket)
+      return { files: 0, bytes: 0, skipped: [], reason: 'no-binding' };
+
+    const existing = await this.readDirectory(sessionId, '.').catch(() => []);
+    if (existing.length > 0) {
+      return { files: 0, bytes: 0, skipped: [], reason: 'workspace-not-empty' };
+    }
+
+    const object = await bucket.get(manifestKey(sessionId));
+    if (!object)
+      return { files: 0, bytes: 0, skipped: [], reason: 'no-manifest' };
+    const manifest = JSON.parse(await object.text()) as BackupManifest;
+    if (manifest.version !== 1) {
+      return { files: 0, bytes: 0, skipped: ['unknown manifest version'] };
+    }
+
+    let restored = 0;
+    let bytes = 0;
+    const skipped: string[] = [];
+    for (const file of manifest.files) {
+      const stored = await bucket.get(workspaceKey(sessionId, file.path));
+      if (!stored) {
+        skipped.push(file.path);
+        continue;
+      }
+      const body = new Uint8Array(await stored.arrayBuffer());
+      try {
+        await this.writeFile(sessionId, file.path, body);
+        restored += 1;
+        bytes += body.byteLength;
+      } catch (error) {
+        // Count only what landed: a file that failed to write is not restored, and
+        // reporting it as both restored and skipped hid the failure once already.
+        skipped.push(
+          `${file.path}: ${error instanceof Error ? error.message : String(error)}`
+        );
+      }
+    }
+    return {
+      files: restored,
+      bytes,
+      skipped,
+      reason: restored > 0 ? 'restored' : 'restore-failed',
+    };
+  }
+
+  /** Drop a conversation's backup; called when the conversation is removed. */
+  async removeBackup(sessionId: string): Promise<void> {
+    const bucket = this.env.BACKUPS;
+    if (!bucket) return;
+    const listed = await bucket.list({ prefix: `workspaces/${sessionId}/` });
+    const keys = listed.objects.map((object) => object.key);
+    // R2 deletes one key per call; the prefix holds a manifest plus a few files.
+    for (const key of keys) await bucket.delete(key);
+  }
+
   async dispose(): Promise<void> {
     await this.destroy().catch(() => {});
     // `cloudflare:workers` narrows `DurableObjectStorage` and omits `deleteAll`,
