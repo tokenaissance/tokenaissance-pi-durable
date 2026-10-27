@@ -127,9 +127,42 @@ function publicJwk(jwk: RsaJwk): RsaJwk {
   };
 }
 
+/**
+ * Public keys of the other deployments that may sign for the same VCS.
+ *
+ * A JWKS is published by one origin but the VCS accepts issuers from several
+ * deployments. Each deployment serves its own key plus the others' public
+ * halves, so whichever origin the VCS polls, it can verify every issuer — and
+ * no deployment holds another's private key.
+ */
+function extraPublicJwks(): RsaJwk[] {
+  const raw = envConfigs.vcs_jwt_extra_jwks;
+  if (!raw) return [];
+  try {
+    const parsed = JSON.parse(raw) as RsaJwk[];
+    if (!Array.isArray(parsed)) return [];
+    return parsed.filter(
+      (jwk) => jwk?.kty === 'RSA' && jwk.n && jwk.e && !jwk.d
+    );
+  } catch {
+    return [];
+  }
+}
+
 export function vcsJwks(): { keys: RsaJwk[] } {
-  const jwk = readPrivateJwk();
-  return { keys: jwk ? [publicJwk(jwk)] : [] };
+  const own = readPrivateJwk();
+  const keys: RsaJwk[] = own ? [publicJwk(own)] : [];
+  for (const jwk of extraPublicJwks()) {
+    keys.push({
+      kty: jwk.kty,
+      n: jwk.n,
+      e: jwk.e,
+      kid: jwk.kid ?? `vcs-extra-${keys.length}`,
+      alg: 'RS256',
+      use: 'sig',
+    });
+  }
+  return { keys };
 }
 
 /**

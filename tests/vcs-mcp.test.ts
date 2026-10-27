@@ -29,6 +29,10 @@ Object.assign(process.env, {
   VCS_JWT_TTL_SECONDS: '300',
   VCS_JWT_ROOT_DOMAINS: '.example.test',
   VCS_JWT_ENV: 'development',
+  VCS_JWT_EXTRA_JWKS: JSON.stringify([
+    { kty: 'RSA', n: 'extra-n', e: 'AQAB', kid: 'vcs-2' },
+    { kty: 'RSA', n: 'private', e: 'AQAB', d: 'secret' },
+  ]),
 });
 execFileSync(
   process.execPath,
@@ -327,13 +331,16 @@ test('vcs_auth returns a token this deployment signed', async () => {
 test('the JWKS publishes the public half only', async () => {
   const { vcsJwks } = await import('../src/server/vcs/auth');
   const jwks = vcsJwks();
-  assert.equal(jwks.keys.length, 1);
+  assert.equal(jwks.keys.length, 2);
   const [key] = jwks.keys as Record<string, unknown>[];
   assert.equal(key.kty, 'RSA');
   assert.equal(key.alg, 'RS256');
   assert.equal(key.kid, 'test-vcs');
   assert.equal(key.d, undefined);
   assert.equal(key.p, undefined);
+  // The other deployment's public key is published; its private half is not.
+  assert.equal(jwks.keys[1].kid, 'vcs-2');
+  assert.equal(jwks.keys[1].d, undefined);
 });
 
 test('discovery names the issuer and the JWKS', async () => {

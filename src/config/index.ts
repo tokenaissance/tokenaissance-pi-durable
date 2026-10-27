@@ -55,6 +55,7 @@ export const envConfigs: Record<string, string> = {
   vcs_jwt_permissions: procEnv.VCS_JWT_PERMISSIONS ?? 'read,write',
   vcs_jwt_root_domains: procEnv.VCS_JWT_ROOT_DOMAINS ?? '',
   vcs_jwt_env: procEnv.VCS_JWT_ENV ?? '',
+  vcs_jwt_extra_jwks: procEnv.VCS_JWT_EXTRA_JWKS ?? '',
 
   // Payment - Stripe
   stripe_secret_key: procEnv.STRIPE_SECRET_KEY ?? '',
