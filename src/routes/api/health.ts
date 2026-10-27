@@ -30,6 +30,8 @@ async function GET() {
         ai: Boolean(env?.AI),
         // Present when the deployment can render pages for `fetch_url`.
         browser: Boolean(env?.BROWSER),
+        // Present when a conversation's workspace can be kept across a restart.
+        backups: Boolean(env?.BACKUPS),
       },
       agent: {
         provider: env?.AI_PROVIDER ?? 'rest',
