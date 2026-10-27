@@ -1,6 +1,7 @@
 name: dev-d1-grant
 
-# Temporary: one-off RBAC write against the dev D1. Removed after use.
+# Temporary: one-off RBAC write against the dev D1, through the repo's own
+# `pnpm rbac:assign --remote`. Removed after use.
 on:
   workflow_dispatch:
     inputs:
@@ -8,63 +9,54 @@ on:
         description: user email to grant super_admin
         required: true
         default: mengmengmengqiang@gmail.com
+      database:
+        description: D1 database name
+        required: true
+        default: pi-durable-db-dev
 
 jobs:
   grant:
     runs-on: ubuntu-latest
     steps:
-      - name: Grant super_admin
+      - uses: actions/checkout@v4
+
+      - uses: pnpm/action-setup@v4
+        with:
+          version: 9.15.0
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: pnpm
+
+      - name: Install
+        run: pnpm install --frozen-lockfile
+
+      - name: Assign super_admin through the repo command
+        run: >-
+          pnpm rbac:assign --remote
+          --database="${{ inputs.database }}"
+          --email="${{ inputs.email }}"
+          --role=super_admin
         env:
           CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
           CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
-          D1_DATABASE_ID: 0c052c1e-6107-4fe8-b480-87da3e6fe01a
-          EMAIL: ${{ inputs.email }}
+
+      # The first attempt inserted a UUID-keyed row by raw SQL. The command above
+      # writes the canonical `ur:<email>:<role>` id, so drop the raw one to keep
+      # role listings free of duplicates.
+      - name: Drop the raw row from the first attempt
         run: |
-          node --input-type=module <<'NODE'
-          const acc = process.env.CLOUDFLARE_ACCOUNT_ID;
-          const db = process.env.D1_DATABASE_ID;
-          const token = process.env.CLOUDFLARE_API_TOKEN;
-          const email = process.env.EMAIL;
-          const q = async (sql, params = []) => {
-            const response = await fetch(
-              `https://api.cloudflare.com/client/v4/accounts/${acc}/d1/database/${db}/query`,
-              {
-                method: 'POST',
-                headers: {
-                  authorization: `Bearer ${token}`,
-                  'content-type': 'application/json',
-                },
-                body: JSON.stringify({ sql, params }),
-              }
-            );
-            const body = await response.json();
-            if (!body.success) throw new Error(JSON.stringify(body.errors));
-            return body.result[0].results ?? [];
-          };
+          npx wrangler d1 execute "${{ inputs.database }}" --remote \
+            --command "DELETE FROM user_role WHERE id = '8ab93ae0-0a59-4980-8a3b-49f9503160c5'"
+        env:
+          CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+          CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
 
-          const users = await q('SELECT id, email, type FROM user WHERE email = ?', [email]);
-          console.log('users:', JSON.stringify(users));
-          if (!users.length) throw new Error(`no user with email ${email}`);
-          const userId = users[0].id;
-
-          const roles = await q("SELECT id, name FROM role WHERE name = 'super_admin'");
-          console.log('role:', JSON.stringify(roles));
-          if (!roles.length) throw new Error('no super_admin role');
-          const roleId = roles[0].id;
-
-          const existing = await q('SELECT id, role_id FROM user_role WHERE user_id = ?', [userId]);
-          console.log('existing user_role:', JSON.stringify(existing));
-          if (existing.some((row) => row.role_id === roleId)) {
-            console.log('already has super_admin');
-          } else {
-            const id = crypto.randomUUID();
-            await q('INSERT INTO user_role (id, user_id, role_id) VALUES (?, ?, ?)', [id, userId, roleId]);
-            console.log('inserted user_role', id);
-          }
-
-          const after = await q(
-            'SELECT ur.id, r.name FROM user_role ur JOIN role r ON r.id = ur.role_id WHERE ur.user_id = ?',
-            [userId]
-          );
-          console.log('after:', JSON.stringify(after));
-          NODE
+      - name: Show the result
+        run: |
+          npx wrangler d1 execute "${{ inputs.database }}" --remote --json \
+            --command "SELECT ur.id, r.name FROM user_role ur JOIN role r ON r.id = ur.role_id JOIN user u ON u.id = ur.user_id WHERE u.email = '${{ inputs.email }}'"
+        env:
+          CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+          CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
