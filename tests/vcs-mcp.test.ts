@@ -28,6 +28,7 @@ Object.assign(process.env, {
   VCS_JWT_AUDIENCE: 'lore-service',
   VCS_JWT_TTL_SECONDS: '300',
   VCS_JWT_ROOT_DOMAINS: '.example.test',
+  VCS_JWT_ENV: 'development',
 });
 execFileSync(
   process.execPath,
@@ -300,6 +301,7 @@ test('vcs_auth returns a token this deployment signed', async () => {
   assert.equal(decodedClaims.aud, 'lore-service');
   assert.equal(decodedClaims.sub, writerId);
   assert.deepEqual(decodedClaims.permissions, ['read', 'write']);
+  assert.equal(decodedClaims.env, 'development');
   assert.deepEqual(decodedClaims.root_domains, ['example.test']);
   assert.ok(decodedClaims.exp > decodedClaims.iat);
 

@@ -47,6 +47,26 @@ export function vcsRootDomains(): string[] {
     .filter(Boolean);
 }
 
+/**
+ * Which deployment minted this token.
+ *
+ * The two environments share one VCS, and a person can hold an account in both
+ * (same email, different user id). The token says which one it belongs to, so
+ * an operator reading the VCS's audit trail can tell them apart. Explicit
+ * `VCS_JWT_ENV` wins; otherwise the public host decides: `dev-…` is development.
+ */
+export function vcsEnvironment(): string {
+  const configured = (envConfigs.vcs_jwt_env || '').trim();
+  if (configured) return configured;
+  try {
+    const host = new URL(envConfigs.app_url).hostname;
+    if (/^(dev[-.]|staging[-.]|test[-.])/.test(host)) return 'development';
+  } catch {
+    // A malformed public URL is not worth failing a token over.
+  }
+  return 'production';
+}
+
 /** The actions granted globally (tier 1: `permission_claim`). */
 export function vcsPermissions(): string[] {
   const raw = envConfigs.vcs_jwt_permissions || 'read,write';
@@ -151,6 +171,7 @@ export async function issueVcsToken(userId: string): Promise<VcsCredential> {
     iat: now,
     exp: now + ttl,
     jti: crypto.randomUUID(),
+    env: vcsEnvironment(),
     permissions: vcsPermissions(),
     ...(vcsRootDomains().length > 0 ? { root_domains: vcsRootDomains() } : {}),
   };

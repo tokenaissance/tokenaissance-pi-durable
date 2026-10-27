@@ -229,6 +229,11 @@ The VCS finds the public half at `/.well-known/jwks.json` and the issuer
 document at `/.well-known/openid-configuration`. Both are public: they contain
 only public key material.
 
+`env` names the deployment that minted the token. The two environments share
+one VCS, and a person can register the same email in both; the user id (`sub`)
+is already a per-deployment UUID, and `env` makes the origin explicit for the
+VCS's audit trail and any environment-scoped policy added later.
+
 `root_domains` is not optional in practice: the VCS client refuses to send a
 token to a host the issuer did not name, so a token without it cannot
 authenticate a clone or push. List every host agents dial — the public one and,
