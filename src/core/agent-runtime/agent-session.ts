@@ -203,6 +203,19 @@ export class AgentSession extends DurableObject<Env> {
     }
 
     await this.ctx.storage.put(`deleted:${sessionId}`, Date.now());
+
+    // The backup goes first. Disposing the sandbox leaves the R2 prefix behind, and a
+    // restore on the next prompt would bring back the files of a conversation the user
+    // deleted. This call was lost once in an edit and only an actual removal test caught it.
+    await this.sandboxFor(sessionId)
+      .removeBackup(sessionId)
+      .catch((error: unknown) => {
+        logAgent('session.backup_remove_failed', {
+          sessionId,
+          reason: error instanceof Error ? error.message : String(error),
+        });
+      });
+
     // One step does the rest: a container's disk is ephemeral, so stopping it
     // discards the workspace with it, and clearing the object's storage lets the
     // platform reclaim the Durable Object. Deleting the tree first was redundant —

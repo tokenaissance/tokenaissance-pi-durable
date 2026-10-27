@@ -16,6 +16,15 @@ carried the change.
   blocks and mid-sentence paths stay code: an example is not a reference, and a picture
   between two words breaks the line.
 
+### Fixed
+
+- **Removing a conversation deletes its R2 backup — now actually.** The call had been lost
+  by a later edit and nothing failed, because removing the prefix is not on any happy path.
+  Testing it found the gap: a backup of 5 files / 30,291 bytes, `DELETE` → `{removed: true}`,
+  container `running: true → false`, and the prefix then answered "The specified key does not
+  exist" for both the manifest and a file inside it. Without the fix, a deleted
+  conversation's files came back on the next prompt that touched the same id.
+
 ### Changed
 
 - **The per-turn price is on hover.** Every turn printed "1,398 tokens · $0.0001" above its
