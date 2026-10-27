@@ -6,12 +6,15 @@ import { envConfigs } from '@/config';
 
 import { authenticateAdmin } from '../admin/auth';
 import { AdminError } from '../admin/types';
-import { callBridge, VcsError, type BridgeCallContext } from './bridge';
+import { bridgeHealth, callBridge, VcsError, type BridgeCallContext } from './bridge';
 import { exchangeToken } from './idp';
 import { challengeMissingToken } from './policy';
 
 /** Every tool names the permission it needs; the actor's RBAC roles decide. */
 const TOOL_PERMISSIONS = {
+  // No permission: liveness reveals nothing, and a caller that cannot do
+  // anything else still deserves an answer to "are you there?".
+  vcs_health: null,
   vcs_projects: 'vcs.read',
   vcs_status: 'vcs.read',
   vcs_auth_info: 'vcs.read',
@@ -26,8 +29,10 @@ function requirePermission(
   actor: { permissions: string[] },
   tool: ToolName
 ): void {
-  if (!matchPermission(TOOL_PERMISSIONS[tool], actor.permissions))
-    throw new VcsError(`missing permission ${TOOL_PERMISSIONS[tool]}`, 403);
+  const needed = TOOL_PERMISSIONS[tool];
+  if (needed === null) return;
+  if (!matchPermission(needed, actor.permissions))
+    throw new VcsError(`missing permission ${needed}`, 403);
 }
 
 function errorResponse(error: unknown): Response {
@@ -121,6 +126,21 @@ export async function handleVcsMcp(request: Request): Promise<Response> {
             }
           );
 
+        register(
+          'vcs_health',
+          'Report whether this endpoint, the bridge and the VCS are alive. Cheap: no repository access, no permission needed.',
+          {},
+          async () => {
+            const bridge = await bridgeHealth();
+            return {
+              ok: bridge.reachable && bridge.backend === 'up',
+              worker: 'up',
+              bridge,
+              idp_configured: Boolean(envConfigs.vcs_idp_token_endpoint),
+              request_id: requestId,
+            };
+          }
+        );
         register(
           'vcs_projects',
           'List the repositories this identity may reach.',

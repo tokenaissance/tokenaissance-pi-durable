@@ -59,3 +59,41 @@ export async function callBridge<T>(
   }
   return body.data;
 }
+
+export interface BridgeHealth {
+  reachable: boolean;
+  backend: string;
+  latencyMs: number | null;
+  detail?: string;
+}
+
+/**
+ * Ask the bridge how it and the backend are. A health check must report, not
+ * throw: "the bridge did not answer" is a valid answer to "is it alive".
+ */
+export async function bridgeHealth(): Promise<BridgeHealth> {
+  const base = envConfigs.vcs_bridge_url?.replace(/\/$/, '');
+  if (!base) return { reachable: false, backend: 'unknown', latencyMs: null, detail: 'VCS_BRIDGE_URL is not set' };
+  const startedAt = Date.now();
+  try {
+    const response = await fetch(`${base}/health`, {
+      signal: AbortSignal.timeout(2_000),
+    });
+    const body = (await response.json().catch(() => ({}))) as {
+      backend?: { state?: string; detail?: string };
+    };
+    return {
+      reachable: true,
+      backend: body.backend?.state ?? 'unknown',
+      latencyMs: Date.now() - startedAt,
+      ...(body.backend?.detail ? { detail: body.backend.detail } : {}),
+    };
+  } catch (error) {
+    return {
+      reachable: false,
+      backend: 'unknown',
+      latencyMs: Date.now() - startedAt,
+      detail: (error as Error).name === 'TimeoutError' ? 'timeout' : String((error as Error).message),
+    };
+  }
+}
