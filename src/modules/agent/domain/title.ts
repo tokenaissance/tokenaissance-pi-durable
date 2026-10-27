@@ -18,8 +18,12 @@ export function deriveTitle(text: string, limit = 60): string {
     inner.length <= 24 ? ` ${inner} ` : ' '
   );
 
+  // Markdown markers are removed at the start of a line only: a global strip ate the `>`
+  // in `printf 'hello' > greeting.txt` and silently rewrote the command.
   value = value
-    .replace(/[#>*_]+/g, ' ')
+    .replace(/^\s*#{1,6}\s*/gm, '')
+    .replace(/^\s*>\s*/gm, '')
+    .replace(/\*\*|__/g, '')
     .replace(/\s+/g, ' ')
     .trim();
 

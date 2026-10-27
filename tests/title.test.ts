@@ -46,3 +46,11 @@ test('an empty or code-only prompt still yields something', () => {
   assert.equal(deriveTitle('```\nls -la\n```'), 'ls -la');
   assert.equal(deriveTitle('   '), '');
 });
+
+test('a redirect survives: the title is not a markdown document', () => {
+  // `>` was stripped globally once, turning a shell redirect into a different command.
+  const title = deriveTitle(
+    "Run exactly: printf 'hello' > greeting.txt && cat greeting.txt"
+  );
+  assert.match(title, /printf 'hello' > greeting\.txt/);
+});
