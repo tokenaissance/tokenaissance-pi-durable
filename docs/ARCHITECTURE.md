@@ -520,7 +520,7 @@ export const Route = createFileRoute('/api/agent/sessions/$id/prompt')({
 │   ├── core/agent-runtime/
 │   │   ├── agent-session.ts              # DO + PiHarness（Frameworks 层）
 │   │   ├── sandbox.ts                    # DO + Container
-│   │   └── tools.ts                      # defineTool：bash/edit unsafe，read/write safe
+│   │   └── tools.ts                      # defineTool：内置四个都没声明 replay → 默认 unsafe
 │   ├── modules/agent/
 │   │   ├── domain/{session,entry,frame}.ts
 │   │   ├── ports/{session-gateway,tool-runtime}.ts

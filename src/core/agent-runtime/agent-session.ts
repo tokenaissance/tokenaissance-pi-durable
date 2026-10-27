@@ -63,9 +63,12 @@ export class AgentSession extends DurableObject<Env> {
 
     const models = createWorkerModels(env);
     const registry = createRegistry();
-    // pi's own read / write / edit / bash. Their `replay` flags are pi's
-    // (read + write safe, bash + edit unsafe), so an interrupted run surfaces
-    // instead of silently re-executing a shell command.
+    // pi's own read / write / edit / bash. None of them declares `replay`, and
+    // pi defaults an undeclared tool to `unsafe` (pi-durable 1.1.0,
+    // `harness/tool.js`: `replay: tool.replay ?? "unsafe"`) — so an interrupted
+    // call surfaces as "may have partially run" rather than being re-executed.
+    // This comment said "read + write safe" until a scene audit checked the
+    // installed package; every earlier drawing repeated it.
     registry.install(CodingTools);
     // pi's `read` refuses images; this one hands the picture to the model, which is
     // what makes "show me the image" answerable without printing bytes.
