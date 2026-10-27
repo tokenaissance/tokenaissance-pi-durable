@@ -6,7 +6,9 @@
 # files nobody touched. That happened twice in two days, both times in files committed by a
 # parallel stream. Checking the files about to be pushed is cheap and catches both cases.
 base=$(git rev-parse --abbrev-ref --symbolic-full-name '@{push}' 2>/dev/null || echo origin/dev)
-files=$(git diff --name-only "$base"..HEAD -- '*.ts' '*.tsx' '*.js' '*.jsx' '*.mjs' '*.cjs' '*.json' '*.css' '*.md' '*.mdx' '*.yml' '*.yaml' 2>/dev/null)
+# --diff-filter=d drops deletions: prettier exits non-zero for a path that no longer
+# exists, which made every commit that deletes a file unpushable.
+files=$(git diff --name-only --diff-filter=d "$base"..HEAD -- '*.ts' '*.tsx' '*.js' '*.jsx' '*.mjs' '*.cjs' '*.json' '*.css' '*.md' '*.mdx' '*.yml' '*.yaml' 2>/dev/null)
 
 if [ -z "$files" ]; then
   exit 0
