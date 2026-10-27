@@ -60,8 +60,8 @@ export function PromptInput({
           )}
           onClick={onStop}
         >
-          <Square className="mr-2 size-4" />
-          {m['settings.agent.stop']()}
+          <Square className="size-4 sm:mr-2" />
+          <span className="hidden sm:inline">{m['settings.agent.stop']()}</span>
         </button>
       ) : (
         <button
@@ -69,9 +69,13 @@ export function PromptInput({
           className={cn(buttonVariants(), 'min-h-11 sm:min-h-0')}
           disabled={disabled || !value.trim()}
           onClick={onSend}
+          aria-label={m['settings.agent.send']()}
+          title={m['settings.agent.send']()}
         >
-          <Send className="mr-2 size-4" />
-          {m['settings.agent.send']()}
+          <Send className="size-4 sm:mr-2" />
+          {/* The label is desktop-only: at 375px it took a third of the row and the
+              placeholder wrapped inside the input. */}
+          <span className="hidden sm:inline">{m['settings.agent.send']()}</span>
         </button>
       )}
     </div>

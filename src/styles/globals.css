@@ -406,7 +406,17 @@
   max-width: 100%;
 }
 .agent-markdown .agent-inline-figure a {
-  display: inline-block;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  /* The frame shrinks to the image but never to nothing: a small source used to render as a
+     dot with no box, and an empty box waits for the bytes instead of shifting the sentence
+     below it. A tall image still moves the text once when it arrives — honest, and cheaper
+     than reserving 4:3 for a 24px dot. */
+  min-width: 2.5rem;
+  min-height: 2.5rem;
+  padding: 0.25rem;
+  max-width: 100%;
   line-height: 0;
   border: 1px solid var(--border);
   border-radius: 0.375rem;

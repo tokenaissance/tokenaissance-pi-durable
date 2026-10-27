@@ -14,10 +14,13 @@ import { buttonVariants } from '@/components/ui/button';
 export function TurnActions({
   text,
   timestamp,
+  usage,
   onRetry,
 }: {
   text: string;
   timestamp: string;
+  /** "1,398 tokens · $0.0001" — shown on hover, not printed on every turn. */
+  usage?: string;
   /** Puts the prompt that produced this turn back in the composer. */
   onRetry?: () => void;
 }) {
@@ -49,7 +52,11 @@ export function TurnActions({
   return (
     <div className="text-muted-foreground flex items-center gap-0.5 text-xs">
       {at ? (
-        <time dateTime={at.toISOString()} className="tabular-nums">
+        <time
+          dateTime={at.toISOString()}
+          title={usage}
+          className="tabular-nums"
+        >
           {time}
         </time>
       ) : null}

@@ -16,6 +16,20 @@ carried the change.
   blocks and mid-sentence paths stay code: an example is not a reference, and a picture
   between two words breaks the line.
 
+### Changed
+
+- **The per-turn price is on hover.** Every turn printed "1,398 tokens · $0.0001" above its
+  actions; the number is still there, on the timestamp's tooltip, and the row keeps only the
+  time and the two icon buttons.
+- **The composer fits a phone.** At 375px the Send label took a third of the row and pushed
+  the placeholder onto two clipped lines: the label is desktop-only now (icon + `aria-label`
+  on small screens) and the placeholder is "Ask the agent…". Measured at 375×812: composer
+  185 → 233px, one-line placeholder, no horizontal scroll.
+- **The inline image frame reserves space.** The box is at least 2.5rem and grows with the
+  image, so a small file no longer renders as a bare dot and nothing shifts when the bytes
+  arrive; a tall image still moves the text once. A fixed 4:3 frame was tried and rejected —
+  it made a 24px image look like a broken picture in an empty box.
+
 ### Fixed
 
 - **Reads and writes refuse symlinks.** Every component of the path is `lstat`-ed, so a link

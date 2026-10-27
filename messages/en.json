@@ -1299,7 +1299,7 @@
   "settings.agent.new": "New session",
   "settings.agent.empty": "No sessions yet.",
   "settings.agent.open": "Open",
-  "settings.agent.placeholder": "Ask the agent to do something…",
+  "settings.agent.placeholder": "Ask the agent…",
   "settings.agent.send": "Send",
   "settings.agent.stop": "Stop",
   "settings.agent.limit": "This tab is over the stream limit. Close another tab to reconnect.",

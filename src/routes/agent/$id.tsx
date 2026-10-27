@@ -299,16 +299,21 @@ function AgentSessionPage() {
                               price used to sit between the sentence and the tool
                               card, where it read as the price of that sentence. */}
                           <div className="flex flex-wrap items-center justify-between gap-2 pt-1">
-                            <p className="text-muted-foreground text-xs tabular-nums">
-                              {entry.usage
-                                ? `${entry.usage.totalTokens.toLocaleString()} tokens${
-                                    entry.usage.costUsd
-                                      ? ` · $${entry.usage.costUsd.toFixed(4)}`
-                                      : ''
-                                  }`
-                                : ''}
-                            </p>
+                            {/* The price sits on the timestamp instead of in a line of its
+                                own: every turn carried "1,398 tokens · $0.0001" above the
+                                actions, which is a lot of ink for a number nobody reads
+                                mid-conversation. Hover (or focus) still shows it. */}
+                            <span aria-hidden className="flex-1" />
                             <TurnActions
+                              usage={
+                                entry.usage
+                                  ? `${entry.usage.totalTokens.toLocaleString()} tokens${
+                                      entry.usage.costUsd
+                                        ? ` · $${entry.usage.costUsd.toFixed(4)}`
+                                        : ''
+                                    }`
+                                  : undefined
+                              }
                               text={entry.text}
                               timestamp={entry.timestamp}
                               onRetry={

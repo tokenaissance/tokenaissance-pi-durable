@@ -1299,7 +1299,7 @@
   "settings.agent.new": "新建会话",
   "settings.agent.empty": "还没有会话。",
   "settings.agent.open": "打开",
-  "settings.agent.placeholder": "让 agent 做点什么…",
+  "settings.agent.placeholder": "让 agent 做事…",
   "settings.agent.send": "发送",
   "settings.agent.stop": "停止",
   "settings.agent.limit": "本标签页超出了连接上限，关掉另一个标签页后可重连。",
