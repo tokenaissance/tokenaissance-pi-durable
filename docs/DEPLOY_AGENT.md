@@ -98,49 +98,51 @@ npx wrangler d1 execute pi-durable-db --remote --config wrangler.jsonc --command
 Nothing in this repository can erase an `AgentSession` object without that account's
 session; if the erasure is the point, the user has to sign in and use the endpoint.
 
-## The key contains a colon, and `wrangler r2 object` cannot address it
+## `wrangler r2 object` talks to local state, not to the bucket
 
-Recorded 2026-10-27 after a false alarm that cost an afternoon. The backup works; the
-CLI that was used to check it does not.
-
-Keys are `workspaces/<userId>:<conversationId>/…`. Ask `wrangler` for one:
+Recorded 2026-10-27, twice — the first version of this section blamed the colon in the
+key and was wrong. `wrangler r2 object get|put|delete` defaults to **local** state
+(`.wrangler/state/v3/r2/<bucket>`), so:
 
 ```bash
-npx wrangler r2 object get \
-  tokenaissance-workspaces/workspaces/5f6e…:7/manifest.json --pipe
-# ✘ The specified key does not exist.
+npx wrangler r2 object put "$B/workspaces/<user>:7/manifest.json" --file m.json
+# Upload complete.                        ← into .wrangler/state, not into R2
+npx wrangler r2 object get "$B/workspaces/<user>:7/manifest.json" --pipe
+# ✘ The specified key does not exist.     ← the local store never had it
 ```
 
-The object is there. `wrangler r2 object put` is worse: it prints `Upload complete` and
-writes nothing. The REST API answers correctly:
+Nothing in that is about the key. `--remote` reaches the real bucket, and it wants an
+API token (`CLOUDFLARE_API_TOKEN`) rather than the OAuth session the other wrangler
+commands use — which is why this machine can run `wrangler d1 --remote` and still cannot
+`wrangler r2 object --remote`.
+
+Read and list through the REST API instead, which works with the OAuth session:
 
 ```bash
 ACC=<account id>; B=tokenaissance-workspaces
-# list (paginate: result_info.cursor)
+# list — pages at 20, follow result_info.cursor
 curl -s -H "Authorization: Bearer $CF_TOKEN" \
   "https://api.cloudflare.com/client/v4/accounts/$ACC/r2/buckets/$B/objects?prefix=workspaces/"
 # read one object — the whole key percent-encoded, slashes included
 curl -s -H "Authorization: Bearer $CF_TOKEN" \
-  "https://api.cloudflare.com/client/v4/accounts/$ACC/r2/buckets/$B/objects/workspaces%2F5f6e%E2%80%A6%3A7%2Fmanifest.json"
+  "https://api.cloudflare.com/client/v4/accounts/$ACC/r2/buckets/$B/objects/workspaces%2F<userId>%3A7%2Fmanifest.json"
 ```
 
-The API has no upload; writing a key like this needs the S3 API with an R2 token, or a
-Worker. That is the reason the migration below is still outstanding rather than done.
+The API has no upload, so writing a key needs either `--remote` with a token or a
+Worker. That is why the migration below is still outstanding.
 
-The list endpoint pages at 20 and says so (`result_info.is_truncated`), so follow the
-cursor — a single call looks like the bucket has exactly twenty objects, and an object
-that a prefix query finds can look "missing" from the unpaginated view.
+The list endpoint pages at twenty and says so (`result_info.is_truncated`), so follow the
+cursor — a single call looks like the bucket has exactly twenty objects, and an object a
+prefix query finds can look "missing" from the unpaginated view.
 
 The bucket has no object-expiration rule; its only lifecycle rule aborts incomplete
 multipart uploads after 7 days, so a backup is never deleted by the platform.
 
-What the bucket held on 2026-10-27, read that way: 21 objects. Six prefixes in the
-current shape (`workspaces/<uuid>:7/…`), and four legacy ones — `workspaces/7/` and
-`workspaces/228/` with empty manifests, `workspaces/22/` with three small files from a
-dev account that no longer exists, `workspaces/53/` with one file whose content is
-`prod-after-removal`. Nothing of a live user's work is stranded there; the earlier
-claim that the backup "reported success and left no key" was this CLI bug, not the
-deployment.
+What the bucket held on 2026-10-27, read that way: 21 objects — six prefixes in the
+current shape (`workspaces/<uuid>:7/…`), and four legacy ones. `workspaces/53/` holds one
+file whose content is `prod-after-removal`; `workspaces/22/` three small files from a dev
+account that no longer exists; `workspaces/7/` and `workspaces/228/` empty manifests.
+Nothing of a live user's work is stranded.
 
 ## Carrying workspace backups over the user-namespaced prefix
 
@@ -154,12 +156,14 @@ readable by the app any more**: nothing looks for them.
 
 ```bash
 B=tokenaissance-workspaces
+# Every one of these needs --remote and CLOUDFLARE_API_TOKEN; without them it edits
+# .wrangler/state (see the section above).
 # 1. does the old prefix have anything? a backup only exists if a manifest was written
-npx wrangler r2 object get "$B/workspaces/7/manifest.json" --pipe
+npx wrangler r2 object get "$B/workspaces/7/manifest.json" --remote --pipe
 # 2. copy the manifest, then every path it lists, to the namespaced key
-npx wrangler r2 object put "$B/workspaces/<user>:7/manifest.json" --file manifest.json
+npx wrangler r2 object put "$B/workspaces/<user>:7/manifest.json" --remote --file manifest.json
 # 3. delete the old key only after the new one reads back
-npx wrangler r2 object delete "$B/workspaces/7/manifest.json"
+npx wrangler r2 object delete "$B/workspaces/7/manifest.json" --remote
 ```
 
 Two cases differ:

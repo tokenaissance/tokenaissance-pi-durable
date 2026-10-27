@@ -798,10 +798,11 @@ measurement the most expensive kind of mistake. Two habits:
 
 - **Prove the tool can see.** When the observation is "absent" — no key, no row, no
   file — first make one appear and watch the same command find it. `wrangler r2
-object get` answers "The specified key does not exist" for a key containing `:`, and
-  `r2 object put` prints "Upload complete" while writing nothing; the REST API reads
-  both correctly and its list pages at 20, so a single call looks like the whole
-  bucket.
+object put` prints "Upload complete" into `.wrangler/state` and `get` then answers
+  "The specified key does not exist" for a key that is perfectly fine in the bucket;
+  `--remote` is the flag that reaches R2, and it wants `CLOUDFLARE_API_TOKEN`, which
+  the other wrangler commands do not. Two hours went into blaming the colon in the key
+  before anyone checked which store the command was reading.
 - **Make the assertion bite.** After adding a check, break the code it guards and
   watch that check — and only that check — go red. `pnpm verify:sandbox` is built that
   way: removing `killAll`'s `process.kill()` fails the abort assertion and nothing
