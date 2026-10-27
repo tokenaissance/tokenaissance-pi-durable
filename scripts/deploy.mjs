@@ -11,10 +11,12 @@
  *      and route win over what the build produced,
  *   4. deploy with `--var VITE_APP_URL`, so the bundle and the runtime var agree.
  *
- * Usage:
- *   pnpm cf:deploy                    # production
- *   pnpm cf:deploy --mode=dev          # dev
- *   node scripts/deploy.mjs --mode=dev --skip-build
+ * Usage — the target is positional and defaults to dev, so the command with no
+ * arguments can never reach production by accident:
+ *
+ *   pnpm cf:deploy            # dev
+ *   pnpm cf:deploy prod       # production
+ *   pnpm cf:deploy dev --skip-build
  */
 import { execFileSync } from 'node:child_process';
 import { existsSync, readFileSync, writeFileSync } from 'node:fs';
@@ -36,15 +38,16 @@ const MODES = {
 };
 
 const args = process.argv.slice(2);
-const modeArg =
-  args.find((arg) => arg.startsWith('--mode='))?.split('=')[1] ?? 'prod';
+// The target is positional and defaults to dev: a bare `cf:deploy` must not be
+// able to reach production by accident.
+const modeArg = args.find((arg) => !arg.startsWith('--')) ?? 'dev';
 const skipBuild = args.includes('--skip-build');
 const dryRun = args.includes('--dry-run');
 
 const mode = MODES[modeArg];
 if (!mode) {
   console.error(
-    `unknown --mode=${modeArg}; expected ${Object.keys(MODES).join(' or ')}`
+    `unknown target "${modeArg}"; expected ${Object.keys(MODES).join(' or ')}`
   );
   process.exit(1);
 }
