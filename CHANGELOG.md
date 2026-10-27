@@ -3,7 +3,7 @@
 All notable changes to this deployment. Dates are the date of the deploy that
 carried the change.
 
-## [Unreleased]
+## [0.2.6] - 2026-10-27
 
 ### Fixed
 
@@ -26,13 +26,17 @@ carried the change.
   here" were the same value; with no prior manifest `syncUp` wrote `{"files":[]}` and
   reported success with no reason. It now reports `collect-failed` and writes nothing.
 
-### Fixed
-
 - **`read` refuses a binary file instead of decoding it.** A PDF or a zip reached the
   model as a screen of `U+FFFD`; the host now sniffs the first 8 KiB (a NUL byte, or
   bytes that cannot be UTF-8) and answers with the file's name and size, pointing at
   `read_image` and the workspace download. Images were already refused by pi itself —
   this closes the file types its image sniff does not cover.
+
+- **The landing page threw away its own tree on load.** `SupportWidget` decided whether
+  to render from a query whose cache arrives hydrated, so the first client render saw
+  `tickets: true` where the server had rendered `null` — React reported "Hydration failed
+  because the server rendered HTML didn't match the client" and re-rendered the page.
+  Found by scanning the running page, which is the only place it shows.
 
 ### Added
 
