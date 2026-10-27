@@ -638,6 +638,7 @@ Scenes (Excalidraw+ workspace, collection `1dcq2VwQqx1`):
 | 客户端连接状态机（SSE）                                 | `5FCpS5aaez7` | stream states                                                |
 | 任务状态机与 generation 相位                            | `68MraYsuLM0` | task lifecycle                                               |
 | 图片链路（已实测）                                      | `75FcBlBj7AM` | `read_image` → `ImageContent` → transcript                   |
+| 工作区持久化（已实测）                                  | `3FsnMDjxf8m` | run_end → R2 → syncDown；跳过规则、上限、移除删前缀          |
 | 工具目录与边界（已实测）                                | `8rRk4XUYadX` | all six tools, replay flags, caps, which side of the sandbox |
 | 权限与额度（已实测）                                    | `3O8fqO7Wx0k` | session ownership → tool boundary → credits/limits           |
 | 模型与调用（已实测）                                    | `6QlfZX81ZtT` | default model, modalities, gateway, token→credit             |
