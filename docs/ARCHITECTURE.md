@@ -96,6 +96,10 @@ export { Sandbox } from './src/core/agent-runtime/sandbox';
 RPC 通道，不是容器内的 shell。容器里没有用户凭据，只有镜像本身与该会话的工作区，这是可接受
 的残余面；要彻底关闭需要在镜像层做 mount 命名空间，不值得。
 
+**移除的顺序由 `performRemoval` 固定**（标记 deleted → 删 R2 前缀 → dispose），三步以注入的
+形式传入，顺序与失败行为都有测试。这条曾经无声失效：`removeBackup` 的调用被一次注释改写吃掉，
+CHANGELOG 与图上都已经写了"会删前缀"。现在改顺序或去掉某步会让 `tests/removal.test.ts` 直接红。
+
 **工作区容量**：每次 run 结束用 `du -sb /workspace` 记录体积（`session.workspace_size`），
 超过 **1 GiB** 时下一次提交返回 `413 {reason: 'workspace_full', bytes}`——不删文件，也不让
 失败表现为随机的命令错误。
