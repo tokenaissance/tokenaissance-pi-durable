@@ -27,11 +27,8 @@ export function issuerOf(request: Request): string {
 
 /** Where tokens for this resource are issued (the IdP, not this Worker). */
 export function authorizationServerOf(): string {
-  return (
-    envConfigs.vcs_authorization_server?.replace(/\/$/, '') ||
-    envConfigs.vcs_idp_token_endpoint?.replace(/\/token$/, '') ||
-    ''
-  );
+  // The VCS owns its auth service, so there is no separate issuer to name.
+  return envConfigs.vcs_url?.replace(/\/$/, '') ?? '';
 }
 
 /**

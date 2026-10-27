@@ -37,13 +37,10 @@ export const envConfigs: Record<string, string> = {
   auth_secret: procEnv.AUTH_SECRET ?? '',
   auth_cookie_prefix: procEnv.AUTH_COOKIE_PREFIX ?? '',
 
-  // VCS token exchange (RFC 8693): the IdP that mints partition-scoped tokens
-  vcs_idp_token_endpoint: procEnv.VCS_IDP_TOKEN_ENDPOINT ?? '',
-  vcs_idp_client_id: procEnv.VCS_IDP_CLIENT_ID ?? '',
-  vcs_idp_client_secret: procEnv.VCS_IDP_CLIENT_SECRET ?? '',
-  vcs_authorization_server: procEnv.VCS_AUTHORIZATION_SERVER ?? '',
-  vcs_audience: procEnv.VCS_AUDIENCE ?? 'vcs',
-  vcs_resource_template: procEnv.VCS_RESOURCE_TEMPLATE ?? '',
+  // VCS authentication: the CLI in the bridge does the exchange, so these only
+  // say where the server is and which token type to log in with.
+  vcs_url: procEnv.VCS_URL ?? '',
+  vcs_token_type: procEnv.VCS_TOKEN_TYPE ?? 'lore',
 
   // VCS bridge (server-only): the cluster-side process that owns the working copies
   vcs_bridge_url: procEnv.VCS_BRIDGE_URL ?? '',

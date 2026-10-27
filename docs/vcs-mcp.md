@@ -15,21 +15,19 @@ The endpoint is machine-only: cookies never authorize it, and a caller must send
 through the existing admin-key path, and the account's RBAC roles decide what the
 tools may do:
 
-| tool                | permission  |
-| ------------------- | ----------- |
-| `vcs_projects`      | `vcs.read`  |
-| `vcs_auth_info`     | `vcs.read`  |
-| `vcs_token`         | `vcs.token` |
-| `vcs_branch_create` | `vcs.write` |
-| `vcs_lock`          | `vcs.write` |
-| `vcs_health`        | _(none)_    |
+| tool         | permission  |
+| ------------ | ----------- |
+| `vcs_auth`   | `vcs.token` |
+| `vcs_health` | *(none)*    |
 
-`vcs_status` is deliberately absent: a working-tree status describes the
-_caller's_ checkout, which the server cannot see. The client answers it itself,
-with the scoped token it already has.
+Two tools, on purpose. This endpoint hands out a credential and answers whether
+it is alive; everything else — listing repositories, creating branches, taking
+locks, clone, commit, push — belongs to the client, which already has a working
+copy and a CLI.
 
-`vcs.write` is not implied by `vcs.read`: granting read does not let a client
-mutate a working copy. A wildcard role (`vcs.*`, or `*`) covers both.
+There is no `vcs.read`/`vcs.write` split any more because nothing here reads or
+writes a repository. The only authority is `vcs.token`: may this caller obtain a
+credential at all?
 
 A missing permission returns the tool result with `isError: true` rather than a
 silent empty answer, so the agent can tell "not allowed" from "nothing there".
@@ -92,20 +90,21 @@ knowing anything about accounts.
 wrong place for them; the client speaks to the VCS directly. What it needs for
 that is a credential, which `vcs_token` mints (below).
 
-## `vcs_token`: why a token exchange, and why here
+## `vcs_auth`: how the credential is obtained, and where
 
-The agent holds two different credentials in this flow, and the VCS accepts only
-one of them:
+The agent holds a credential for this application; the VCS accepts its own. The
+bridge bridges that gap with the VCS CLI, which already knows how to log in,
+cache the identity and report its expiry:
 
 ```
-agent ──Bearer A──▶ MCP Worker      A: "who I am to this application"
-agent ──Bearer B──▶ VCS :41337      B: "what I may read or write in partition X"
+agent ──Bearer A──▶ MCP Worker ──A in the body──▶ bridge ──LORE_TOKEN=A──▶ CLI
+                                                       CLI: auth login <VCS_URL>
+                                                       CLI: auth info --with-identity-token
+                   ◀── { token, user_id, expires_at, auth_url }
 ```
 
-`A` has this application as its audience, so the VCS rejects it. `B` must name
-the VCS as audience and, under Tier 2 authorisation, carry
-`resource=…/partitions/<id>`. Something has to trade one for the other, under
-control, which is what RFC 8693 defines:
+The caller's credential reaches the CLI through its **environment**, never argv,
+and the token the CLI cached is the only thing that travels back.
 
 ```
 POST https://idp.example.com/token
