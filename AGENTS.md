@@ -789,6 +789,23 @@ Keep `.env.example` minimal; don't add provider keys to it.
 9. **Run the `security-scan` skill before every `git commit`** — it checks for leaked secrets, injection/XSS/logic vulnerabilities in the diff, and `.gitignore`/`.dockerignore` gaps. HIGH findings block the commit.
 10. **Multi-statement writes use `atomic()`, never `db().transaction()`.** The latter is not atomic on D1. See "Atomic writes".
 11. **Upgrading a project from newer template code?** Follow `UPGRADING.md`. **Changing the template in a way existing projects must act on?** Add an entry there.
+12. **A negative from a tool is evidence about the tool, not about the system.** Before concluding that data is missing, prove the check can see data that is there — hand-write one object and read it back, ask for a row you know exists. An afternoon was spent "fixing" a backup that was never broken because one CLI silently could not address the keys (`docs/DEPLOY_AGENT.md`, "The key contains a colon").
+
+### Verifying a check before trusting it
+
+Every claim in this repo is supposed to rest on a measurement, which makes a broken
+measurement the most expensive kind of mistake. Two habits:
+
+- **Prove the tool can see.** When the observation is "absent" — no key, no row, no
+  file — first make one appear and watch the same command find it. `wrangler r2
+object get` answers "The specified key does not exist" for a key containing `:`, and
+  `r2 object put` prints "Upload complete" while writing nothing; the REST API reads
+  both correctly and its list pages at 20, so a single call looks like the whole
+  bucket.
+- **Make the assertion bite.** After adding a check, break the code it guards and
+  watch that check — and only that check — go red. `pnpm verify:sandbox` is built that
+  way: removing `killAll`'s `process.kill()` fails the abort assertion and nothing
+  else, and with the binary guard disabled `doc.pdf` reads as text.
 
 ## Cloud Sandbox Notes (Tokenaissance Code / e2b)
 
