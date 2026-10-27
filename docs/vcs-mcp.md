@@ -8,6 +8,11 @@ cluster; this Worker never touches the repository itself.
 agent ──MCP/HTTPS──▶ Worker (/api/mcp/vcs) ──HTTPS + service token──▶ bridge ──CLI──▶ VCS
 ```
 
+## Diagrams
+
+- [Two-tool MCP and the auth-only bridge](https://app.excalidraw.com/s/9Zq6XgRe98z/Aklfx0M5OWv)
+- [auth flow: agent key → CLI login → identity token](https://app.excalidraw.com/s/9Zq6XgRe98z/7nN3cawESaK)
+
 ## Authentication and permissions
 
 The endpoint is machine-only: cookies never authorize it, and a caller must send
