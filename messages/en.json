@@ -1321,5 +1321,22 @@
   "settings.agent.tool_failed": "failed",
   "settings.agent.copy": "Copy this answer",
   "settings.agent.copied": "Copied",
-  "settings.agent.retry": "Put this prompt back in the composer"
+  "settings.agent.retry": "Put this prompt back in the composer",
+  "settings.agent.workspace.title": "Workspace",
+  "settings.agent.workspace.browse": "Browse workspace files",
+  "settings.agent.workspace.description": "Files the agent wrote in this conversation’s workspace. Read-only: open folders, preview images, download files.",
+  "settings.agent.workspace.root": "Workspace",
+  "settings.agent.workspace.up": "Up one level",
+  "settings.agent.workspace.refresh": "Refresh the listing",
+  "settings.agent.workspace.loading": "Opening the workspace…",
+  "settings.agent.workspace.loading_hint": "A stopped container has to start first, which can take a minute.",
+  "settings.agent.workspace.unavailable": "Workspace unavailable",
+  "settings.agent.workspace.retry": "Try again",
+  "settings.agent.workspace.empty": "This folder is empty.",
+  "settings.agent.workspace.truncated": "Only the first {count} entries are shown.",
+  "settings.agent.workspace.download_file": "Download {name}",
+  "settings.agent.workspace.too_large": "Too large to download",
+  "settings.agent.workspace.back": "Back to files",
+  "settings.agent.workspace.preview_file": "Preview {name}",
+  "settings.agent.workspace.preview_failed": "This image could not be loaded."
 }

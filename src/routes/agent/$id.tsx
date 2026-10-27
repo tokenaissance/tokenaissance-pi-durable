@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { createFileRoute } from '@tanstack/react-router';
-import { ArrowLeft, TriangleAlert } from 'lucide-react';
+import { ArrowLeft, FolderTree, TriangleAlert } from 'lucide-react';
 import { toast } from 'sonner';
 
 import { Link } from '@/core/i18n/navigation';
@@ -17,8 +17,9 @@ import { PromptInput } from '@/components/agent/prompt-input';
 import { Reasoning } from '@/components/agent/reasoning';
 import { ToolTrace } from '@/components/agent/tool-trace';
 import { TurnActions } from '@/components/agent/turn-actions';
+import { WorkspaceSheet } from '@/components/agent/workspace-sheet';
 import { Bubble, BubbleContent } from '@/components/ui/bubble';
-import { buttonVariants } from '@/components/ui/button';
+import { Button, buttonVariants } from '@/components/ui/button';
 import { Message, MessageContent } from '@/components/ui/message';
 import {
   MessageScroller,
@@ -43,6 +44,9 @@ function AgentSessionPage() {
   const [text, setText] = useState('');
   const [limitHit, setLimitHit] = useState(false);
   const [needsCredits, setNeedsCredits] = useState(false);
+  // Whether the workspace browser is open. Nothing is fetched until it is: the first
+  // listing may have to start this conversation's container, which is slow.
+  const [workspaceOpen, setWorkspaceOpen] = useState(false);
 
   // 1. The stream is the only writer of the transcript after mount.
   useAgentStream({
@@ -185,7 +189,20 @@ function AgentSessionPage() {
         >
           <ArrowLeft className="size-4" />
         </Link>
-        <h1 className="min-w-0 truncate text-base font-medium">{title}</h1>
+        <h1 className="min-w-0 flex-1 truncate text-base font-medium">
+          {title}
+        </h1>
+        {/* Where the work is: the files the agent wrote are the conversation's
+            output, and the transcript only shows the ones it happened to preview. */}
+        <Button
+          variant="ghost"
+          size="icon-sm"
+          className="size-11 shrink-0 sm:size-8"
+          aria-label={m['settings.agent.workspace.browse']()}
+          onClick={() => setWorkspaceOpen(true)}
+        >
+          <FolderTree className="size-4" aria-hidden />
+        </Button>
       </header>
       {needsCredits ? (
         <div className="border-border bg-muted/40 flex flex-wrap items-center gap-3 rounded-lg border px-3 py-2 text-sm">
@@ -363,6 +380,12 @@ function AgentSessionPage() {
           <MessageScrollerButton className="inset-s-auto end-3 bottom-3 min-h-11 min-w-11 translate-x-0 shadow-lg ring-1 ring-black/10 backdrop-blur sm:end-4 sm:bottom-4 sm:size-8 sm:min-h-0 sm:min-w-0" />
         </MessageScroller>
       </MessageScrollerProvider>
+
+      <WorkspaceSheet
+        sessionId={id}
+        open={workspaceOpen}
+        onOpenChange={setWorkspaceOpen}
+      />
 
       <div className="bg-background shrink-0 border-t px-4 py-3 md:px-6">
         {/* The support bubble is fixed to the viewport's bottom-right corner; keep
