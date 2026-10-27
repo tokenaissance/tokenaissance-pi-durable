@@ -75,3 +75,51 @@ test('readTextFile still returns text unchanged', async () => {
   assert.equal(result.ok, true);
   assert.equal(result.value, 'line one\nline two\n');
 });
+
+test('the path `read` actually takes refuses binary (scanLines)', async () => {
+  // pi opens a binary reader and, for anything that is not an image, scans lines
+  // through `scanLines` — it never calls `readTextFile`. This is the assertion that
+  // matters for what a model sees.
+  const zip = bytes(0x50, 0x4b, 0x03, 0x04, 0x00, 0x00, 0x11, 0x22);
+  const sandbox = {
+    readFile: async () => ({ body: zip, size: zip.byteLength }),
+    stat: async () => ({ type: 'file', size: zip.byteLength }),
+    ensureWorkspace: async () => '/workspace',
+  } as unknown as ConstructorParameters<typeof ContainerExecutionEnv>[0];
+
+  const env = new ContainerExecutionEnv(sandbox, 'session', 'sandbox:test');
+  const opened = await env.openBinaryReader(
+    'bundle.zip',
+    undefined,
+    {} as never
+  );
+  if (!opened.ok) throw new Error(`expected a reader: ${opened.error.message}`);
+
+  const scanned = await opened.value.scanLines({ startLine: 0 }, {} as never);
+  assert.equal(scanned.ok, false);
+  if (scanned.ok) return;
+  assert.equal(scanned.error.code, 'invalid');
+  assert.match(String(scanned.error.message), /binary file \(8 bytes\)/);
+});
+
+test('a text file still scans normally', async () => {
+  const body = utf8('one\ntwo\nthree\n');
+  const sandbox = {
+    readFile: async () => ({ body, size: body.byteLength }),
+    stat: async () => ({ type: 'file', size: body.byteLength }),
+    ensureWorkspace: async () => '/workspace',
+  } as unknown as ConstructorParameters<typeof ContainerExecutionEnv>[0];
+
+  const env = new ContainerExecutionEnv(sandbox, 'session', 'sandbox:test');
+  const opened = await env.openBinaryReader(
+    'notes.txt',
+    undefined,
+    {} as never
+  );
+  if (!opened.ok) throw new Error(`expected a reader: ${opened.error.message}`);
+
+  const scanned = await opened.value.scanLines({ startLine: 0 }, {} as never);
+  assert.equal(scanned.ok, true);
+  if (!scanned.ok) return;
+  assert.equal(scanned.value.newlines, 3);
+});

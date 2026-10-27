@@ -224,6 +224,20 @@ export class ContainerExecutionEnv implements ExecutionEnv {
       scanLines: async (options: { startLine: number; endLine?: number }) => {
         const loaded = await load();
         if (!loaded.ok) return loaded;
+        // This is where `read` actually goes: pi sniffs the header for an image, and
+        // for anything else it scans lines here and then decodes them as text. A PDF
+        // or a zip is not an image, so without this it arrives as U+FFFD — the exact
+        // outcome the check in `readTextFile` was written for, on a path `read` never
+        // takes.
+        if (looksBinary(loaded.value)) {
+          return err(
+            new FileError(
+              'invalid',
+              `${path}: binary file (${loaded.value.byteLength} bytes) — read_image for an image, otherwise download it from the workspace panel`,
+              path
+            )
+          );
+        }
         return ok(scanLines(loaded.value, options));
       },
       close: async () => {},
