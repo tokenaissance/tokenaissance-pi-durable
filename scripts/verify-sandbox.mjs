@@ -10,7 +10,9 @@
  *   1. exec writes a file in /workspace and runs with HOME set there;
  *   2. syncUp copies it to R2 and reports the bytes;
  *   3. destroying the container empties the disk (the platform's promise);
- *   4. syncDown brings the file back, byte for byte.
+ *   4. syncDown brings the file back, byte for byte;
+ *   5. stopping a run kills the command it started (no `ps` in the image: read /proc);
+ *   6. the workspace has a measurable size.
  *
  * Usage: pnpm verify:sandbox   (needs Docker; ~2 min the first time, for the image build)
  */
@@ -160,7 +162,36 @@ try {
     read.stdout
   );
 
-  console.log('5. the workspace has a measurable size');
+  console.log('5. stopping a run stops the command it started');
+  // pi's `ExecutionEnv` gives a running command a timeout but no cancellation, so
+  // before `killAll` existed "stop" stopped the model and left `sleep` running until
+  // the command's own timeout. This is the assertion that it now stops.
+  const marker = 'verify-abort-marker';
+  await post('/spawn', {
+    argv: ['sh', '-c', `sleep 120; echo ${marker}-done`],
+  });
+  await sleep(1000);
+  const before = await post('/ps', { marker });
+  check(
+    'the command is running before the abort',
+    Number(before.count) >= 1,
+    JSON.stringify(before)
+  );
+  const killed = await post('/abort');
+  check(
+    'the abort signalled it',
+    Number(killed.killed) >= 1,
+    JSON.stringify(killed)
+  );
+  await sleep(500);
+  const after = await post('/ps', { marker });
+  check(
+    'the command is gone after the abort',
+    Number(after.count) === 0,
+    JSON.stringify(after)
+  );
+
+  console.log('6. the workspace has a measurable size');
   const size = await get('/size');
   check(
     'size is a positive number',

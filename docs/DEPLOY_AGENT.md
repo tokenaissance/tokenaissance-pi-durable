@@ -57,7 +57,8 @@ container, on this machine and in CI (`Verify sandbox`).
 It boots `tests/sandbox-worker.ts` through `wrangler dev` with `wrangler.sandbox-test.jsonc`
 (Docker builds the image once) and checks, in order: `exec` writes into `/workspace` with
 `HOME` set there; `syncUp` copies it to R2; destroying the container leaves a fresh disk;
-`syncDown` restores the file and `cat` returns the same bytes; the workspace size is a
+`syncDown` restores the file and `cat` returns the same bytes; a `sleep` started through the
+Sandbox object is gone after `killAll` (the image has no `ps`, so it reads `/proc`); the workspace size is a
 positive number.
 
 The route was a diagnostic that only a signed-in user could reach, and once the container

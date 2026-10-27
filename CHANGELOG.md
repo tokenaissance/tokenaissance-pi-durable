@@ -3,6 +3,43 @@
 All notable changes to this deployment. Dates are the date of the deploy that
 carried the change.
 
+## [Unreleased]
+
+### Fixed
+
+- **A conversation's workspace was shared by every user who had one with the same number.**
+  pi counts conversations per user (`1`, `2`, …), and the Sandbox Durable Object and the R2
+  prefix were named with that number alone — so `sandbox "7"` was every user's seventh
+  conversation. Measured on dev: eleven accounts shared one container, and
+  `GET /api/agent/sessions/7/files` served whichever of them wrote last; removing one
+  conversation deleted another user's backup. The name is now `<userId>:<conversation>`,
+  derived from the session rather than the request. Measured after: two accounts, both with
+  a conversation `7`, one writes `iso-proof.txt` — the writer sees it, the other sees an
+  empty listing.
+- **Stopping a run left its command running.** pi's `ExecutionEnv` offers a running command
+  a timeout but no cancellation, so `abort` stopped the model and the `bash` kept going
+  until its own 30 s. The Sandbox object now tracks what it started and `killAll` signals it;
+  `verify:sandbox` asserts a `sleep` is gone after the abort (and fails if `killAll` stops
+  killing — checked by mutation).
+- **A backup that could not read the workspace recorded it as empty.** `collectWorkspace`
+  swallowed a failed directory listing, so "the container is down" and "there is nothing
+  here" were the same value; with no prior manifest `syncUp` wrote `{"files":[]}` and
+  reported success with no reason. It now reports `collect-failed` and writes nothing.
+
+### Added
+
+- **`abort` writes an audit event.** `agent_run_aborted` existed in the event table with
+  labels in both locales and had never been recorded; it now is, with `sessionId` and
+  `aborted` (`false` means "asked to stop, nothing was running").
+- **A workspace browser.** `GET /api/agent/sessions/:id/files` lists a directory (≤100
+  entries, no recursion) and downloads any file; the conversation header opens a read-only
+  panel with a breadcrumb, image preview and per-file download.
+- **`pnpm bench:cold-start`.** Measures the prompt path (submit → 202, first frame,
+  `run_end`) against a deployment; the numbers in `docs/ARCHITECTURE.md` had been taken by
+  hand and mixed the probe's `exec` timing with the user's wait.
+- **Sandbox failure-path tests.** Timeout vs. transport failure, non-zero exit as a result,
+  `dispose` on a dead container, and the R2 sync failures — 16 tests over a fake container.
+
 ## [0.2.5] - 2026-10-27
 
 ### Removed

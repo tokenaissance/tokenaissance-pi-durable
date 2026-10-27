@@ -365,10 +365,23 @@ export class AgentSession extends DurableObject<Env> {
     sessionId: string;
     operationId?: string;
   }): Promise<boolean> {
-    return this.harness.abort({
+    const aborted = await this.harness.abort({
       session: input.sessionId,
       operationId: input.operationId,
     });
+    // pi's abort stops the model, and its `ExecutionEnv` gives a running command no
+    // signal to observe (a timeout, not a cancellation), so a `bash` already in the
+    // container would keep going until its own 30 s expires. Stopping the run has to
+    // stop the command, or the user is told "stopped" while `npm build` still runs.
+    await this.sandboxFor(input.sessionId)
+      .killAll(this.workspaceName(input.sessionId))
+      .catch((error: unknown) => {
+        logAgent('session.abort_kill_failed', {
+          sessionId: input.sessionId,
+          reason: error instanceof Error ? error.message : String(error),
+        });
+      });
+    return aborted;
   }
 
   async messages(sessionId: string): Promise<TranscriptEntry[]> {

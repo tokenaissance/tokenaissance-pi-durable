@@ -50,6 +50,8 @@ export interface SandboxStub {
     argv: string[],
     opts?: { timeoutMs?: number; env?: Record<string, string> }
   ): Promise<{ exitCode: number; stdout: string; stderr: string }>;
+  /** Kill the commands this session still has running; returns how many. */
+  killAll(sessionId: string): Promise<number>;
   /**
    * Same command, streamed as newline-delimited JSON frames
    * (`{"t":"out"}` per chunk, then `{"t":"end","code":N}`).
@@ -455,7 +457,16 @@ export class ContainerExecutionEnv implements ExecutionEnv {
     }
   }
 
-  async cleanup(_context: Context): Promise<void> {}
+  /**
+   * Kill what this environment still has running.
+   *
+   * pi offers no per-call cancellation through `ExecutionEnv`, so this is where a
+   * stopping run actually reaches the container: the Sandbox object remembers the
+   * processes it started and signals them here.
+   */
+  async cleanup(_context: Context): Promise<void> {
+    await this.sandbox.killAll(this.sessionId).catch(() => 0);
+  }
 
   // ── Not supported on this host ───────────────────────────────────────────
 

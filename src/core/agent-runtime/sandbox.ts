@@ -171,6 +171,50 @@ export class Sandbox extends DurableObject<SandboxEnv> {
    * has none, and a timed-out process is killed explicitly.
    */
   /**
+   * Processes this object started and has not seen exit. `abort` cannot reach a
+   * running command through pi's `ExecutionEnv` (its `ShellExecOptions` has a
+   * timeout but no signal), so the object remembers them itself and kills them on
+   * demand — otherwise "stop" only stops the model, and the command keeps running
+   * with the container's full timeout.
+   */
+  private readonly running = new Map<string, Set<ExecProcess>>();
+
+  private track(sessionId: string, process: ExecProcess): () => void {
+    let set = this.running.get(sessionId);
+    if (!set) {
+      set = new Set();
+      this.running.set(sessionId, set);
+    }
+    set.add(process);
+    return () => {
+      set.delete(process);
+      if (set.size === 0) this.running.delete(sessionId);
+    };
+  }
+
+  /**
+   * Kill every command this session still has running; returns how many were signalled.
+   *
+   * Called when the user stops a run and from `cleanup`. Killing is best effort: a
+   * process that exited a moment ago is gone, not an error.
+   */
+  async killAll(sessionId: string): Promise<number> {
+    const set = this.running.get(sessionId);
+    if (!set) return 0;
+    let killed = 0;
+    for (const process of [...set]) {
+      try {
+        process.kill();
+        killed += 1;
+      } catch {
+        // Already gone.
+      }
+    }
+    this.running.delete(sessionId);
+    return killed;
+  }
+
+  /**
    * Run a command and stream its output as it arrives.
    *
    * The drawing's tool sequence expects `tool_execution_update` to carry output
@@ -201,6 +245,8 @@ export class Sandbox extends DurableObject<SandboxEnv> {
       env: { HOME: dir, ...opts.env },
       signal: controller.signal,
     });
+
+    const untrack = this.track(sessionId, process);
 
     const encoder = new TextEncoder();
     const decoder = new TextDecoder();
@@ -271,9 +317,11 @@ export class Sandbox extends DurableObject<SandboxEnv> {
           stream.close();
         } finally {
           clearTimeout(timer);
+          untrack();
         }
       },
       cancel: () => {
+        untrack();
         try {
           process.kill();
         } catch {
@@ -295,12 +343,14 @@ export class Sandbox extends DurableObject<SandboxEnv> {
     const controller = new AbortController();
     const timer = setTimeout(() => controller.abort(), timeoutMs);
     let process: ExecProcess | undefined;
+    let untrack: (() => void) | undefined;
     try {
       process = await container.exec(argv, {
         cwd: dir,
         env: { HOME: dir, ...opts.env },
         signal: controller.signal,
       });
+      untrack = this.track(sessionId, process);
       const { exitCode, stdout, stderr } = await process.output();
       return {
         exitCode,
@@ -324,6 +374,7 @@ export class Sandbox extends DurableObject<SandboxEnv> {
       throw error;
     } finally {
       clearTimeout(timer);
+      untrack?.();
     }
   }
 
