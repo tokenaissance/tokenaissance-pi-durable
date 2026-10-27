@@ -3,12 +3,11 @@ import {
   AGENT_QUOTA,
   claimUserQuota,
   limitAgentRequest,
-  quotaResponse,
 } from '@/server/agent/limits';
 import { sessionGatewayFor } from '@/server/agent/session-gateway';
 
 import { getAuth } from '@/core/auth';
-// No `recordEvent`: this is the one write path that is still unaudited.
+import { recordEvent } from '@/modules/events/service';
 import { respData, respErr } from '@/lib/resp';
 
 interface AbortBody {
@@ -51,6 +50,19 @@ async function POST({
     const aborted = await sessionGatewayFor(session.user.id).abort({
       sessionId: params.id,
       operationId: body.operationId,
+    });
+    // Audit: the transcript shows that a run ended, never who ended it, so a
+    // stop would otherwise leave no record that the user asked. `aborted` is
+    // recorded either way — `false` means "asked, nothing was running", and
+    // support needs to tell that apart from a run that kept going.
+    await recordEvent({
+      userId: session.user.id,
+      kind: 'agent_run_aborted',
+      detail: {
+        sessionId: params.id,
+        aborted,
+        ...(body.operationId ? { operationId: body.operationId } : {}),
+      },
     });
     return respData({ aborted });
   } catch (error) {
