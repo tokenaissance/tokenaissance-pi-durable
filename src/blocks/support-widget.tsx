@@ -1,4 +1,4 @@
-import { useState } from 'react';
+import { useEffect, useState } from 'react';
 import { LifeBuoy, X } from 'lucide-react';
 import { toast } from 'sonner';
 
@@ -31,6 +31,14 @@ import { Textarea } from '@/components/ui/textarea';
  */
 export function SupportWidget() {
   const { data: session, isPending } = useSession();
+  // The launcher is decided by a cached query, and a cache hydrated from the
+  // server can already be `success` on the first client render while the server
+  // rendered `null` — React then throws the whole tree away and re-renders it
+  // ("Hydration failed … this tree will be regenerated on the client", measured
+  // on the landing page 2026-10-27). Nothing here is content: render the same
+  // nothing on both sides, then show the launcher once mounted.
+  const [mounted, setMounted] = useState(false);
+  useEffect(() => setMounted(true), []);
   const [open, setOpen] = useState(false);
   const [title, setTitle] = useState('');
   const [content, setContent] = useState('');
@@ -61,8 +69,9 @@ export function SupportWidget() {
     }
   }
 
-  // Hidden while tickets are switched off (and until that is known).
-  if (!features.loaded || !features.tickets) return null;
+  // Hidden while tickets are switched off, until that is known, and until
+  // hydration has finished (see above).
+  if (!mounted || !features.loaded || !features.tickets) return null;
 
   return (
     <>
