@@ -43,6 +43,7 @@ import { createWorkerModels, defaultModel } from './models';
 import { ContainerExecutionEnv, type SandboxStub } from './sandbox-env';
 import { createFetchUrlTool } from './tools/fetch-url';
 import { createReadImageTool } from './tools/read-image';
+import { removalRefusal } from './workspace-backup';
 
 export class AgentSession extends DurableObject<Env> {
   readonly harness: PiHarness;
@@ -190,10 +191,12 @@ export class AgentSession extends DurableObject<Env> {
    * task, so the caller is told to stop it first instead of silently killing work.
    */
   async remove(sessionId: string): Promise<boolean> {
-    const busy = (await this.harness.sessions.list()).some(
-      (info) => info.id === sessionId && info.busy
-    );
-    if (busy) return false;
+    // The decision is a pure function so it can be tested without a Durable Object.
+    if (
+      removalRefusal(await this.harness.sessions.list(), sessionId) === 'busy'
+    ) {
+      return false;
+    }
 
     await this.ctx.storage.put(`deleted:${sessionId}`, Date.now());
     // One step does the rest: a container's disk is ephemeral, so stopping it

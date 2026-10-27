@@ -27,10 +27,9 @@ import { DurableObject } from 'cloudflare:workers';
 
 import type { SandboxEnv } from './env';
 import {
+  collectWorkspace,
   joinPath,
   manifestKey,
-  MAX_FILE_BYTES,
-  MAX_TOTAL_BYTES,
   skipDirectory,
   workspaceKey,
   type BackupFile,
@@ -421,48 +420,24 @@ export class Sandbox extends DurableObject<SandboxEnv> {
     if (!bucket)
       return { files: 0, bytes: 0, skipped: [], reason: 'no-binding' };
 
-    const files: BackupFile[] = [];
-    let bytes = 0;
-
-    const walk = async (prefix: string): Promise<void> => {
-      let entries: Array<{ name: string; type: string }>;
-      try {
-        entries = await this.readDirectory(sessionId, prefix || '.');
-      } catch {
-        return;
-      }
-      for (const entry of entries) {
-        const path = joinPath(prefix, entry.name);
-        if (entry.type === 'directory' || entry.type === 'dir') {
-          if (skipDirectory(entry.name)) {
-            skipped.push(`${path}/`);
-            continue;
-          }
-          await walk(path);
-          continue;
-        }
-        const file = await this.readFile(sessionId, path).catch(() => null);
-        if (!file) {
-          skipped.push(path);
-          continue;
-        }
-        if (file.size > MAX_FILE_BYTES) {
-          skipped.push(`${path} (${Math.round(file.size / 1024)} KB)`);
-          continue;
-        }
-        if (bytes + file.size > MAX_TOTAL_BYTES) {
-          skipped.push(
-            `${path} (over the ${MAX_TOTAL_BYTES / 1024 / 1024} MB total)`
-          );
-          continue;
-        }
-        await bucket.put(workspaceKey(sessionId, path), file.body);
-        files.push({ path, size: file.size });
-        bytes += file.size;
-      }
-    };
-
-    await walk('');
+    // The walk, the skip rules and the caps live in `collectWorkspace`, which is tested
+    // without a container.
+    const collected = await collectWorkspace(
+      {
+        list: (path) => this.readDirectory(sessionId, path),
+        read: async (path) => (await this.readFile(sessionId, path)).body,
+      },
+      {}
+    );
+    for (const file of collected.files) {
+      await bucket.put(workspaceKey(sessionId, file.path), file.body);
+    }
+    const files: BackupFile[] = collected.files.map(({ path, size }) => ({
+      path,
+      size,
+    }));
+    const bytes = collected.bytes;
+    skipped.push(...collected.skipped);
     const existingManifest =
       files.length === 0 ? await bucket.get(manifestKey(sessionId)) : null;
     if (files.length === 0 && existingManifest) {

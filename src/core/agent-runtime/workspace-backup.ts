@@ -77,3 +77,80 @@ export function skipDirectory(name: string): boolean {
 export function joinPath(prefix: string, name: string): string {
   return prefix ? `${prefix}/${name}` : name;
 }
+
+/** The filesystem the backup needs; the Sandbox implements it over `Files`. */
+export interface WorkspaceFs {
+  list(path: string): Promise<Array<{ name: string; type: string }>>;
+  read(path: string): Promise<Uint8Array>;
+}
+
+export interface CollectedFile extends BackupFile {
+  body: Uint8Array;
+}
+
+/**
+ * Walk the workspace and decide what is worth copying.
+ *
+ * Pure apart from the filesystem it is given: the skip rules and the caps are the part
+ * that goes wrong quietly (a backup that silently dropped the work), so they are separated
+ * from the R2 calls and tested directly.
+ */
+export async function collectWorkspace(
+  fs: WorkspaceFs,
+  options: { maxFileBytes?: number; maxTotalBytes?: number } = {}
+): Promise<{ files: CollectedFile[]; bytes: number; skipped: string[] }> {
+  const maxFile = options.maxFileBytes ?? MAX_FILE_BYTES;
+  const maxTotal = options.maxTotalBytes ?? MAX_TOTAL_BYTES;
+  const files: CollectedFile[] = [];
+  const skipped: string[] = [];
+  let bytes = 0;
+
+  const walk = async (prefix: string): Promise<void> => {
+    let entries: Array<{ name: string; type: string }>;
+    try {
+      entries = await fs.list(prefix || '.');
+    } catch {
+      return;
+    }
+    for (const entry of entries) {
+      const path = joinPath(prefix, entry.name);
+      if (entry.type === 'directory' || entry.type === 'dir') {
+        if (skipDirectory(entry.name)) {
+          skipped.push(`${path}/`);
+          continue;
+        }
+        await walk(path);
+        continue;
+      }
+      let body: Uint8Array;
+      try {
+        body = await fs.read(path);
+      } catch {
+        skipped.push(path);
+        continue;
+      }
+      if (body.byteLength > maxFile) {
+        skipped.push(`${path} (${Math.round(body.byteLength / 1024)} KB)`);
+        continue;
+      }
+      if (bytes + body.byteLength > maxTotal) {
+        skipped.push(`${path} (over the ${maxTotal / 1024 / 1024} MB total)`);
+        continue;
+      }
+      files.push({ path, size: body.byteLength, body });
+      bytes += body.byteLength;
+    }
+  };
+
+  await walk('');
+  return { files, bytes, skipped };
+}
+
+/** Whether a conversation may be removed right now. */
+export function removalRefusal(
+  sessions: Array<{ id: string; busy?: boolean }>,
+  sessionId: string
+): 'busy' | null {
+  const target = sessions.find((session) => session.id === sessionId);
+  return target?.busy ? 'busy' : null;
+}
