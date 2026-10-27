@@ -20,7 +20,8 @@ test('a prompt that is a command keeps its readable head, not a hex blob', () =>
     `Run exactly: python3 -c "open('inline.png','wb').write(bytes.fromhex('89504e470d0a1a0a0000000d49484452000000080000000808020000004b6d29dc000000114944415478da63f8cfc080ff3f0048ff3fc1cc0077000e0000000049454e44ae426082'))". Then reply with exactly one line.`
   );
   assert.ok(!/89504e/.test(title), `hex leaked into the title: ${title}`);
-  assert.match(title, /^Run exactly: python3 -c/);
+  // The instruction is not the name: the title starts at the command itself.
+  assert.match(title, /^python3 -c/);
   assert.ok(title.length <= 61, `too long: ${title.length}`);
 });
 

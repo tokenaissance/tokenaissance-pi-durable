@@ -23,6 +23,13 @@ export function deriveTitle(text: string, limit = 60): string {
     .replace(/\s+/g, ' ')
     .trim();
 
+  // "Run exactly: python3 -c …" names the instruction, not the work. Drop the filler so the
+  // title starts at the part that differs between conversations.
+  value = value.replace(
+    /^(?:please\s+)?(?:run|execute|try)\s+(?:exactly\b[\s:,-]*)?[:,-]?\s*/i,
+    ''
+  );
+
   if (!value) {
     // Nothing but code: fall back to the first line, which is at least honest.
     const firstLine =
