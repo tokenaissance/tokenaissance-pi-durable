@@ -11,16 +11,14 @@ import { bridgeHealth, VcsError, type BridgeCallContext } from './bridge';
 import { challengeMissingToken } from './policy';
 
 /** Every tool names the permission it needs; the actor's RBAC roles decide. */
-const TOOL_PERMISSIONS = {
+const TOOL_PERMISSIONS: Record<string, string | null> = {
   // No permission: liveness reveals nothing, and a caller that cannot do
   // anything else still deserves an answer to "are you there?".
   vcs_health: null,
-  vcs_projects: 'vcs.read',
-  vcs_auth_info: 'vcs.read',
-  vcs_branch_create: 'vcs.write',
-  vcs_lock: 'vcs.write',
-  vcs_auth: 'vcs.token',
-} as const;
+  // One authority, named after the one tool that grants anything: may this
+  // caller obtain a credential at all?
+  vcs_auth: 'vcs.auth',
+};
 
 type ToolName = keyof typeof TOOL_PERMISSIONS;
 

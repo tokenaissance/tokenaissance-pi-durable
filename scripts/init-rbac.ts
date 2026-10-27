@@ -309,29 +309,16 @@ const defaultPermissions = [
     description: 'Delete AI tasks',
   },
 
-  // Version control (the VCS MCP endpoint). `write` is deliberately not folded
-  // into `read`: creating a branch or taking a lock changes a working copy, and
-  // a client that only needs to look around must not get that ability.
+  // Version control. One code, because the endpoint does one thing: authenticate
+  // a caller and hand back a credential. Reading repositories, creating
+  // branches and taking locks are the client's work, so there is no read/write
+  // split to grant.
   {
-    code: 'vcs.read',
+    code: 'vcs.auth',
     resource: 'vcs',
-    action: 'read',
-    title: 'Read version control',
-    description: 'List repositories and read working-copy status',
-  },
-  {
-    code: 'vcs.write',
-    resource: 'vcs',
-    action: 'write',
-    title: 'Write version control',
-    description: 'Create branches and take or release locks',
-  },
-  {
-    code: 'vcs.token',
-    resource: 'vcs',
-    action: 'token',
-    title: 'Mint scoped VCS tokens',
-    description: 'Exchange a token for partition-scoped access to the VCS',
+    action: 'auth',
+    title: 'Authenticate to version control',
+    description: 'Obtain a version-control credential for this agent',
   },
 
   // Wildcard permission for super admin
@@ -391,9 +378,7 @@ const defaultRoles = [
       'admin.apikeys.*',
       'admin.settings.read',
       'admin.ai-tasks.*',
-      'vcs.read',
-      'vcs.write',
-      'vcs.token',
+      'vcs.auth',
     ],
   },
   {
@@ -410,8 +395,6 @@ const defaultRoles = [
       'admin.guest-posts.review',
       'admin.categories.read',
       'admin.categories.write',
-      'vcs.read',
-      'vcs.write',
     ],
   },
   {
@@ -428,7 +411,6 @@ const defaultRoles = [
       'admin.payments.read',
       'admin.subscriptions.read',
       'admin.credits.read',
-      'vcs.read',
     ],
   },
 ];

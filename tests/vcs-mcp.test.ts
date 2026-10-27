@@ -120,11 +120,7 @@ const permission = (id: string, code: string) => ({
 before(async () => {
   await db()
     .insert(schema.permission)
-    .values([
-      permission('p-vcs-read', 'vcs.read'),
-      permission('p-vcs-write', 'vcs.write'),
-      permission('p-vcs-token', 'vcs.token'),
-    ]);
+    .values([permission('p-vcs-auth', 'vcs.auth')]);
   await db()
     .insert(schema.role)
     .values([
@@ -144,10 +140,8 @@ before(async () => {
   await db()
     .insert(schema.rolePermission)
     .values([
-      { id: 'rp-1', roleId: 'role-reader', permissionId: 'p-vcs-read' },
-      { id: 'rp-2', roleId: 'role-writer', permissionId: 'p-vcs-read' },
-      { id: 'rp-3', roleId: 'role-writer', permissionId: 'p-vcs-write' },
-      { id: 'rp-4', roleId: 'role-writer', permissionId: 'p-vcs-token' },
+      // The reader role gets nothing on purpose: health must answer anyway.
+      { id: 'rp-4', roleId: 'role-writer', permissionId: 'p-vcs-auth' },
     ]);
   // Agents are `user.type = 'api'` service accounts; their keys are
   // `apikey.type = 'admin'`, which is what authenticateAdmin accepts.
@@ -320,14 +314,10 @@ test('vcs_health reports an unreachable bridge instead of throwing', async () =>
   }
 });
 
-test('the protected-resource metadata names the scopes and the IdP', () => {
+test('the protected-resource metadata names the one scope and the VCS', () => {
   const metadata = protectedResourceMetadata('https://app.example.test');
   assert.equal(metadata.resource, 'https://app.example.test');
-  assert.deepEqual(metadata.scopes_supported.sort(), [
-    'vcs.read',
-    'vcs.token',
-    'vcs.write',
-  ]);
+  assert.deepEqual(metadata.scopes_supported, ['vcs.auth']);
   assert.deepEqual(metadata.authorization_servers, [
     'https://vcs.example.test',
   ]);

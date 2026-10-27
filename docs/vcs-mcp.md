@@ -15,19 +15,20 @@ The endpoint is machine-only: cookies never authorize it, and a caller must send
 through the existing admin-key path, and the account's RBAC roles decide what the
 tools may do:
 
-| tool         | permission  |
-| ------------ | ----------- |
-| `vcs_auth`   | `vcs.token` |
-| `vcs_health` | _(none)_    |
+| tool         | permission |
+| ------------ | ---------- |
+| `vcs_auth`   | `vcs.auth` |
+| `vcs_health` | _(none)_   |
 
 Two tools, on purpose. This endpoint hands out a credential and answers whether
 it is alive; everything else — listing repositories, creating branches, taking
 locks, clone, commit, push — belongs to the client, which already has a working
 copy and a CLI.
 
-There is no `vcs.read`/`vcs.write` split any more because nothing here reads or
-writes a repository. The only authority is `vcs.token`: may this caller obtain a
-credential at all?
+There is one authority, and it is named after the one tool that grants anything:
+`vcs.auth`. Earlier revisions had `vcs.read`, `vcs.write` and `vcs.token`, which
+described operations this endpoint no longer performs; granting them would hand
+out permissions nothing checks.
 
 A missing permission returns the tool result with `isError: true` rather than a
 silent empty answer, so the agent can tell "not allowed" from "nothing there".
@@ -68,8 +69,8 @@ without guessing which call it was.
 | `VCS_BRIDGE_URL`   | public origin of the bridge, e.g. `https://vcs-bridge.example.com` |
 | `VCS_BRIDGE_TOKEN` | service token the bridge accepts                                   |
 
-Unset either one and every tool returns `503 VCS bridge is not configured`,
-rather than failing somewhere inside the call.
+Unset `VCS_URL` and `vcs_auth` answers `503 vcs_auth is not configured`, rather
+than failing somewhere inside the call.
 
 ## Log correlation
 
