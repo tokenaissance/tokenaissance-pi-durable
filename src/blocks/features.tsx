@@ -38,11 +38,14 @@ export function Features() {
               key={key}
               className="group border-border bg-card hover:border-foreground/20 relative flex flex-col gap-4 rounded-2xl border p-6 transition-all hover:shadow-sm"
             >
-              <div className="bg-muted text-foreground/80 group-hover:bg-foreground group-hover:text-background inline-flex size-10 items-center justify-center rounded-xl transition-colors">
-                <Icon className="size-5" strokeWidth={1.75} />
-              </div>
               <div className="space-y-2">
-                <h3 className="font-medium">
+                {/* Icon beside the heading, not in a tile above it: the tile is
+                    the feature-card template every generator produces. */}
+                <h3 className="flex items-center gap-2.5 font-medium">
+                  <Icon
+                    className="text-muted-foreground size-4 shrink-0"
+                    strokeWidth={1.75}
+                  />
                   {tDynamic(`landing.features.${key}.title`)}
                 </h3>
                 <p className="text-muted-foreground text-sm leading-relaxed">

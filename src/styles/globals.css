@@ -60,6 +60,14 @@
 }
 
 @layer base {
+  /* A paragraph whose last line is one word leaves a hole under the block.
+     `pretty` moves a word down; browsers that ignore it keep today's wrap. */
+  p,
+  li,
+  dd {
+    text-wrap: pretty;
+  }
+
   :root {
     --background: oklch(0.977 0.004 75);
     --foreground: oklch(0.275 0.007 60);

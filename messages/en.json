@@ -1010,7 +1010,7 @@
   "landing.features.cms.title": "Content Management",
   "landing.features.cms.description": "Categories and posts with full CRUD, status management, and admin panel — build your blog or docs.",
   "landing.features.credits.title": "Credit System",
-  "landing.features.credits.description": "One credit per prompt, ten to start, FIFO consumption with an exact ledger — so a customer can see where every credit went.",
+  "landing.features.credits.description": "One credit per prompt, ten to start, FIFO consumption with an exact ledger — a customer sees where every credit went.",
   "landing.pricing.title": "Pricing",
   "landing.pricing.description": "Choose the plan that works for you.",
   "landing.pricing.monthly": "Monthly",

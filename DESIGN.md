@@ -154,6 +154,11 @@ never a highlight, never an accent, never "look here first".
 **The Warm-Ink Rule.** In light mode no neutral is grey. If a new surface needs a colour,
 start from the paper hue (75°) and vary lightness only.
 
+**The Empty First Screen Rule.** The hero's emptiness is the design, not a gap waiting for
+artwork. No background pattern, no illustrative SVG, no floating shapes — the headline,
+one sentence, one button, and paper. If a first screen ever needs a picture, it is a
+screenshot of the product doing the thing the product does, never a drawing of an idea.
+
 ## Typography
 
 **Display Font:** Libre Baskerville (with Noto Serif SC, Georgia, serif)
@@ -225,3 +230,4 @@ time sit in the turn's footer as metadata at 12 px.
 - **Don't** use red for emphasis, only for destruction and failure.
 - **Don't** hand-edit `src/components/ui/*` — they come from `npx shadcn add` and drift.
 - **Don't** add a gradient, glass blur, or coloured panel that carries no meaning.
+- **Don't** fill the hero: see the Empty First Screen rule. Emptiness there is deliberate.

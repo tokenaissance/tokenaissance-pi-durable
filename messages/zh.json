@@ -1010,7 +1010,7 @@
   "landing.features.cms.title": "内容管理",
   "landing.features.cms.description": "分类和文章的完整 CRUD，支持状态管理和管理后台 — 快速搭建博客或文档。",
   "landing.features.credits.title": "积分系统",
-  "landing.features.credits.description": "一次提示 1 个积分，新账号送 10 个，FIFO 扣减且有精确流水——客户能看到每个积分花在哪里。",
+  "landing.features.credits.description": "一次提示 1 个积分，新账号送 10 个，FIFO 扣减且有精确流水——每个积分花在哪里都看得见。",
   "landing.pricing.title": "价格",
   "landing.pricing.description": "选择适合你的方案。",
   "landing.pricing.monthly": "月付",
