@@ -106,13 +106,48 @@ without guessing which call it was.
 
 ## Configuration
 
-| var                | meaning                                                            |
-| ------------------ | ------------------------------------------------------------------ |
-| `VCS_BRIDGE_URL`   | public origin of the bridge, e.g. `https://vcs-bridge.example.com` |
-| `VCS_BRIDGE_TOKEN` | service token the bridge accepts                                   |
+| var                | who reads it                | meaning                                                       |
+| ------------------ | --------------------------- | ------------------------------------------------------------- |
+| `VCS_BRIDGE_URL`   | **the Worker**              | origin of the bridge, e.g. `https://vcs-bridge.example.com`   |
+| `VCS_BRIDGE_TOKEN` | **the Worker**              | service token the bridge accepts                              |
+| `VCS_URL`          | **the bridge, via the CLI** | the VCS server, passed as the remote URL to `lore auth login` |
+| `VCS_TOKEN_TYPE`   | **the bridge, via the CLI** | `--token-type` for that login (default `lore`)                |
 
-Unset `VCS_URL` and `vcs_auth` answers `503 vcs_auth is not configured`, rather
-than failing somewhere inside the call.
+`VCS_URL` is the one that surprises people: the Worker never connects to it. It
+only forwards the string to the bridge, which runs
+
+```bash
+lore auth login "$VCS_URL" --token-type "$VCS_TOKEN_TYPE"
+```
+
+so the address has to be reachable **from the bridge's network**, not from the
+edge. In a cluster that can be `http://lore:41337`; from a droplet behind
+ingress it is the public `https://…` or `grpcs://…:41337` form. The Worker reads
+it for two other reasons only: to decide `auth_configured` in `vcs_health`, and
+to fill `authorization_servers` in the metadata below.
+
+Unset `VCS_URL` and `vcs_auth` answers `503 vcs_auth is not configured` instead
+of failing somewhere inside the call, and the metadata loses
+`authorization_servers` — a client that needs to discover where to authenticate
+then has nowhere to go.
+
+### `resource` has to match the endpoint
+
+RFC 9728 metadata is only useful if its `resource` is the identifier the client
+actually called. Ours comes from `app_url`, so the endpoint and the metadata
+must be served on the **same host**:
+
+```
+resource                = https://vcs.example.com
+endpoint                = https://vcs.example.com/api/mcp/vcs
+401 → resource_metadata = https://vcs.example.com/.well-known/oauth-protected-resource
+```
+
+The challenge is built from the request origin, so a Worker reachable on two
+hostnames (a `*.workers.dev` one and a custom domain) will describe itself as
+whichever host the client used while `resource` keeps naming `app_url`. That is
+harmless on the host that matches `app_url` and confusing on the other: point
+clients at the custom domain, or redirect the alias.
 
 ## Log correlation
 
