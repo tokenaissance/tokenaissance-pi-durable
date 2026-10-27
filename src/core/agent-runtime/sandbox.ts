@@ -3,7 +3,8 @@
  *
  * Layer: Frameworks & Drivers.
  *
- * One object per conversation (`getByName(sessionId)`), one container per object,
+ * One object per conversation (`getByName("<userId>:<conversationId>")`), one container
+ * per object,
  * and the container's `/workspace` *is* the workspace — there is no
  * per-conversation subdirectory (M2 drew 1 user : 1 object : 1 container with
  * `/workspace/<sessionId>`; that granularity changed and the drawing did not).

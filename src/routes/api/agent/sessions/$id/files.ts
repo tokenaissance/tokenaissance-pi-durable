@@ -1,5 +1,6 @@
 import { createFileRoute } from '@tanstack/react-router';
 
+import { sandboxName } from '@/core/agent-runtime/addressing';
 import type { Env } from '@/core/agent-runtime/env';
 import { getAuth } from '@/core/auth';
 import { respData, respErr } from '@/lib/resp';
@@ -54,11 +55,17 @@ interface SandboxFiles {
   ): Promise<Array<{ name: string; type: string }>>;
 }
 
-function sandboxFor(sessionId: string): SandboxFiles | null {
+function sandboxFor(userId: string, sessionId: string): SandboxFiles | null {
   const env = (globalThis as { __CF_ENV__?: Env }).__CF_ENV__;
   if (!env?.SANDBOX) return null;
-  // One container per conversation: the id in the path *is* the container.
-  return env.SANDBOX.getByName(sessionId) as unknown as SandboxFiles;
+  // One container per conversation, named with the *caller's* user id: pi counts
+  // conversations per user, so a bare "7" is every user's seventh conversation.
+  // The namespace comes from the session, never from the request, so asking for
+  // someone else's conversation id addresses the caller's own container — which
+  // is empty unless they have that conversation.
+  return env.SANDBOX.getByName(
+    sandboxName(userId, sessionId)
+  ) as unknown as SandboxFiles;
 }
 
 /**
@@ -271,18 +278,18 @@ async function GET({
 }) {
   const session = await getAuth().api.getSession({ headers: request.headers });
   if (!session?.user) return respErr('Unauthorized');
-  // Ownership is the conversation id, exactly as it was for the image preview this
-  // route started as: the id is a UUID that only its owner's session list shows, and
-  // there is no cheap "is this one of mine?" call — the per-user object can only answer
-  // by reading every transcript it holds, which an <img src> must not wait for. Making
-  // that a real check is a new method on the session object's port, not a line here.
+  // Ownership is structural: the container is named `<userId>:<conversationId>` and
+  // the user id comes from this session, so a request for a conversation id that is
+  // not the caller's addresses the caller's own namespace and finds nothing there.
+  // That replaced a note which claimed the id was a UUID only its owner could see —
+  // it is a small integer, and every user has the same one.
 
   const url = new URL(request.url);
   // `dir` is presence, not value: `?dir=` is the workspace root, which is a real
   // directory, so an empty string cannot double as "no listing requested".
   const listing = url.searchParams.has('dir');
 
-  const sandbox = sandboxFor(params.id);
+  const sandbox = sandboxFor(session.user.id, params.id);
   if (!sandbox) return respErr('Sandbox is not configured');
 
   if (listing) {

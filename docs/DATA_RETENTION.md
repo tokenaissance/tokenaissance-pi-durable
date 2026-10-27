@@ -78,7 +78,7 @@ pulled back into a container.
 
 **A removal is three steps, in this order** (`src/core/agent-runtime/removal.ts`, with a
 test that pins the order): mark the conversation deleted, delete its R2 prefix
-(`workspaces/<sessionId>/`), then dispose the container — stop it and clear the object's
+(`workspaces/<userId>:<sessionId>/`), then dispose the container — stop it and clear the object's
 storage. Measured on dev (session 38): the container reports `running: true` before the
 removal and `running: false` after.
 

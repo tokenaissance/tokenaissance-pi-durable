@@ -339,7 +339,7 @@ export class Sandbox extends DurableObject<Env> {
     return { exitCode, stdout: new TextDecoder().decode(stdout) };
   }
 }
-// Worker: env.SANDBOX.getByName(userId).exec(sessionId, argv)
+// Worker: env.SANDBOX.getByName(`${userId}:${sessionId}`).exec(sessionId, argv)
 ```
 
 - 生命周期：`this.ctx.container` 提供 `start / destroy / snapshotContainer / setInactivityTimeout`。**inactivity 是每个 DO 实例自己设的**（`setInactivityTimeout(ms)`，不继承）；官方示例用 `10 * 60 * 1000`。

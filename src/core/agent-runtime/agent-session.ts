@@ -39,6 +39,7 @@ import { checkConversationCap } from '@/modules/agent/domain/limits';
 import { deriveTitle } from '@/modules/agent/domain/title';
 import type { SessionGateway } from '@/modules/agent/ports';
 
+import { sandboxName } from './addressing';
 import type { Env } from './env';
 import { createWorkerModels, defaultModel } from './models';
 import { performRemoval, removalRefusal } from './removal';
@@ -54,6 +55,8 @@ export class AgentSession extends DurableObject<Env> {
 
   /** The conversation's container handle, for the paths that outlive a run. */
   private readonly sandboxFor: (sessionId: string) => SandboxStub;
+  /** The user this object belongs to; set from its own id, never from a request. */
+  private readonly userId: string;
 
   constructor(ctx: DurableObjectState, env: Env) {
     super(ctx, env);
@@ -82,9 +85,15 @@ export class AgentSession extends DurableObject<Env> {
     // The sandbox is addressed by **conversation**, not by user: one container per
     // conversation, so a workspace cannot be seen by another conversation and the
     // files a run leaves behind belong to exactly one transcript.
-    const userId = this.ctx.id.name ?? 'default';
+    //
+    // The conversation id alone is not enough to name one: pi counts conversations
+    // per user store, so every user has a "1" and a "7". See `addressing.ts` — the
+    // bare name made eleven dev accounts share one container.
+    this.userId = this.ctx.id.name ?? 'default';
     this.sandboxFor = (sessionId: string) =>
-      env.SANDBOX.getByName(sessionId) as unknown as SandboxStub;
+      env.SANDBOX.getByName(
+        sandboxName(this.userId, sessionId)
+      ) as unknown as SandboxStub;
 
     this.harness = new PiHarness({
       harness: ({ storage, context }) =>
@@ -99,8 +108,8 @@ export class AgentSession extends DurableObject<Env> {
             env: (target) =>
               new ContainerExecutionEnv(
                 this.sandboxFor(String(target.conversationId)),
-                String(target.conversationId),
-                `sandbox:${target.conversationId}`
+                sandboxName(this.userId, String(target.conversationId)),
+                `sandbox:${sandboxName(this.userId, String(target.conversationId))}`
               ),
           },
           context
@@ -192,6 +201,15 @@ export class AgentSession extends DurableObject<Env> {
    * `false` means "busy": removing it would dispose the container under the running
    * task, so the caller is told to stop it first instead of silently killing work.
    */
+  /**
+   * The name a conversation is addressed by outside this object: its Sandbox
+   * object and its R2 prefix. Derived from this object's own user, so a request
+   * cannot choose which user's namespace it lands in.
+   */
+  private workspaceName(sessionId: string): string {
+    return sandboxName(this.userId, sessionId);
+  }
+
   async remove(sessionId: string): Promise<boolean> {
     // The decision is a pure function so it can be tested without a Durable Object.
     if (
@@ -206,7 +224,7 @@ export class AgentSession extends DurableObject<Env> {
       {
         markDeleted: () =>
           this.ctx.storage.put(`deleted:${sessionId}`, Date.now()),
-        removeBackup: () => sandbox.removeBackup(sessionId),
+        removeBackup: () => sandbox.removeBackup(this.workspaceName(sessionId)),
         dispose: () => sandbox.dispose(),
       },
       (event, data) => logAgent(event, data)
@@ -293,7 +311,7 @@ export class AgentSession extends DurableObject<Env> {
     // copied back before this one starts. It is a no-op when the workspace still has
     // files (a warm container) or when this conversation has never written anything.
     await this.sandboxFor(input.sessionId)
-      .syncDown(input.sessionId)
+      .syncDown(this.workspaceName(input.sessionId))
       .catch((error: unknown) => {
         logAgent('session.backup_restore_failed', {
           sessionId: input.sessionId,
@@ -304,7 +322,7 @@ export class AgentSession extends DurableObject<Env> {
     // A workspace that has filled the disk cannot run anything useful, and the failure would
     // surface as a random command error. Refuse the prompt with the number instead.
     const bytes = await this.sandboxFor(input.sessionId)
-      .workspaceBytes(input.sessionId)
+      .workspaceBytes(this.workspaceName(input.sessionId))
       .catch(() => 0);
     await this.ctx.storage.put(`workspace-bytes:${input.sessionId}`, bytes);
     if (isWorkspaceFull(bytes)) {
@@ -405,14 +423,14 @@ export class AgentSession extends DurableObject<Env> {
     // The run is over and the conversation is quiet: this is the cheapest moment to copy
     // the workspace out, and the only one where the files cannot change mid-walk.
     const bytes = await this.sandboxFor(sessionId)
-      .workspaceBytes(sessionId)
+      .workspaceBytes(this.workspaceName(sessionId))
       .catch(() => null);
     if (bytes !== null) {
       await this.ctx.storage.put(`workspace-bytes:${sessionId}`, bytes);
       logAgent('session.workspace_size', { sessionId, bytes });
     }
     await this.sandboxFor(sessionId)
-      .syncUp(sessionId)
+      .syncUp(this.workspaceName(sessionId))
       .catch((error: unknown) => {
         logAgent('session.backup_failed', {
           sessionId,

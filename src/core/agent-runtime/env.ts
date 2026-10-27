@@ -90,7 +90,7 @@ export interface AgentSessionEnv extends SandboxEnv {
 export interface Env extends AgentSessionEnv {
   /** One AgentSession per user, addressed by `idFromName(userId)`. */
   readonly SESSION: DurableObjectNamespace;
-  /** One Sandbox per user, addressed by `idFromName(userId)`. */
+  /** One Sandbox per conversation, named `<userId>:<conversationId>` (see addressing.ts). */
   readonly SANDBOX: DurableObjectNamespace;
   /**
    * The D1 binding. Only presence is inspected here (the health endpoint); the

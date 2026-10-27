@@ -61,7 +61,7 @@ export interface SyncResult {
     | 'collect-failed';
 }
 
-/** `workspaces/<conversation>/…`; one prefix per conversation, so removal can delete one. */
+/** `workspaces/<userId>:<conversation>/…`; one prefix per conversation, so removal can delete one. */
 export function workspaceKey(sessionId: string, path: string): string {
   return `workspaces/${sessionId}/${path}`;
 }

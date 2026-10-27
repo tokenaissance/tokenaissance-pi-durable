@@ -77,7 +77,7 @@ warm container keeps its disk until it sleeps.
 npx wrangler d1 execute pi-durable-db --remote --config wrangler.jsonc --command \
   "delete from session where user_id in (select id from user where email='<email>')" # …and the rest
 # 2. the backups (one prefix per conversation)
-#    list keys under workspaces/<conversation>/ and delete them from the bucket
+#    list keys under workspaces/<userId>:<conversation>/ and delete them from the bucket
 # 3. the containers: nothing to do — a per-conversation container is idle and is reclaimed
 #    when its Durable Object is evicted; its disk is discarded with it
 ```

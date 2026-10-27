@@ -656,7 +656,7 @@ Scenes (Excalidraw+ workspace, collection `1dcq2VwQqx1`):
 | 接入层：配额 · 审计 · 输出流                            | `4XyKqUIjYSS` | quota, audit, output                                                                  |
 
 `AeaaxTJiI58`（M2）画的是 1 用户 : 1 Sandbox DO : 1 容器，工作区在
-`/workspace/<sessionId>`。**粒度后来变了**：现在 `env.SANDBOX.getByName(sessionId)`，
+`/workspace/<sessionId>`。**粒度后来变了**：现在 `getByName("<userId>:<会话 id>")`，
 一会话一个容器，容器的 `/workspace` 就是工作区，没有子目录。场景仍保留作 M2 记录，
 不是当前形态——读它的时候以 `src/core/agent-runtime/sandbox.ts` 为准。
 

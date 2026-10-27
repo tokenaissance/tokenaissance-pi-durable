@@ -74,9 +74,15 @@ export { Sandbox } from './src/core/agent-runtime/sandbox';
 
 判据只有一条：**代码跑在哪个对象里**。`AgentSession` 是普通 DO（无容器），`Sandbox` 才持有容器。
 
-**粒度：一个会话一个容器。** `Sandbox` 由 `idFromName(<会话 id>)` 寻址，不是用户 id——所以
+**粒度：一个会话一个容器。** `Sandbox` 由 `getByName(<用户 id>:<会话 id>)` 寻址——所以
 工作区 `bash`、`read`/`write`、预览端点 `GET …/files`、移除会话都指向同一个容器，别的会话
 看不到它。
+
+> 用户 id 曾经不在名字里，那是个事故：pi 的会话 id 是**每个用户各自从 1 开始数**的
+> （存在该用户的 `AgentSession` 里），而 DO 命名空间是全局的，于是 `getByName("7")` 是
+> **所有用户**的第 7 条会话。dev 实测过一次：11 个账号共用同一个工作区，
+> `GET /api/agent/sessions/7/files` 谁都能读。R2 前缀 `workspaces/<会话 id>/` 同理互相覆盖。
+> 现在的名字由调用者的用户 id 拼出来（`addressing.ts`），URL 仍是 `/agent/7`。
 
 冷启动有两条量，引用时不要混。
 
