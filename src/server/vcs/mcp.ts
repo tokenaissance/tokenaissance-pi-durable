@@ -6,12 +6,8 @@ import { envConfigs } from '@/config';
 
 import { authenticateAdmin } from '../admin/auth';
 import { AdminError } from '../admin/types';
-import {
-  bridgeHealth,
-  VcsError,
-  type BridgeCallContext,
-} from './bridge';
 import { requestAuthToken } from './auth';
+import { bridgeHealth, VcsError, type BridgeCallContext } from './bridge';
 import { challengeMissingToken } from './policy';
 
 /** Every tool names the permission it needs; the actor's RBAC roles decide. */

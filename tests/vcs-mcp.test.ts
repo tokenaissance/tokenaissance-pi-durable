@@ -328,5 +328,7 @@ test('the protected-resource metadata names the scopes and the IdP', () => {
     'vcs.token',
     'vcs.write',
   ]);
-  assert.deepEqual(metadata.authorization_servers, ['https://vcs.example.test']);
+  assert.deepEqual(metadata.authorization_servers, [
+    'https://vcs.example.test',
+  ]);
 });

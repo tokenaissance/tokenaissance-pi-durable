@@ -18,7 +18,7 @@ tools may do:
 | tool         | permission  |
 | ------------ | ----------- |
 | `vcs_auth`   | `vcs.token` |
-| `vcs_health` | *(none)*    |
+| `vcs_health` | _(none)_    |
 
 Two tools, on purpose. This endpoint hands out a credential and answers whether
 it is alive; everything else — listing repositories, creating branches, taking

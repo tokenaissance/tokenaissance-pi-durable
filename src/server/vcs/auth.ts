@@ -25,7 +25,8 @@ export async function requestAuthToken(
   credential: string,
   ctx: BridgeCallContext
 ): Promise<AuthCredential> {
-  if (!credential) throw new VcsError('vcs_auth needs the caller bearer token', 401);
+  if (!credential)
+    throw new VcsError('vcs_auth needs the caller bearer token', 401);
   const remoteUrl = envConfigs.vcs_url;
   if (!remoteUrl)
     throw new VcsError('vcs_auth is not configured: set VCS_URL', 503);
@@ -39,6 +40,7 @@ export async function requestAuthToken(
     },
     ctx
   );
-  if (!result?.token) throw new VcsError('the VCS returned no identity token', 502);
+  if (!result?.token)
+    throw new VcsError('the VCS returned no identity token', 502);
   return result;
 }
