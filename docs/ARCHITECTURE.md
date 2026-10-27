@@ -83,6 +83,9 @@ export { Sandbox } from './src/core/agent-runtime/sandbox';
 > **所有用户**的第 7 条会话。dev 实测过一次：11 个账号共用同一个工作区，
 > `GET /api/agent/sessions/7/files` 谁都能读。R2 前缀 `workspaces/<会话 id>/` 同理互相覆盖。
 > 现在的名字由调用者的用户 id 拼出来（`addressing.ts`），URL 仍是 `/agent/7`。
+> dev 实测（0.2.6 部署后）：新建的两个账号各自都有会话 `7`，A 在里面写了 `iso-proof.txt`，
+> 用 `GET /api/agent/sessions/7/files?dir=` 读——A 看到 `iso-proof.txt`（10 B），B 看到空列表。
+> 同一条 URL、同一个会话号，两个工作区。
 
 冷启动有两条量，引用时不要混。
 
