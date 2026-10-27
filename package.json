@@ -35,7 +35,8 @@
     "test:e2e": "python3 scripts/e2e.py",
     "credits:grant": "tsx scripts/with-env.ts tsx scripts/grant-credits.ts",
     "cf:deploy:dev": "node scripts/deploy.mjs dev",
-    "cf:deploy:prod": "node scripts/deploy.mjs prod"
+    "cf:deploy:prod": "node scripts/deploy.mjs prod",
+    "test:workers": "vitest run --config vitest.config.ts"
   },
   "lint-staged": {
     "*.{ts,tsx,js,jsx,mjs,cjs}": "prettier --write",
@@ -101,6 +102,7 @@
   },
   "devDependencies": {
     "@cloudflare/puppeteer": "^1.4.0",
+    "@cloudflare/vitest-pool-workers": "^0.23.0",
     "@cloudflare/workers-types": "^5.20261006.1",
     "@ianvs/prettier-plugin-sort-imports": "^4.7.1",
     "@inlang/paraglide-js": "^2.18.2",
@@ -125,6 +127,7 @@
     "tsx": "^4.21.0",
     "typescript": "^5.9.0",
     "vite": "^8.0.16",
+    "vitest": "^4.1.0",
     "wrangler": "4.148.0"
   },
   "pnpm": {
