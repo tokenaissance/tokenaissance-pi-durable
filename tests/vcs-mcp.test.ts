@@ -38,6 +38,16 @@ interface BridgeCall {
 }
 const bridgeCalls: BridgeCall[] = [];
 const bridge: Server = createServer(async (request, response) => {
+  if (request.method === 'GET' && request.url === '/health') {
+    response.writeHead(200, { 'content-type': 'application/json' });
+    response.end(
+      JSON.stringify({
+        ok: true,
+        backend: { state: 'up', latency_ms: 3, checked_at: 'now' },
+      })
+    );
+    return;
+  }
   const chunks: Buffer[] = [];
   for await (const chunk of request) chunks.push(Buffer.from(chunk));
   const body = JSON.parse(Buffer.concat(chunks).toString('utf8') || '{}');
@@ -284,6 +294,7 @@ test('tools/list exposes the vcs surface', async () => {
   assert.deepEqual(names.sort(), [
     'vcs_auth_info',
     'vcs_branch_create',
+    'vcs_health',
     'vcs_lock',
     'vcs_projects',
     'vcs_status',
@@ -347,6 +358,36 @@ test('vcs_token exchanges the caller token for a scoped one', async () => {
   assert.equal(call.audience, 'vcs');
   // The subject token is the caller's own key, and it only ever travels in the body.
   assert.equal(call.subjectToken, writerKey);
+});
+
+test('vcs_health reports the bridge and the backend without any permission', async () => {
+  // A reader key is enough, and in fact no vcs.* permission is required at all:
+  // liveness must answer even for a caller that can do nothing else.
+  const result = await callMcp(toolCall('vcs_health', {}), readerKey);
+  const payload = toolPayload(result);
+  assert.equal(payload.ok, true);
+  assert.equal(payload.worker, 'up');
+  assert.equal(payload.bridge.reachable, true);
+  assert.equal(payload.bridge.backend, 'up');
+  assert.ok(typeof payload.request_id === 'string' && payload.request_id.length > 0);
+});
+
+test('vcs_health reports an unreachable bridge instead of throwing', async () => {
+  // config snapshots env at import time, so point fetch itself at a dead end:
+  // the point is that a refused connection is reported, not raised.
+  const originalFetch = globalThis.fetch;
+  globalThis.fetch = (async () => {
+    throw new TypeError('fetch failed');
+  }) as typeof fetch;
+  try {
+    const result = await callMcp(toolCall('vcs_health', {}), readerKey);
+    const payload = toolPayload(result);
+    assert.equal(payload.ok, false);
+    assert.equal(payload.bridge.reachable, false);
+    assert.equal(payload.worker, 'up');
+  } finally {
+    globalThis.fetch = originalFetch;
+  }
 });
 
 test('the protected-resource metadata names the scopes and the IdP', () => {

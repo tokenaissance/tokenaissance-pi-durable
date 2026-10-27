@@ -23,12 +23,42 @@ tools may do:
 | `vcs_token`         | `vcs.token` |
 | `vcs_branch_create` | `vcs.write` |
 | `vcs_lock`          | `vcs.write` |
+| `vcs_health`        | *(none)*    |
 
 `vcs.write` is not implied by `vcs.read`: granting read does not let a client
 mutate a working copy. A wildcard role (`vcs.*`, or `*`) covers both.
 
 A missing permission returns the tool result with `isError: true` rather than a
 silent empty answer, so the agent can tell "not allowed" from "nothing there".
+
+## Liveness: `vcs_health`
+
+The cheapest call on the endpoint, and the only one that needs no permission — a
+caller that can do nothing else still deserves an answer to "are you there?".
+
+```json
+{
+  "ok": true,
+  "worker": "up",
+  "bridge": { "reachable": true, "backend": "up", "latency_ms": 3 },
+  "idp_configured": true,
+  "request_id": "…"
+}
+```
+
+It distinguishes three states that a single HTTP status cannot:
+
+| State | What it means |
+| --- | --- |
+| `worker: "up"`, `bridge.reachable: false` | the edge answers, the cluster path does not |
+| `bridge.reachable: true`, `backend: "down"` | the bridge answers and reports the VCS is not answering |
+| `ok: true` | all three are alive |
+
+A refused connection is reported (`reachable: false`), never raised, so the tool
+still returns a body when everything downstream is dead.
+
+`request_id` is the same id the bridge logs, so a health complaint can be traced
+without guessing which call it was.
 
 ## Configuration
 
