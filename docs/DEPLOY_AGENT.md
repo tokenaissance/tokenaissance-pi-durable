@@ -117,6 +117,21 @@ the request, also exposed as `version` on `GET /api/health`. `current: false` me
 object predates the deploy — wait for it to be evicted or verify with another account,
 rather than debugging a change that was never running.
 
+#### Why this stays its own endpoint
+
+It was considered for folding into `GET /api/agent/sessions`, and rejected:
+
+- **An empty list cannot carry it.** Right after a user deletes every conversation — often
+  exactly when behaviour looks wrong — there is no row to hang a build id on.
+- **One DO-scoped value does not fit a list of sessions.** It would either repeat on every
+  row or change `data: Session[]` into `{ items, build }`, which breaks the client contract
+  for a field.
+
+It is not folded into `GET /api/health` either: health reports the Worker's build, and the
+question here is which script an **already existing** Durable Object is running. No external
+API answers that — `wrangler deployments` lists what was deployed, not what an object runs —
+so the id has to come from the object itself.
+
 ## Environments
 
 Two, and they never share a database:
