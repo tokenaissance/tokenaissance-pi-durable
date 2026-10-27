@@ -297,7 +297,6 @@ test('tools/list exposes the vcs surface', async () => {
     'vcs_health',
     'vcs_lock',
     'vcs_projects',
-    'vcs_status',
     'vcs_token',
   ]);
 });

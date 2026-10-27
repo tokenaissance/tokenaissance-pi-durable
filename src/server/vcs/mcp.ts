@@ -21,7 +21,6 @@ const TOOL_PERMISSIONS = {
   // anything else still deserves an answer to "are you there?".
   vcs_health: null,
   vcs_projects: 'vcs.read',
-  vcs_status: 'vcs.read',
   vcs_auth_info: 'vcs.read',
   vcs_branch_create: 'vcs.write',
   vcs_lock: 'vcs.write',
@@ -151,12 +150,6 @@ export async function handleVcsMcp(request: Request): Promise<Response> {
           'List the repositories this identity may reach.',
           {},
           () => callBridge('repository.list', {}, ctx)
-        );
-        register(
-          'vcs_status',
-          'Working-tree status of a repository checked out in the workspace.',
-          { dir: z.string().describe('Workspace-relative directory') },
-          ({ dir }) => callBridge('status', { dir }, ctx)
         );
         register(
           'vcs_branch_create',

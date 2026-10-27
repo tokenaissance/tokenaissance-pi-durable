@@ -18,12 +18,15 @@ tools may do:
 | tool                | permission  |
 | ------------------- | ----------- |
 | `vcs_projects`      | `vcs.read`  |
-| `vcs_status`        | `vcs.read`  |
 | `vcs_auth_info`     | `vcs.read`  |
 | `vcs_token`         | `vcs.token` |
 | `vcs_branch_create` | `vcs.write` |
 | `vcs_lock`          | `vcs.write` |
 | `vcs_health`        | _(none)_    |
+
+`vcs_status` is deliberately absent: a working-tree status describes the
+*caller's* checkout, which the server cannot see. The client answers it itself,
+with the scoped token it already has.
 
 `vcs.write` is not implied by `vcs.read`: granting read does not let a client
 mutate a working copy. A wildcard role (`vcs.*`, or `*`) covers both.
