@@ -82,6 +82,38 @@ npx wrangler d1 execute pi-durable-db --remote --config wrangler.jsonc --command
 #    when its Durable Object is evicted; its disk is discarded with it
 ```
 
+## Carrying workspace backups over the user-namespaced prefix
+
+Before 0.2.6 the R2 prefix was `workspaces/<conversation>/`, and a conversation id is a
+number each user counts on their own — so one prefix held every user's nth conversation.
+The prefix is now `workspaces/<userId>:<conversation>/`, and the old keys are **not
+readable by the app any more**: nothing looks for them.
+
+`wrangler r2 object` has no `list`, so the keys have to come from the manifests. For each
+`(user_id, sessionId)` in `user_event where kind='agent_session_created'`:
+
+```bash
+B=tokenaissance-workspaces
+# 1. does the old prefix have anything? a backup only exists if a manifest was written
+npx wrangler r2 object get "$B/workspaces/7/manifest.json" --pipe
+# 2. copy the manifest, then every path it lists, to the namespaced key
+npx wrangler r2 object put "$B/workspaces/<user>:7/manifest.json" --file manifest.json
+# 3. delete the old key only after the new one reads back
+npx wrangler r2 object delete "$B/workspaces/7/manifest.json"
+```
+
+Two cases differ:
+
+- **Production was migrated with no ambiguity**, because only one account had ever created a
+  conversation — a bare `workspaces/7/` could only be that user's.
+- **The old prefix is unattributable in general.** Where more than one user had a
+  conversation `7` (dev had eleven), the objects in `workspaces/7/` are a mixture and the
+  only correct move is to discard them. Deleting a bare prefix after a namespaced one exists
+  is safe; deleting it while it is the only copy loses whatever the last writer put there.
+
+The old Sandbox objects are orphaned by the rename. They are idle with no storage the
+Worker reads and are reclaimed on eviction; nothing needs deleting.
+
 ## Verifying a deploy that changes Durable Object code
 
 A Durable Object keeps running the code it was created with until it is evicted. A deploy
