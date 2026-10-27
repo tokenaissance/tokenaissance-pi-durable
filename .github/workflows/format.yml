@@ -1,0 +1,56 @@
+name: Format
+
+# Self-healing formatting for `dev`.
+#
+# A commit made with `--no-verify` (or from a clone where husky was never installed) skips
+# the local hooks, and the CI Formatting step then fails on files the author never opened —
+# three times in two days, every time blocking a deploy. `pre-push` catches what it can see
+# locally; this catches what is already on the branch.
+#
+# It commits only when prettier actually changed something, and it skips its own commits.
+on:
+  push:
+    branches: [dev]
+
+concurrency:
+  group: format-dev
+  cancel-in-progress: true
+
+permissions:
+  contents: write
+
+jobs:
+  format:
+    if: github.actor != 'github-actions[bot]'
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: dev
+          token: ${{ secrets.GITHUB_TOKEN }}
+
+      - uses: pnpm/action-setup@v4
+        with:
+          version: 9.15.0
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: pnpm
+
+      - run: pnpm install --frozen-lockfile
+
+      - name: Format
+        run: pnpm exec prettier --write .
+
+      - name: Commit if anything changed
+        run: |
+          if git diff --quiet; then
+            echo "already formatted"
+            exit 0
+          fi
+          git config user.name 'github-actions[bot]'
+          git config user.email '41898282+github-actions[bot]@users.noreply.github.com'
+          git add -A
+          git commit -m 'chore: format (automatic)'
+          git push origin HEAD:dev

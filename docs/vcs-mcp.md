@@ -25,7 +25,7 @@ tools may do:
 | `vcs_health`        | _(none)_    |
 
 `vcs_status` is deliberately absent: a working-tree status describes the
-*caller's* checkout, which the server cannot see. The client answers it itself,
+_caller's_ checkout, which the server cannot see. The client answers it itself,
 with the scoped token it already has.
 
 `vcs.write` is not implied by `vcs.read`: granting read does not let a client
