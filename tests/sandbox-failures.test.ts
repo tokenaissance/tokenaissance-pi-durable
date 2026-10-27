@@ -316,6 +316,29 @@ test('an empty workspace never overwrites an existing backup', async () => {
   assert.deepEqual(backups.puts, []);
 });
 
+test('an unreadable workspace is not recorded as an empty one', async () => {
+  // No prior manifest, so the empty-workspace guard above cannot fire. The container is
+  // unreachable, `collectWorkspace` sees no files, and the two possible states — "there is
+  // nothing" and "could not look" — used to be the same value. Writing an empty manifest
+  // would record a state nobody observed; a retry would have replaced it, but until then
+  // the only trace of a real backup was the lie.
+  const backups = bucketWith({});
+
+  const result = await syncSandbox({
+    container: unreachableContainer(),
+    bucket: backups.bucket,
+  }).syncUp('7');
+
+  assert.deepEqual(result, {
+    files: 0,
+    bytes: 0,
+    skipped: [],
+    reason: 'collect-failed',
+  });
+  // Neither the manifest nor any object was written.
+  assert.deepEqual(backups.puts, []);
+});
+
 test('a restore that cannot reach the container is reported, not thrown', async () => {
   const backups = bucketWith({
     [manifestKey('7')]: JSON.stringify({

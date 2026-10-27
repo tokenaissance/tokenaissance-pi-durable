@@ -57,7 +57,8 @@ export interface SyncResult {
     | 'no-manifest'
     | 'restored'
     | 'restore-failed'
-    | 'empty-workspace-kept-backup';
+    | 'empty-workspace-kept-backup'
+    | 'collect-failed';
 }
 
 /** `workspaces/<conversation>/…`; one prefix per conversation, so removal can delete one. */
@@ -98,18 +99,31 @@ export interface CollectedFile extends BackupFile {
 export async function collectWorkspace(
   fs: WorkspaceFs,
   options: { maxFileBytes?: number; maxTotalBytes?: number } = {}
-): Promise<{ files: CollectedFile[]; bytes: number; skipped: string[] }> {
+): Promise<{
+  files: CollectedFile[];
+  bytes: number;
+  skipped: string[];
+  /**
+   * False when a directory could not be listed, i.e. the walk saw less than the whole
+   * workspace. An empty `files` array is then "could not look", not "nothing is there" —
+   * the two are called the same thing on a container that is down.
+   */
+  walked: boolean;
+}> {
   const maxFile = options.maxFileBytes ?? MAX_FILE_BYTES;
   const maxTotal = options.maxTotalBytes ?? MAX_TOTAL_BYTES;
   const files: CollectedFile[] = [];
   const skipped: string[] = [];
   let bytes = 0;
+  let walked = true;
 
   const walk = async (prefix: string): Promise<void> => {
     let entries: Array<{ name: string; type: string }>;
     try {
       entries = await fs.list(prefix || '.');
     } catch {
+      // Unlistable is not empty. The caller decides; here it only stops descending.
+      walked = false;
       return;
     }
     for (const entry of entries) {
@@ -143,7 +157,7 @@ export async function collectWorkspace(
   };
 
   await walk('');
-  return { files, bytes, skipped };
+  return { files, bytes, skipped, walked };
 }
 
 /**

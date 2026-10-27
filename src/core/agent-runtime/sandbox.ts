@@ -458,15 +458,15 @@ export class Sandbox extends DurableObject<SandboxEnv> {
       },
       {}
     );
-    for (const file of collected.files) {
-      await bucket.put(workspaceKey(sessionId, file.path), file.body);
-    }
     const files: BackupFile[] = collected.files.map(({ path, size }) => ({
       path,
       size,
     }));
     const bytes = collected.bytes;
     skipped.push(...collected.skipped);
+    // Read before anything is written: an empty `files` has two causes and only one of
+    // them is safe to record. A prior manifest outweighs the reason below — it is the only
+    // copy of the work, and the guard exists because it was once destroyed.
     const existingManifest =
       files.length === 0 ? await bucket.get(manifestKey(sessionId)) : null;
     if (!shouldWriteManifest(files.length, Boolean(existingManifest))) {
@@ -480,6 +480,21 @@ export class Sandbox extends DurableObject<SandboxEnv> {
         skipped,
         reason: 'empty-workspace-kept-backup',
       };
+    }
+    if (!collected.walked) {
+      // The container could not be listed, so "no files" here means "could not look", and
+      // there is no prior backup to protect. Writing the manifest anyway would record a
+      // state nobody observed. Nothing is written, not even the files that did come back:
+      // a manifest is what a restore obeys, and a partial one is a lossy one.
+      return {
+        files: 0,
+        bytes: 0,
+        skipped,
+        reason: 'collect-failed',
+      };
+    }
+    for (const file of collected.files) {
+      await bucket.put(workspaceKey(sessionId, file.path), file.body);
     }
     const manifest: BackupManifest = {
       version: 1,
