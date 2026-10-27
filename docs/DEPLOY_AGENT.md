@@ -28,6 +28,25 @@ rather than to the secret. Test it locally with:
 node scripts/ensure-config.mjs wrangler.jsonc   # prints +key / ~key, or "already present"
 ```
 
+## Two test suites, and what each can prove
+
+| Suite   | Command             | Runs in                                       | Covers                                                                                                                                                                                                        |
+| ------- | ------------------- | --------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| Pure    | `pnpm test:agent`   | `node --test` + tsx                           | the decisions: path rules, backup filters, manifest rule, the symlink scan, the size boundary, the order of a removal, conversation titles                                                                    |
+| Runtime | `pnpm test:workers` | workerd via `@cloudflare/vitest-pool-workers` | the wiring: `SESSION` exists and constructs, R2 returns bytes unchanged, D1 answers, `CF_VERSION_METADATA` reports an id, and `remove()` writes its marker and deletes that conversation's R2 prefix for real |
+
+The runtime suite boots the Worker from `wrangler.test.jsonc`, so a binding that is missing
+or misnamed fails a test instead of shipping — which is how two deploys went out without
+`durable_objects` and without `ai`.
+
+Two constraints worth knowing:
+
+- **No containers.** The pool runs workerd; `ctx.container` is a `wrangler dev` + Docker
+  feature. `exec`, `dispose` against a live container and cold starts remain covered by the
+  diagnostic below, by hand.
+- **The compatibility date is 2026-08-22**, because the workerd bundled with the pool tops
+  out there; production runs 2026-10-26.
+
 ## The sandbox diagnostic (`/api/agent/sandbox-probe`)
 
 Signed-in only, and deliberately kept: it answers questions no other route can, without a
