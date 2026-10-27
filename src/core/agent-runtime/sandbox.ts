@@ -29,6 +29,7 @@ import type { SandboxEnv } from './env';
 import {
   collectWorkspace,
   escapingType,
+  findSymlink,
   joinPath,
   manifestKey,
   parseDuBytes,
@@ -336,14 +337,13 @@ export class Sandbox extends DurableObject<SandboxEnv> {
     sessionId: string,
     path: string
   ): Promise<void> {
-    for (const component of pathComponents(path)) {
-      const info = await this.files()
-        .lstat(this.workspacePath(sessionId, component))
-        .catch(() => null);
-      if (info && escapingType(String(info.type))) {
-        throw new Error(`symlink refused: ${component}`);
-      }
-    }
+    const linked = await findSymlink(path, async (component) => {
+      const info = await this.files().lstat(
+        this.workspacePath(sessionId, component)
+      );
+      return { type: String(info.type) };
+    });
+    if (linked) throw new Error(`symlink refused: ${linked}`);
   }
 
   async readFile(

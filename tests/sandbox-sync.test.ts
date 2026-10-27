@@ -174,3 +174,62 @@ test('a backup refuses to overwrite a good manifest with an empty one', async ()
   assert.equal(error.name, 'WorkspaceFullError');
   assert.match(error.message, /Delete files to continue/);
 });
+
+test('a symlink is found at any depth, and a missing path is not an escape', async () => {
+  const { findSymlink } = await import('@/core/agent-runtime/workspace-backup');
+
+  const dirs = new Map([
+    ['notes', 'directory'],
+    ['notes/deep', 'directory'],
+    ['notes/deep/ok.txt', 'file'],
+  ]);
+  const noLinks = async (path: string) => {
+    const type = dirs.get(path);
+    return type ? { type } : null;
+  };
+  assert.equal(await findSymlink('notes/deep/ok.txt', noLinks), null);
+
+  // A link in the middle of the path is as dangerous as one at the end: `read` would follow
+  // it into whatever the link points at.
+  const linkedParent = async (path: string) =>
+    path === 'notes/deep' ? { type: 'symlink' } : noLinks(path);
+  assert.equal(
+    await findSymlink('notes/deep/ok.txt', linkedParent),
+    'notes/deep'
+  );
+
+  const linkedLeaf = async (path: string) =>
+    path === 'notes/deep/ok.txt' ? { type: 'symlink' } : noLinks(path);
+  assert.equal(
+    await findSymlink('notes/deep/ok.txt', linkedLeaf),
+    'notes/deep/ok.txt'
+  );
+
+  // `/workspace/` is stripped before the walk, and `.` never becomes a component.
+  assert.equal(
+    await findSymlink('/workspace/notes/./ok.txt', async (path) =>
+      path === 'notes/ok.txt' ? { type: 'link' } : null
+    ),
+    'notes/ok.txt'
+  );
+
+  // An `lstat` that fails (a file that does not exist yet) is not a refusal.
+  assert.equal(
+    await findSymlink('missing.txt', async () => {
+      throw new Error('ENOENT');
+    }),
+    null
+  );
+});
+
+test('the workspace limit is a boundary, not a guess', async () => {
+  const { isWorkspaceFull, MAX_WORKSPACE_BYTES, WorkspaceFullError } =
+    await import('@/core/agent-runtime/workspace-backup');
+
+  assert.equal(isWorkspaceFull(0), false);
+  assert.equal(isWorkspaceFull(MAX_WORKSPACE_BYTES), false); // exactly full is still usable
+  assert.equal(isWorkspaceFull(MAX_WORKSPACE_BYTES + 1), true);
+  // The message carries the number the user needs to act on.
+  const error = new WorkspaceFullError(MAX_WORKSPACE_BYTES + 1024);
+  assert.match(error.message, /1024 MB of its 1024 MB/);
+});

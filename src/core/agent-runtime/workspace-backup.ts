@@ -198,3 +198,34 @@ export class WorkspaceFullError extends Error {
     this.name = 'WorkspaceFullError';
   }
 }
+
+/** Metadata a symlink check needs; `stat` follows a link, `lstat` does not. */
+export interface PathEntry {
+  type: string;
+}
+
+/**
+ * The first path component that is a symlink, or null.
+ *
+ * A link in the middle of a path follows just as well as one at the end, so every component
+ * is checked; `lstat` is used for exactly that reason. An entry that cannot be inspected is
+ * skipped: a missing file is not an escape, it is a missing file.
+ */
+export async function findSymlink(
+  path: string,
+  lstat: (path: string) => Promise<PathEntry | null>
+): Promise<string | null> {
+  for (const component of pathComponents(path)) {
+    const entry = await lstat(component).catch(() => null);
+    if (entry && escapingType(entry.type)) return component;
+  }
+  return null;
+}
+
+/** Whether the workspace has grown past what a run may continue in. */
+export function isWorkspaceFull(
+  bytes: number,
+  limit: number = MAX_WORKSPACE_BYTES
+): boolean {
+  return bytes > limit;
+}

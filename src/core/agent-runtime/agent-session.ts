@@ -45,7 +45,7 @@ import { performRemoval, removalRefusal } from './removal';
 import { ContainerExecutionEnv, type SandboxStub } from './sandbox-env';
 import { createFetchUrlTool } from './tools/fetch-url';
 import { createReadImageTool } from './tools/read-image';
-import { MAX_WORKSPACE_BYTES, WorkspaceFullError } from './workspace-backup';
+import { isWorkspaceFull, WorkspaceFullError } from './workspace-backup';
 
 export class AgentSession extends DurableObject<Env> {
   readonly harness: PiHarness;
@@ -307,7 +307,7 @@ export class AgentSession extends DurableObject<Env> {
       .workspaceBytes(input.sessionId)
       .catch(() => 0);
     await this.ctx.storage.put(`workspace-bytes:${input.sessionId}`, bytes);
-    if (bytes > MAX_WORKSPACE_BYTES) {
+    if (isWorkspaceFull(bytes)) {
       logAgent('session.workspace_full', {
         sessionId: input.sessionId,
         bytes,
