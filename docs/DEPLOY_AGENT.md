@@ -28,6 +28,38 @@ rather than to the secret. Test it locally with:
 node scripts/ensure-config.mjs wrangler.jsonc   # prints +key / ~key, or "already present"
 ```
 
+## The sandbox diagnostic (`/api/agent/sandbox-probe`)
+
+Signed-in only, and deliberately kept: it answers questions no other route can, without a
+model call (so no credits):
+
+| Query                           | Answers                                                                                                   |
+| ------------------------------- | --------------------------------------------------------------------------------------------------------- |
+| `?session=<id>`                 | one `exec` timed inside the Sandbox object and end to end, plus whether the container was already running |
+| `?session=<id>&stop=1`          | the same after destroying the container — the cold-start number                                           |
+| `?session=<id>&status=1`        | whether the container is running, **without starting it**                                                 |
+| `?session=<id>&backup=up\|down` | runs the R2 sync and returns its own report (`files`, `bytes`, `skipped`, `reason`)                       |
+
+It is a diagnostic, not a product surface: it exposes timings and the workspace backup's
+outcome for the caller's own account, and nothing else.
+
+## Removing an account
+
+There is no in-app account deletion yet, so this is the operational procedure, and it is
+incomplete by construction: deleting rows in D1 removes sign-in, but the account's
+`AgentSession` object keeps its transcripts, each conversation keeps its R2 backup, and a
+warm container keeps its disk until it sleeps.
+
+```bash
+# 1. the rows
+npx wrangler d1 execute pi-durable-db --remote --config wrangler.jsonc --command \
+  "delete from session where user_id in (select id from user where email='<email>')" # …and the rest
+# 2. the backups (one prefix per conversation)
+#    list keys under workspaces/<conversation>/ and delete them from the bucket
+# 3. the containers: nothing to do — a per-conversation container is idle and is reclaimed
+#    when its Durable Object is evicted; its disk is discarded with it
+```
+
 ## Verifying a deploy that changes Durable Object code
 
 A Durable Object keeps running the code it was created with until it is evicted. A deploy

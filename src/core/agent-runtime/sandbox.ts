@@ -345,7 +345,10 @@ export class Sandbox extends DurableObject<SandboxEnv> {
     await this.files()
       .mkdir(parent, { recursive: true })
       .catch(() => {});
-    await this.files().writeFile(target, content);
+    // Stage then rename: a reader (the preview route, a restore) must never see a
+    // half-written file, and `Files.writeFile` is not atomic.
+    await this.files().writeFile(`${target}.tmp`, content);
+    await this.files().rename(`${target}.tmp`, target);
   }
 
   async stat(
