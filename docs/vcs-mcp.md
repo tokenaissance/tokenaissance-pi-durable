@@ -123,6 +123,7 @@ talks to the VCS.
 | `VCS_JWT_TTL_SECONDS`  | **the Worker** | token lifetime (default 300)                                              |
 | `VCS_JWT_PERMISSIONS`  | **the Worker** | global actions granted to a caller that passed `vcs.auth`                 |
 | `VCS_JWT_ROOT_DOMAINS` | **the Worker** | domains the token may be sent to; the client refuses one that names none  |
+| `VCS_JWT_EXTRA_JWKS`   | **the Worker** | public keys of other deployments that sign for the same VCS (JSON array)  |
 | `VCS_URL`              | **the bridge** | the VCS server, only used by the retired CLI login path                   |
 | `VCS_TOKEN_TYPE`       | **the bridge** | `--token-type` for that retired path (default `lore`)                     |
 
@@ -228,6 +229,19 @@ The token carries the claims the VCS authorizes on:
 The VCS finds the public half at `/.well-known/jwks.json` and the issuer
 document at `/.well-known/openid-configuration`. Both are public: they contain
 only public key material.
+
+### Two deployments, one VCS
+
+Development and production sign with **separate keys**. Each Worker publishes
+its own public key plus the other's (`VCS_JWT_EXTRA_JWKS`), and the VCS is
+configured with both issuers and one JWKS endpoint. Whichever endpoint the VCS
+polls, it can verify both — and a dev key cannot mint a production identity.
+
+```
+dev  (key vcs-1, iss dev-new.…)  ─┐
+                                  ├─ JWKS: vcs-1 + vcs-2 ─▶ VCS (jwt_issuer: both)
+prod (key vcs-2, iss new.…)      ─┘
+```
 
 `env` names the deployment that minted the token. The two environments share
 one VCS, and a person can register the same email in both; the user id (`sub`)
