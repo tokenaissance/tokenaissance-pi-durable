@@ -30,6 +30,26 @@ it is alive; everything else — listing repositories, creating branches, taking
 locks, clone, commit, push — belongs to the client, which already has a working
 copy and a CLI.
 
+### Resetting a test environment
+
+`pnpm rbac:init` inserts what is missing and skips what exists — it never deletes.
+A database that still holds `vcs.read` / `vcs.write` / `vcs.token` therefore keeps
+those rows after a re-seed, and anyone granted the old code silently loses access
+because nothing checks it.
+
+Before a release there is no data worth carrying, so reset instead of migrating:
+
+```bash
+rm -f data/dev.db            # or drop/recreate the D1 database
+pnpm db:push                 # recreate the schema
+pnpm rbac:init               # seed the current codes
+```
+
+If an environment ever does hold data worth keeping, the alternative is a one-off
+`UPDATE permission SET code = 'vcs.auth' WHERE code = 'vcs.token'` plus deleting
+the two retired rows — it lived in `scripts/migrate-vcs-permissions.ts` at commit
+`e8c2d0f` before the pre-release cleanup.
+
 There is one authority, and it is named after the one tool that grants anything:
 `vcs.auth`. Earlier revisions had `vcs.read`, `vcs.write` and `vcs.token`, which
 described operations this endpoint no longer performs; granting them would hand
