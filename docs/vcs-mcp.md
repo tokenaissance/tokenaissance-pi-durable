@@ -1,17 +1,21 @@
 # VCS MCP (`/api/mcp/vcs`)
 
-A second MCP endpoint, alongside the admin one. It exposes version control to an
-agent and forwards every operation to the **bridge** running in the Kubernetes
-cluster; this Worker never touches the repository itself.
+A second MCP endpoint, alongside the admin one. It hands an agent a credential
+for the version-control service — this Worker signs it, the VCS verifies it — and
+reports whether the VCS is alive. The Worker never touches the repository
+itself.
 
 ```
-agent ──MCP/HTTPS──▶ Worker (/api/mcp/vcs) ──HTTPS + service token──▶ bridge ──CLI──▶ VCS
+agent ──MCP/HTTPS──▶ Worker (/api/mcp/vcs) ──signs RS256──▶ token ──▶ agent
+                          │
+                          └── /.well-known/jwks.json ◀── VCS verifies locally
 ```
 
 ## Diagrams
 
 - [Two-tool MCP and the auth-only bridge](https://app.excalidraw.com/s/9Zq6XgRe98z/Aklfx0M5OWv)
-- [auth flow: agent key → CLI login → identity token](https://app.excalidraw.com/s/9Zq6XgRe98z/7nN3cawESaK)
+- [historical: agent key → CLI login → identity token](https://app.excalidraw.com/s/9Zq6XgRe98z/7nN3cawESaK)
+  (the retired bridge exchange; the Worker signs the token now)
 
 ## Authentication and permissions
 
@@ -109,12 +113,17 @@ without guessing which call it was.
 Each side keeps only what it can see. The Worker talks to the bridge; the bridge
 talks to the VCS.
 
-| var                | who reads it   | meaning                                                     |
-| ------------------ | -------------- | ----------------------------------------------------------- |
-| `VCS_BRIDGE_URL`   | **the Worker** | origin of the bridge, e.g. `https://vcs-bridge.example.com` |
-| `VCS_BRIDGE_TOKEN` | **the Worker** | service token the bridge accepts                            |
-| `VCS_URL`          | **the bridge** | the VCS server, passed to `lore auth login`                 |
-| `VCS_TOKEN_TYPE`   | **the bridge** | `--token-type` for that login (default `lore`)              |
+| var                   | who reads it   | meaning                                                                   |
+| --------------------- | -------------- | ------------------------------------------------------------------------- |
+| `VCS_BRIDGE_URL`      | **the Worker** | origin of the bridge, e.g. `https://vcs-bridge.example.com`               |
+| `VCS_BRIDGE_TOKEN`    | **the Worker** | service token the bridge accepts                                          |
+| `VCS_JWT_PRIVATE_JWK` | **the Worker** | private RSA JWK (RS256) the token is signed with; never leaves the Worker |
+| `VCS_JWT_ISSUER`      | **the Worker** | `iss` the VCS trusts; defaults to the public URL                          |
+| `VCS_JWT_AUDIENCE`    | **the Worker** | `aud` the VCS requires (default `lore-service`)                           |
+| `VCS_JWT_TTL_SECONDS` | **the Worker** | token lifetime (default 300)                                              |
+| `VCS_JWT_PERMISSIONS` | **the Worker** | global actions granted to a caller that passed `vcs.auth`                 |
+| `VCS_URL`             | **the bridge** | the VCS server, only used by the retired CLI login path                   |
+| `VCS_TOKEN_TYPE`      | **the bridge** | `--token-type` for that retired path (default `lore`)                     |
 
 The Worker does **not** carry `VCS_URL`. It used to forward it, which meant two
 places had to agree on where the backend lives — and a dev Worker could point a
@@ -190,58 +199,65 @@ knowing anything about accounts.
 wrong place for them; the client speaks to the VCS directly. What it needs for
 that is a credential, which `vcs_auth` hands out (below).
 
-## `vcs_auth`: how the credential is obtained, and where
+## `vcs_auth`: the Worker is the identity provider
 
-The agent holds a credential for this application; the VCS accepts its own. The
-bridge bridges that gap with the VCS CLI, which already knows how to log in,
-cache the identity and report its expiry:
-
-```
-
-agent ──Bearer A──▶ MCP Worker ──A in the body──▶ bridge ──LORE_TOKEN=A──▶ CLI
-CLI: auth login <VCS_URL>
-CLI: auth info --with-identity-token
-◀── { token, user_id, expires_at, auth_url }
+The agent authenticates to this application with its own key; the VCS accepts a
+JWT. The Worker closes that gap itself: it signs a short-lived RS256 token for
+the caller's agent account and returns it. Nothing is exchanged through another
+service, and no component ever sees the agent's API key except this Worker.
 
 ```
+agent ──Bearer A──▶ MCP Worker ──(authenticate A, check vcs.auth)──▶ signs JWT
+   ◀── { token, user_id, expires_at } ──
+agent ──Bearer <jwt>──▶ VCS (verifies against the Worker's JWKS)
+```
 
-The caller's credential reaches the CLI through its **environment**, never argv,
-and the token the CLI cached is the only thing that travels back.
+The token carries the claims the VCS authorizes on:
 
-### Why not an RFC 8693 token exchange
+| claim         | value                                         |
+| ------------- | --------------------------------------------- |
+| `iss`         | `VCS_JWT_ISSUER` (defaults to the public URL) |
+| `aud`         | `VCS_JWT_AUDIENCE` (default `lore-service`)   |
+| `sub`         | the calling agent's user id                   |
+| `iat` / `exp` | issued now, `VCS_JWT_TTL_SECONDS` long        |
+| `jti`         | random, so two tokens from one agent differ   |
+| `permissions` | `VCS_JWT_PERMISSIONS`, split on commas        |
 
-The first design had the Worker trade the agent key for a scoped VCS token at an
-external IdP. It does not work, and the reason is worth keeping:
+The VCS finds the public half at `/.well-known/jwks.json` and the issuer
+document at `/.well-known/openid-configuration`. Both are public: they contain
+only public key material.
 
-- the agent key (`sa_admin_…`) is minted by this application and **only this
-  application's database can validate it**. No external IdP has ever seen it, so
-  `subject_token` is unverifiable there.
-- the VCS already has a client that knows how to exchange a credential for a
-  scoped one. Writing a second implementation at the edge means owning token
-  minting, expiry and revocation twice.
+### Why the Worker signs
 
-So the exchange happens where the knowledge already is: in the bridge, through
-the VCS CLI. The Worker's job stays narrow — authenticate the caller, check
-`vcs.auth`, forward the credential, return what came back.
+An earlier revision forwarded the caller's credential to a cluster bridge that
+ran the VCS CLI (`lore auth login`). That could not work: the agent key is
+`sa_admin_…`, minted by this application, and **only this application's
+database can validate it**. An external identity provider has never seen it, so
+no exchange endpoint could verify it — and the VCS's own CLI treats the
+credential as a JWT and fails.
+
+Signing here keeps the trust boundary where the credential is validated: this
+Worker. The VCS holds no signing key and mints no token; it verifies a
+signature against a key set it fetches from us, and the agent gets a credential
+scoped to itself.
 
 ### What the caller receives
 
 ```json
 {
-  "token": "…",
+  "token": "<jwt>",
   "token_type": "Bearer",
-  "user_id": "…",
+  "user_id": "<agent id>",
   "resource": "",
   "expires_at": "2026-10-27T01:33:20.000Z",
-  "auth_url": "lores://vcs.example.com"
+  "auth_url": "https://dev-new.tokenaissance.com"
 }
 ```
 
-That token is the agent's data-plane credential: it goes straight to the VCS over
-41337 (`clone · branch · commit · push`), never back through this Worker. The
-control plane carries small requests and credentials; the data plane carries
-bytes.
+That token is the agent's data-plane credential: it goes straight to the VCS
+over `41337` (`clone · branch · commit · push`), never back through this Worker.
+When it expires the client calls `vcs_auth` again — there is no refresh
+endpoint, and nothing is persisted between calls.
 
-`expires_at` is what the CLI reported for its cached identity. When it passes,
-the client calls `vcs_auth` again — there is no refresh endpoint, and nothing is
-persisted between calls.
+The bridge remains only for `vcs_health` (it is the process next to the VCS, so
+it can report whether the VCS answers). It plays no part in issuing credentials.

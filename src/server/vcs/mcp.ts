@@ -6,8 +6,8 @@ import { envConfigs } from '@/config';
 
 import { authenticateAdmin } from '../admin/auth';
 import { AdminError } from '../admin/types';
-import { requestAuthToken } from './auth';
-import { bridgeHealth, VcsError, type BridgeCallContext } from './bridge';
+import { issueVcsToken } from './auth';
+import { bridgeHealth, VcsError } from './bridge';
 import { challengeMissingToken } from './policy';
 
 /** Every tool names the permission it needs; the actor's RBAC roles decide. */
@@ -67,11 +67,6 @@ export async function handleVcsMcp(request: Request): Promise<Response> {
 
     const actor = await authenticateAdmin(request);
     actorId = actor.userId;
-    const ctx: BridgeCallContext = { requestId, actorId };
-    // The caller's own credential: the subject of the exchange, never logged.
-    const subjectToken =
-      /^Bearer (\S+)$/i.exec(request.headers.get('authorization') ?? '')?.[1] ??
-      '';
 
     const handler = createMcpHandler(
       () => {
@@ -140,9 +135,9 @@ export async function handleVcsMcp(request: Request): Promise<Response> {
         );
         register(
           'vcs_auth',
-          'Authenticate the caller against the version-control service and return its identity token. The result is a credential: hand it to the client, never log it.',
+          'Return a short-lived token the version-control service accepts, signed by this deployment (JWKS). The result is a credential: hand it to the client, never log it.',
           {},
-          () => requestAuthToken(subjectToken, ctx)
+          () => issueVcsToken(actor.userId)
         );
         return server;
       },

@@ -1,5 +1,6 @@
 import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
+import { generateKeyPairSync } from 'node:crypto';
 import { mkdtemp } from 'node:fs/promises';
 import { createServer, type Server } from 'node:http';
 import { tmpdir } from 'node:os';
@@ -8,12 +9,24 @@ import { after, before, test } from 'node:test';
 
 // Isolated environment first: config reads process.env at import time.
 const directory = await mkdtemp(join(tmpdir(), 'tokenaissance-vcs-test-'));
+// The deployment signs the VCS token itself; the test holds the private half and
+// verifies with the public half the VCS would fetch.
+const { privateKey } = generateKeyPairSync('rsa', { modulusLength: 2048 });
+const TEST_JWK = {
+  ...privateKey.export({ format: 'jwk' }),
+  kid: 'test-vcs',
+  alg: 'RS256',
+};
 Object.assign(process.env, {
   DATABASE_PROVIDER: 'sqlite',
   DATABASE_URL: `file:${directory}/test.db`,
   AUTH_SECRET: 'isolated-vcs-test-secret-not-a-real-credential',
   NODE_ENV: 'test',
   VITE_APP_URL: 'http://localhost:3000',
+  VCS_JWT_PRIVATE_JWK: JSON.stringify(TEST_JWK),
+  VCS_JWT_ISSUER: 'http://localhost:3000',
+  VCS_JWT_AUDIENCE: 'lore-service',
+  VCS_JWT_TTL_SECONDS: '300',
 });
 execFileSync(
   process.execPath,
@@ -265,21 +278,68 @@ test('tools/list exposes the vcs surface', async () => {
   assert.deepEqual(names.sort(), ['vcs_auth', 'vcs_health']);
 });
 
-test('vcs_auth hands the caller credential to the bridge, which uses the CLI', async () => {
+test('vcs_auth returns a token this deployment signed', async () => {
   bridgeCalls.length = 0;
   const result = await callMcp(toolCall('vcs_auth', {}), writerKey);
   const payload = toolPayload(result);
-  assert.equal(payload.token, 'identity-token-from-cli');
-  assert.equal(payload.user_id, 'writer@example.test');
-  assert.equal(payload.expires_at, '2026-10-27T01:00:00.000Z');
+  assert.equal(payload.token_type, 'Bearer');
+  assert.equal(payload.user_id, writerId);
+  assert.equal(payload.auth_url, 'http://localhost:3000');
+  assert.ok(Date.parse(payload.expires_at) > Date.now());
 
-  const [call] = bridgeCalls;
-  assert.equal(call.op, 'auth.token');
-  // The caller's own credential travels in the body, not as the service token.
-  assert.equal(call.args.credential, writerKey);
-  // The Worker no longer knows where the VCS lives — only the bridge does.
-  assert.equal(call.args.remoteUrl, undefined);
-  assert.equal(call.args.tokenType, undefined);
+  // Nothing is exchanged through the bridge any more: no /rpc call happens.
+  assert.equal(bridgeCalls.length, 0);
+
+  const [header, claims, signature] = String(payload.token).split('.');
+  const decodedHeader = JSON.parse(Buffer.from(header, 'base64url').toString());
+  const decodedClaims = JSON.parse(Buffer.from(claims, 'base64url').toString());
+  assert.equal(decodedHeader.alg, 'RS256');
+  assert.equal(decodedHeader.kid, 'test-vcs');
+  assert.equal(decodedClaims.iss, 'http://localhost:3000');
+  assert.equal(decodedClaims.aud, 'lore-service');
+  assert.equal(decodedClaims.sub, writerId);
+  assert.deepEqual(decodedClaims.permissions, ['read', 'write']);
+  assert.ok(decodedClaims.exp > decodedClaims.iat);
+
+  // The VCS verifies with the public key from the JWKS, and it must pass.
+  const { vcsJwks } = await import('../src/server/vcs/auth');
+  const [publicJwk] = vcsJwks().keys;
+  const key = await crypto.subtle.importKey(
+    'jwk',
+    publicJwk,
+    { name: 'RSASSA-PKCS1-v1_5', hash: 'SHA-256' },
+    false,
+    ['verify']
+  );
+  const valid = await crypto.subtle.verify(
+    { name: 'RSASSA-PKCS1-v1_5' },
+    key,
+    Buffer.from(signature, 'base64url'),
+    new TextEncoder().encode(`${header}.${claims}`)
+  );
+  assert.equal(valid, true);
+});
+
+test('the JWKS publishes the public half only', async () => {
+  const { vcsJwks } = await import('../src/server/vcs/auth');
+  const jwks = vcsJwks();
+  assert.equal(jwks.keys.length, 1);
+  const [key] = jwks.keys as Record<string, unknown>[];
+  assert.equal(key.kty, 'RSA');
+  assert.equal(key.alg, 'RS256');
+  assert.equal(key.kid, 'test-vcs');
+  assert.equal(key.d, undefined);
+  assert.equal(key.p, undefined);
+});
+
+test('discovery names the issuer and the JWKS', async () => {
+  const { vcsDiscovery } = await import('../src/server/vcs/auth');
+  const document = vcsDiscovery('http://localhost:3000');
+  assert.equal(document.issuer, 'http://localhost:3000');
+  assert.equal(
+    document.jwks_uri,
+    'http://localhost:3000/.well-known/jwks.json'
+  );
 });
 
 test('vcs_health reports the bridge and the backend without any permission', async () => {

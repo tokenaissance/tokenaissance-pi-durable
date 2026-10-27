@@ -9,6 +9,7 @@ import {
   sanitizeUtm,
 } from './lib/cookie';
 import { paraglideMiddleware } from './paraglide/server.js';
+import { vcsDiscovery, vcsJwks } from './server/vcs/auth';
 import { issuerOf, protectedResourceMetadata } from './server/vcs/policy';
 
 // On Cloudflare Workers, stash the binding env (D1, ASSETS, …) on globalThis
@@ -110,6 +111,23 @@ async function handleRequest(req: Request): Promise<Response> {
     const { pathname } = new URL(req.url);
     if (pathname === '/.well-known/oauth-protected-resource') {
       return Response.json(protectedResourceMetadata(issuerOf(req)), {
+        headers: { 'cache-control': 'public, max-age=300' },
+      });
+    }
+    if (pathname === '/.well-known/jwks.json') {
+      const jwks = vcsJwks();
+      if (jwks.keys.length === 0)
+        return Response.json(
+          { error: 'VCS token signing is not configured' },
+          { status: 503 }
+        );
+      return Response.json(jwks, {
+        headers: { 'cache-control': 'public, max-age=60' },
+      });
+    }
+    if (pathname === '/.well-known/openid-configuration') {
+      // Lore fetches this at startup when auth is on; it needs issuer + jwks_uri.
+      return Response.json(vcsDiscovery(issuerOf(req)), {
         headers: { 'cache-control': 'public, max-age=300' },
       });
     }

@@ -44,6 +44,16 @@ export const envConfigs: Record<string, string> = {
   vcs_bridge_url: procEnv.VCS_BRIDGE_URL ?? '',
   vcs_bridge_token: procEnv.VCS_BRIDGE_TOKEN ?? '',
 
+  // VCS token signing: this Worker is the identity provider the VCS trusts.
+  // An RSA private JWK (RS256); the public half is served at
+  // /.well-known/jwks.json and the issuer document at
+  // /.well-known/openid-configuration.
+  vcs_jwt_private_jwk: procEnv.VCS_JWT_PRIVATE_JWK ?? '',
+  vcs_jwt_issuer: procEnv.VCS_JWT_ISSUER ?? '',
+  vcs_jwt_audience: procEnv.VCS_JWT_AUDIENCE ?? 'lore-service',
+  vcs_jwt_ttl_seconds: procEnv.VCS_JWT_TTL_SECONDS ?? '300',
+  vcs_jwt_permissions: procEnv.VCS_JWT_PERMISSIONS ?? 'read,write',
+
   // Payment - Stripe
   stripe_secret_key: procEnv.STRIPE_SECRET_KEY ?? '',
   stripe_publishable_key: procEnv.STRIPE_PUBLISHABLE_KEY ?? '',
