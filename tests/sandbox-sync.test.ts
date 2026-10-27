@@ -6,9 +6,9 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
 
+import { removalRefusal } from '@/core/agent-runtime/removal';
 import {
   collectWorkspace,
-  removalRefusal,
   type WorkspaceFs,
 } from '@/core/agent-runtime/workspace-backup';
 

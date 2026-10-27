@@ -146,15 +146,6 @@ export async function collectWorkspace(
   return { files, bytes, skipped };
 }
 
-/** Whether a conversation may be removed right now. */
-export function removalRefusal(
-  sessions: Array<{ id: string; busy?: boolean }>,
-  sessionId: string
-): 'busy' | null {
-  const target = sessions.find((session) => session.id === sessionId);
-  return target?.busy ? 'busy' : null;
-}
-
 /**
  * Path components of a workspace-relative path, in order: `a/b/c.txt` → `a`, `a/b`, `a/b/c.txt`.
  *

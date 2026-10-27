@@ -41,14 +41,11 @@ import type { SessionGateway } from '@/modules/agent/ports';
 
 import type { Env } from './env';
 import { createWorkerModels, defaultModel } from './models';
+import { performRemoval, removalRefusal } from './removal';
 import { ContainerExecutionEnv, type SandboxStub } from './sandbox-env';
 import { createFetchUrlTool } from './tools/fetch-url';
 import { createReadImageTool } from './tools/read-image';
-import {
-  MAX_WORKSPACE_BYTES,
-  removalRefusal,
-  WorkspaceFullError,
-} from './workspace-backup';
+import { MAX_WORKSPACE_BYTES, WorkspaceFullError } from './workspace-backup';
 
 export class AgentSession extends DurableObject<Env> {
   readonly harness: PiHarness;
@@ -203,35 +200,17 @@ export class AgentSession extends DurableObject<Env> {
       return false;
     }
 
-    await this.ctx.storage.put(`deleted:${sessionId}`, Date.now());
-
-    // The backup goes first. Disposing the sandbox leaves the R2 prefix behind, and a
-    // restore on the next prompt would bring back the files of a conversation the user
-    // deleted. This call was lost once in an edit and only an actual removal test caught it.
-    await this.sandboxFor(sessionId)
-      .removeBackup(sessionId)
-      .catch((error: unknown) => {
-        logAgent('session.backup_remove_failed', {
-          sessionId,
-          reason: error instanceof Error ? error.message : String(error),
-        });
-      });
-
-    // One step does the rest: a container's disk is ephemeral, so stopping it
-    // discards the workspace with it, and clearing the object's storage lets the
-    // platform reclaim the Durable Object. Deleting the tree first was redundant —
-    // and worse, it started a stopped container just to delete files that were about
-    // to be thrown away (measured: destroy + restart → the file is gone).
-    await this.sandboxFor(sessionId)
-      .dispose()
-      .catch((error: unknown) => {
-        // The conversation is off the list whatever happens here; a container we
-        // cannot reach is not a reason to fail the removal.
-        logAgent('session.sandbox_dispose_failed', {
-          sessionId,
-          reason: error instanceof Error ? error.message : String(error),
-        });
-      });
+    const sandbox = this.sandboxFor(sessionId);
+    await performRemoval(
+      sessionId,
+      {
+        markDeleted: () =>
+          this.ctx.storage.put(`deleted:${sessionId}`, Date.now()),
+        removeBackup: () => sandbox.removeBackup(sessionId),
+        dispose: () => sandbox.dispose(),
+      },
+      (event, data) => logAgent(event, data)
+    );
     return true;
   }
 
