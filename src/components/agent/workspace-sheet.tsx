@@ -375,7 +375,7 @@ function DownloadAction({
 }) {
   if (entry.size !== undefined && entry.size > WORKSPACE_DOWNLOAD_MAX_BYTES) {
     return (
-      <span className="text-muted-foreground shrink-0 text-[0.7rem]">
+      <span className="text-muted-foreground shrink-0 text-xs">
         {m['settings.agent.workspace.too_large']()}
       </span>
     );
