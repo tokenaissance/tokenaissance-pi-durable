@@ -41,3 +41,34 @@ No element's bounding box crossed the viewport edge at any of the three widths (
 lists every node whose `right` exceeded `innerWidth`; all three came back empty). The panel
 is 75 % of the viewport, which is its designed width — cramped at 320, and it scrolls
 vertically rather than growing wider.
+
+## `pnpm verify:sandbox` — what a real container decides
+
+The script boots `wrangler dev` (workerd) with a Docker container and asserts seven
+things; the last two were added on 2026-10-27 and are the ones a fake cannot answer.
+Recorded here because the numbers are the point:
+
+| Check                               | Evidence                                                                                                                                         |
+| ----------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------ |
+| 5. stopping a run kills its command | `sleep 120` is in `/proc` before the abort and gone after it (the image has no `ps`, so the check reads `/proc/*/cmdline` and skips its own pid) |
+| 6. `read` decides by file type      | nine files written with `python3`, exact bytes                                                                                                   |
+
+The file-type matrix, run through the same call `read` makes (`openBinaryReader` then
+`scanLines`):
+
+| File         | Bytes                           | Result                                                                                             |
+| ------------ | ------------------------------- | -------------------------------------------------------------------------------------------------- |
+| `notes.txt`  | ASCII                           | text, 2 newlines                                                                                   |
+| `zh.txt`     | UTF-8 Chinese                   | text, 2 newlines                                                                                   |
+| `empty.txt`  | 0                               | text, 0 newlines                                                                                   |
+| `edge.txt`   | 8189 × `a` + a 3-byte character | text, 1 newline — the character is split by the 8 KiB boundary and must not be mistaken for binary |
+| `image.png`  | PNG header                      | `binary file (16 bytes)`                                                                           |
+| `doc.pdf`    | `%PDF-1.4` + non-UTF-8 comment  | `binary file (26 bytes)`                                                                           |
+| `bundle.zip` | `PK\x03\x04` + NUL              | `binary file (10 bytes)`                                                                           |
+| `run.elf`    | `\x7fELF`                       | `binary file (8 bytes)`                                                                            |
+| `data.gz`    | gzip header                     | `binary file (14 bytes)`                                                                           |
+
+Mutation-checked: with the guard disabled, the five binary files come back as text —
+`doc.pdf` as `{"ok":true,"newlines":2}`, which is exactly the mojibake a model used to
+receive — while the four text cases stay green. The assertions discriminate; they do
+not fail as a block.

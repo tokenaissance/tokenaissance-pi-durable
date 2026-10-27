@@ -86,27 +86,42 @@ npx wrangler d1 execute pi-durable-db --remote --config wrangler.jsonc --command
 #    when its Durable Object is evicted; its disk is discarded with it
 ```
 
-## Open question: the backup on dev reports success, the key is absent
+## The key contains a colon, and `wrangler r2 object` cannot address it
 
-Recorded 2026-10-27, unresolved. On dev, a finished run's `syncUp` RPC returns `ok`
-and the worker logs no skip (`session.backup_skipped` is emitted only for `files: 0`),
-so the object claims it copied at least one file. Reading the expected key back does
-not find it:
+Recorded 2026-10-27 after a false alarm that cost an afternoon. The backup works; the
+CLI that was used to check it does not.
+
+Keys are `workspaces/<userId>:<conversationId>/…`. Ask `wrangler` for one:
 
 ```bash
 npx wrangler r2 object get \
-  tokenaissance-workspaces/workspaces/<userId>:<conversation>/manifest.json --pipe
-# The specified key does not exist.
+  tokenaissance-workspaces/workspaces/5f6e…:7/manifest.json --pipe
+# ✘ The specified key does not exist.
 ```
 
-The same command against the same bucket with a hand-written key works, including one
-containing a colon (`probe/colon:key.txt` round-trips). `pnpm verify:sandbox` copies a
-file to R2 and restores it against a real container, so the code path is exercised
-locally — what is unverified is the deployed binding.
+The object is there. `wrangler r2 object put` is worse: it prints `Upload complete` and
+writes nothing. The REST API answers correctly:
 
-Two things to check next, in this order: whether the dev `BACKUPS` binding names a
-different bucket than the one being read, and whether the key really has the shape above
-(dump it from the object rather than reconstructing it).
+```bash
+ACC=<account id>; B=tokenaissance-workspaces
+# list (paginate: result_info.cursor)
+curl -s -H "Authorization: Bearer $CF_TOKEN" \
+  "https://api.cloudflare.com/client/v4/accounts/$ACC/r2/buckets/$B/objects?prefix=workspaces/"
+# read one object — the whole key percent-encoded, slashes included
+curl -s -H "Authorization: Bearer $CF_TOKEN" \
+  "https://api.cloudflare.com/client/v4/accounts/$ACC/r2/buckets/$B/objects/workspaces%2F5f6e%E2%80%A6%3A7%2Fmanifest.json"
+```
+
+The API has no upload; writing a key like this needs the S3 API with an R2 token, or a
+Worker. That is the reason the migration below is still outstanding rather than done.
+
+What the bucket held on 2026-10-27, read that way: 21 objects. Six prefixes in the
+current shape (`workspaces/<uuid>:7/…`), and four legacy ones — `workspaces/7/` and
+`workspaces/228/` with empty manifests, `workspaces/22/` with three small files from a
+dev account that no longer exists, `workspaces/53/` with one file whose content is
+`prod-after-removal`. Nothing of a live user's work is stranded there; the earlier
+claim that the backup "reported success and left no key" was this CLI bug, not the
+deployment.
 
 ## Carrying workspace backups over the user-namespaced prefix
 
