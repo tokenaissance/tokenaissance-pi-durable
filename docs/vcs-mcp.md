@@ -37,13 +37,30 @@ A database that still holds `vcs.read` / `vcs.write` / `vcs.token` therefore kee
 those rows after a re-seed, and anyone granted the old code silently loses access
 because nothing checks it.
 
-Before a release there is no data worth carrying, so reset instead of migrating:
+Before a release there is no data worth carrying, so reset instead of migrating.
+The local database is `data/local.db` (see `DATABASE_URL` in `.env.example`):
 
 ```bash
-rm -f data/dev.db            # or drop/recreate the D1 database
+rm -f data/local.db
 pnpm db:push                 # recreate the schema
 pnpm rbac:init               # seed the current codes
+# pnpm may refuse with ERR_PNPM_VERIFY_DEPS_BEFORE_RUN in this repo; the same
+# commands by hand are:
+#   npx drizzle-kit push --dialect=sqlite --schema=./src/config/db/schema.sqlite.ts --url=file:data/local.db --force
+#   node --import tsx scripts/init-rbac.ts
 ```
+
+For D1 there is no file to delete; clear the seeded rows and re-seed:
+
+```bash
+pnpm dlx wrangler d1 execute pi-durable-db --remote \
+  --command "DELETE FROM role_permission; DELETE FROM permission; DELETE FROM role;"
+pnpm rbac:init
+```
+
+Verified on a throwaway database: seeding `vcs.token` and re-running `rbac:init`
+alone left **both** codes in place (`vcs.token`, `vcs.auth`); dropping the file
+first left only `vcs.auth` (41 permissions total).
 
 If an environment ever does hold data worth keeping, the alternative is a one-off
 `UPDATE permission SET code = 'vcs.auth' WHERE code = 'vcs.token'` plus deleting
