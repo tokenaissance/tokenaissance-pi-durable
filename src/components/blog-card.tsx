@@ -3,6 +3,12 @@ import { Calendar } from 'lucide-react';
 import { Link } from '@/core/i18n/navigation';
 
 export type BlogCardProps = {
+  /**
+   * Heading level for the title. A card listed under a page `h1` is an `h2`;
+   * under a section `h2` it is an `h3`. Getting this wrong skips a level in the
+   * outline, which is what the blog index did.
+   */
+  headingLevel?: 2 | 3;
   href: string;
   title: string;
   description?: string;
@@ -23,7 +29,9 @@ export function BlogCard({
   authorName,
   authorImage,
   badge,
+  headingLevel = 3,
 }: BlogCardProps) {
+  const Heading = headingLevel === 2 ? 'h2' : 'h3';
   return (
     <Link
       href={href}
@@ -45,9 +53,9 @@ export function BlogCard({
             {badge}
           </span>
         )}
-        <h3 className="leading-snug font-medium group-hover:underline group-hover:underline-offset-4">
+        <Heading className="leading-snug font-medium group-hover:underline group-hover:underline-offset-4">
           {title}
-        </h3>
+        </Heading>
         {description && (
           <p className="text-muted-foreground line-clamp-3 text-sm leading-relaxed">
             {description}

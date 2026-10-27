@@ -81,6 +81,7 @@ function BlogPage() {
               {posts.map((post) => (
                 <BlogCard
                   key={post.slug}
+                  headingLevel={2}
                   href={`/blog/${post.slug}`}
                   title={post.title}
                   description={post.description}

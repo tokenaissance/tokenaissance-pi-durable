@@ -137,6 +137,8 @@ Key entry files:
 - `src/routeTree.gen.ts` — generated; never edit by hand.
 - `docs/ARCHITECTURE.md` — **source of truth for the agent architecture**: four-layer layout, Ports, TanStack placement, auth and SSE contract. Read it before changing anything under `src/core/agent-runtime/`, `src/modules/agent/`, `src/hooks/use-agent-*.ts` or `src/routes/api/agent/`.
 - `docs/DESIGN.md` — runtime protocol and acceptance: pi-durable hosting, SSE frames, tool execution semantics, the 17-item checklist and the verification ledger.
+- `DESIGN.md` (root) — the **visual** design system: tokens, type ramp, elevation, component rules. Read it before any UI work; `docs/DESIGN.md` above is the architecture document, not this one. Both names are load-bearing, so check the path.
+- `PRODUCT.md` — product truth (audience, positioning, platform, accessibility), the file the `impeccable` skill loads before design work.
 
 ## Module System
 
