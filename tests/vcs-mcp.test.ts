@@ -369,7 +369,9 @@ test('vcs_health reports the bridge and the backend without any permission', asy
   assert.equal(payload.worker, 'up');
   assert.equal(payload.bridge.reachable, true);
   assert.equal(payload.bridge.backend, 'up');
-  assert.ok(typeof payload.request_id === 'string' && payload.request_id.length > 0);
+  assert.ok(
+    typeof payload.request_id === 'string' && payload.request_id.length > 0
+  );
 });
 
 test('vcs_health reports an unreachable bridge instead of throwing', async () => {

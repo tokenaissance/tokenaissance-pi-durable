@@ -73,7 +73,13 @@ export interface BridgeHealth {
  */
 export async function bridgeHealth(): Promise<BridgeHealth> {
   const base = envConfigs.vcs_bridge_url?.replace(/\/$/, '');
-  if (!base) return { reachable: false, backend: 'unknown', latencyMs: null, detail: 'VCS_BRIDGE_URL is not set' };
+  if (!base)
+    return {
+      reachable: false,
+      backend: 'unknown',
+      latencyMs: null,
+      detail: 'VCS_BRIDGE_URL is not set',
+    };
   const startedAt = Date.now();
   try {
     const response = await fetch(`${base}/health`, {
@@ -93,7 +99,10 @@ export async function bridgeHealth(): Promise<BridgeHealth> {
       reachable: false,
       backend: 'unknown',
       latencyMs: Date.now() - startedAt,
-      detail: (error as Error).name === 'TimeoutError' ? 'timeout' : String((error as Error).message),
+      detail:
+        (error as Error).name === 'TimeoutError'
+          ? 'timeout'
+          : String((error as Error).message),
     };
   }
 }

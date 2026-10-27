@@ -6,7 +6,12 @@ import { envConfigs } from '@/config';
 
 import { authenticateAdmin } from '../admin/auth';
 import { AdminError } from '../admin/types';
-import { bridgeHealth, callBridge, VcsError, type BridgeCallContext } from './bridge';
+import {
+  bridgeHealth,
+  callBridge,
+  VcsError,
+  type BridgeCallContext,
+} from './bridge';
 import { exchangeToken } from './idp';
 import { challengeMissingToken } from './policy';
 
