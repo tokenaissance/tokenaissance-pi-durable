@@ -20,23 +20,17 @@ export function issuerOf(request: Request): string {
   return configured || new URL(request.url).origin;
 }
 
-/** Where tokens for this resource are issued (the IdP, not this Worker). */
-export function authorizationServerOf(): string {
-  // The VCS owns its auth service, so there is no separate issuer to name.
-  return envConfigs.vcs_url?.replace(/\/$/, '') ?? '';
-}
-
 /**
- * RFC 9728 metadata. `authorization_servers` points at the IdP: this Worker is
- * the resource server, and deliberately not a second token issuer.
+ * RFC 9728 metadata.
+ *
+ * No `authorization_servers`: there is no OAuth authorization server for this
+ * resource. Callers authenticate with an agent key this application issued, and
+ * the VCS credential is obtained server-side by the bridge — naming the VCS
+ * here would send a client to an issuer that has never heard of our keys.
  */
 export function protectedResourceMetadata(issuer: string) {
-  const authorizationServers = [authorizationServerOf()].filter(Boolean);
   return {
     resource: issuer,
-    ...(authorizationServers.length
-      ? { authorization_servers: authorizationServers }
-      : {}),
     scopes_supported: SUPPORTED_SCOPES,
     bearer_methods_supported: ['header'],
   };

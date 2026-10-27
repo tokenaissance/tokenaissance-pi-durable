@@ -106,30 +106,30 @@ without guessing which call it was.
 
 ## Configuration
 
-| var                | who reads it                | meaning                                                       |
-| ------------------ | --------------------------- | ------------------------------------------------------------- |
-| `VCS_BRIDGE_URL`   | **the Worker**              | origin of the bridge, e.g. `https://vcs-bridge.example.com`   |
-| `VCS_BRIDGE_TOKEN` | **the Worker**              | service token the bridge accepts                              |
-| `VCS_URL`          | **the bridge, via the CLI** | the VCS server, passed as the remote URL to `lore auth login` |
-| `VCS_TOKEN_TYPE`   | **the bridge, via the CLI** | `--token-type` for that login (default `lore`)                |
+Each side keeps only what it can see. The Worker talks to the bridge; the bridge
+talks to the VCS.
 
-`VCS_URL` is the one that surprises people: the Worker never connects to it. It
-only forwards the string to the bridge, which runs
+| var                | who reads it   | meaning                                                     |
+| ------------------ | -------------- | ----------------------------------------------------------- |
+| `VCS_BRIDGE_URL`   | **the Worker** | origin of the bridge, e.g. `https://vcs-bridge.example.com` |
+| `VCS_BRIDGE_TOKEN` | **the Worker** | service token the bridge accepts                            |
+| `VCS_URL`          | **the bridge** | the VCS server, passed to `lore auth login`                 |
+| `VCS_TOKEN_TYPE`   | **the bridge** | `--token-type` for that login (default `lore`)              |
+
+The Worker does **not** carry `VCS_URL`. It used to forward it, which meant two
+places had to agree on where the backend lives — and a dev Worker could point a
+prod bridge somewhere it did not belong. Now the address is configured once, in
+the environment of the component that uses it:
 
 ```bash
+# on the bridge, next to the VCS
 lore auth login "$VCS_URL" --token-type "$VCS_TOKEN_TYPE"
 ```
 
-so the address has to be reachable **from the bridge's network**, not from the
-edge. In a cluster that can be `http://lore:41337`; from a droplet behind
-ingress it is the public `https://…` or `grpcs://…:41337` form. The Worker reads
-it for two other reasons only: to decide `auth_configured` in `vcs_health`, and
-to fill `authorization_servers` in the metadata below.
-
-Unset `VCS_URL` and `vcs_auth` answers `503 vcs_auth is not configured` instead
-of failing somewhere inside the call, and the metadata loses
-`authorization_servers` — a client that needs to discover where to authenticate
-then has nowhere to go.
+The bridge reports the consequence in `/health` as `configured`; the Worker
+passes it through as `auth_configured` and never needs to know why it is false.
+With no `VCS_URL` the bridge answers `503 auth.token is not configured`, and
+`vcs_auth` relays that instead of failing somewhere inside the call.
 
 ### `resource` has to match the endpoint
 

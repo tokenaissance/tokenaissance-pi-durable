@@ -62,6 +62,8 @@ export async function callBridge<T>(
 
 export interface BridgeHealth {
   reachable: boolean;
+  /** Whether the bridge can trade a credential at all (CLI + VCS URL). */
+  configured: boolean;
   backend: string;
   latencyMs: number | null;
   detail?: string;
@@ -76,6 +78,7 @@ export async function bridgeHealth(): Promise<BridgeHealth> {
   if (!base)
     return {
       reachable: false,
+      configured: false,
       backend: 'unknown',
       latencyMs: null,
       detail: 'VCS_BRIDGE_URL is not set',
@@ -86,10 +89,12 @@ export async function bridgeHealth(): Promise<BridgeHealth> {
       signal: AbortSignal.timeout(2_000),
     });
     const body = (await response.json().catch(() => ({}))) as {
+      configured?: boolean;
       backend?: { state?: string; detail?: string };
     };
     return {
       reachable: true,
+      configured: body.configured === true,
       backend: body.backend?.state ?? 'unknown',
       latencyMs: Date.now() - startedAt,
       ...(body.backend?.detail ? { detail: body.backend.detail } : {}),
@@ -97,6 +102,7 @@ export async function bridgeHealth(): Promise<BridgeHealth> {
   } catch (error) {
     return {
       reachable: false,
+      configured: false,
       backend: 'unknown',
       latencyMs: Date.now() - startedAt,
       detail:

@@ -43,6 +43,7 @@ const bridge: Server = createServer(async (request, response) => {
     response.end(
       JSON.stringify({
         ok: true,
+        configured: true,
         backend: { state: 'up', latency_ms: 3, checked_at: 'now' },
       })
     );
@@ -94,8 +95,6 @@ const bridgePort = await listen(bridge);
 Object.assign(process.env, {
   VCS_BRIDGE_URL: `http://127.0.0.1:${bridgePort}`,
   VCS_BRIDGE_TOKEN: 'test-service-token',
-  VCS_URL: 'https://vcs.example.test',
-  VCS_TOKEN_TYPE: 'lore',
 });
 
 const { db } = await import('../src/core/db');
@@ -278,8 +277,9 @@ test('vcs_auth hands the caller credential to the bridge, which uses the CLI', a
   assert.equal(call.op, 'auth.token');
   // The caller's own credential travels in the body, not as the service token.
   assert.equal(call.args.credential, writerKey);
-  assert.equal(call.args.tokenType, 'lore');
-  assert.ok(String(call.args.remoteUrl).startsWith('https://'));
+  // The Worker no longer knows where the VCS lives — only the bridge does.
+  assert.equal(call.args.remoteUrl, undefined);
+  assert.equal(call.args.tokenType, undefined);
 });
 
 test('vcs_health reports the bridge and the backend without any permission', async () => {
@@ -314,11 +314,10 @@ test('vcs_health reports an unreachable bridge instead of throwing', async () =>
   }
 });
 
-test('the protected-resource metadata names the one scope and the VCS', () => {
+test('the metadata names one scope and no authorization server', () => {
   const metadata = protectedResourceMetadata('https://app.example.test');
   assert.equal(metadata.resource, 'https://app.example.test');
   assert.deepEqual(metadata.scopes_supported, ['vcs.auth']);
-  assert.deepEqual(metadata.authorization_servers, [
-    'https://vcs.example.test',
-  ]);
+  // No authorization_servers: the VCS never issues tokens to our clients.
+  assert.equal('authorization_servers' in metadata, false);
 });
