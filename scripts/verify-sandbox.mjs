@@ -53,7 +53,14 @@ const child = spawn(
     String(PORT),
     '--local',
   ],
-  { stdio: ['ignore', 'pipe', 'pipe'], env: { ...process.env } }
+  {
+    stdio: ['ignore', 'pipe', 'pipe'],
+    env: { ...process.env },
+    // Its own process group: `wrangler dev` spawns node, workerd and esbuild, and killing
+    // only the parent left them holding the pipes — on CI the checks passed and the job then
+    // ran until the 25-minute timeout and was cancelled.
+    detached: true,
+  }
 );
 child.stdout.on(
   'data',
@@ -64,10 +71,23 @@ child.stderr.on(
   (chunk) => process.env.VERBOSE && process.stderr.write(chunk)
 );
 
-const stop = () => {
+const signalGroup = (signal) => {
   try {
-    child.kill('SIGTERM');
-  } catch {}
+    if (child.pid) process.kill(-child.pid, signal);
+  } catch {
+    // Already gone, or the group never formed.
+  }
+};
+
+const stop = async () => {
+  if (child.exitCode !== null) return;
+  signalGroup('SIGTERM');
+  for (let i = 0; i < 20; i++) {
+    await sleep(250);
+    if (child.exitCode !== null) return;
+  }
+  signalGroup('SIGKILL');
+  await sleep(250);
 };
 
 try {
@@ -151,7 +171,7 @@ try {
   failures.push(error instanceof Error ? error.message : String(error));
   console.error('· verification aborted:', error);
 } finally {
-  stop();
+  await stop();
 }
 
 if (failures.length) {
@@ -159,3 +179,6 @@ if (failures.length) {
   process.exit(1);
 }
 console.log('\nall container checks passed');
+// Explicit exit: any inherited pipe from the dev server would otherwise keep the event loop
+// alive, which is what turned a passing run into a cancelled CI job.
+process.exit(0);
