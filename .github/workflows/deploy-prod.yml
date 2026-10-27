@@ -72,10 +72,12 @@ jobs:
         run: pnpm test:agent
 
       - name: Deploy
-        run: npx wrangler deploy
+        run: pnpm cf:deploy:prod --skip-build
         env:
           CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
           CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
+          # Same value the build baked, through the same validation as dev.
+          VITE_APP_URL: https://new.tokenaissance.com
 
       - name: Smoke test
         run: |
