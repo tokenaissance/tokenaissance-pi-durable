@@ -38,6 +38,8 @@ import {
   type WatchTarget,
 } from '@earendil-works/pi-durable/env';
 
+import { looksBinary } from './binary-sniff';
+
 /** pi passes chord's `Context`; nothing here reads it. */
 type Context = unknown;
 
@@ -131,6 +133,19 @@ export class ContainerExecutionEnv implements ExecutionEnv {
   ): Promise<Result<string, FileError>> {
     const read = await this.readBytes(path);
     if (!read.ok) return read;
+    // `read` is the tool a model uses to look at a file; handing it a PNG decoded
+    // as text gives it a screenful of U+FFFD and no way to tell what happened.
+    // Refusing names the file and the size instead. `read_image` and the workspace
+    // download are the paths that carry bytes.
+    if (looksBinary(read.value)) {
+      return err(
+        new FileError(
+          'invalid',
+          `${path}: binary file (${read.value.byteLength} bytes) — read_image for an image, otherwise download it from the workspace panel`,
+          path
+        )
+      );
+    }
     return ok(new TextDecoder().decode(read.value));
   }
 
