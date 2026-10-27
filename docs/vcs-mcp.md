@@ -113,17 +113,18 @@ without guessing which call it was.
 Each side keeps only what it can see. The Worker talks to the bridge; the bridge
 talks to the VCS.
 
-| var                   | who reads it   | meaning                                                                   |
-| --------------------- | -------------- | ------------------------------------------------------------------------- |
-| `VCS_BRIDGE_URL`      | **the Worker** | origin of the bridge, e.g. `https://vcs-bridge.example.com`               |
-| `VCS_BRIDGE_TOKEN`    | **the Worker** | service token the bridge accepts                                          |
-| `VCS_JWT_PRIVATE_JWK` | **the Worker** | private RSA JWK (RS256) the token is signed with; never leaves the Worker |
-| `VCS_JWT_ISSUER`      | **the Worker** | `iss` the VCS trusts; defaults to the public URL                          |
-| `VCS_JWT_AUDIENCE`    | **the Worker** | `aud` the VCS requires (default `lore-service`)                           |
-| `VCS_JWT_TTL_SECONDS` | **the Worker** | token lifetime (default 300)                                              |
-| `VCS_JWT_PERMISSIONS` | **the Worker** | global actions granted to a caller that passed `vcs.auth`                 |
-| `VCS_URL`             | **the bridge** | the VCS server, only used by the retired CLI login path                   |
-| `VCS_TOKEN_TYPE`      | **the bridge** | `--token-type` for that retired path (default `lore`)                     |
+| var                    | who reads it   | meaning                                                                   |
+| ---------------------- | -------------- | ------------------------------------------------------------------------- |
+| `VCS_BRIDGE_URL`       | **the Worker** | origin of the bridge, e.g. `https://vcs-bridge.example.com`               |
+| `VCS_BRIDGE_TOKEN`     | **the Worker** | service token the bridge accepts                                          |
+| `VCS_JWT_PRIVATE_JWK`  | **the Worker** | private RSA JWK (RS256) the token is signed with; never leaves the Worker |
+| `VCS_JWT_ISSUER`       | **the Worker** | `iss` the VCS trusts; defaults to the public URL                          |
+| `VCS_JWT_AUDIENCE`     | **the Worker** | `aud` the VCS requires (default `lore-service`)                           |
+| `VCS_JWT_TTL_SECONDS`  | **the Worker** | token lifetime (default 300)                                              |
+| `VCS_JWT_PERMISSIONS`  | **the Worker** | global actions granted to a caller that passed `vcs.auth`                 |
+| `VCS_JWT_ROOT_DOMAINS` | **the Worker** | domains the token may be sent to; the client refuses one that names none  |
+| `VCS_URL`              | **the bridge** | the VCS server, only used by the retired CLI login path                   |
+| `VCS_TOKEN_TYPE`       | **the bridge** | `--token-type` for that retired path (default `lore`)                     |
 
 The Worker does **not** carry `VCS_URL`. It used to forward it, which meant two
 places had to agree on where the backend lives — and a dev Worker could point a
@@ -214,18 +215,24 @@ agent ──Bearer <jwt>──▶ VCS (verifies against the Worker's JWKS)
 
 The token carries the claims the VCS authorizes on:
 
-| claim         | value                                         |
-| ------------- | --------------------------------------------- |
-| `iss`         | `VCS_JWT_ISSUER` (defaults to the public URL) |
-| `aud`         | `VCS_JWT_AUDIENCE` (default `lore-service`)   |
-| `sub`         | the calling agent's user id                   |
-| `iat` / `exp` | issued now, `VCS_JWT_TTL_SECONDS` long        |
-| `jti`         | random, so two tokens from one agent differ   |
-| `permissions` | `VCS_JWT_PERMISSIONS`, split on commas        |
+| claim          | value                                         |
+| -------------- | --------------------------------------------- |
+| `iss`          | `VCS_JWT_ISSUER` (defaults to the public URL) |
+| `aud`          | `VCS_JWT_AUDIENCE` (default `lore-service`)   |
+| `sub`          | the calling agent's user id                   |
+| `iat` / `exp`  | issued now, `VCS_JWT_TTL_SECONDS` long        |
+| `jti`          | random, so two tokens from one agent differ   |
+| `permissions`  | `VCS_JWT_PERMISSIONS`, split on commas        |
+| `root_domains` | `VCS_JWT_ROOT_DOMAINS`, split on commas       |
 
 The VCS finds the public half at `/.well-known/jwks.json` and the issuer
 document at `/.well-known/openid-configuration`. Both are public: they contain
 only public key material.
+
+`root_domains` is not optional in practice: the VCS client refuses to send a
+token to a host the issuer did not name, so a token without it cannot
+authenticate a clone or push. List every host agents dial — the public one and,
+inside the cluster, the service name (`lore`).
 
 ### Why the Worker signs
 

@@ -33,6 +33,20 @@ export function vcsIssuer(): string {
   );
 }
 
+/**
+ * The domains the token may be sent to.
+ *
+ * The client refuses to send a token to a host the issuer did not name, so a
+ * token with no `root_domains` cannot authenticate a clone or push at all. Each
+ * entry also covers its subdomains.
+ */
+export function vcsRootDomains(): string[] {
+  return (envConfigs.vcs_jwt_root_domains || '')
+    .split(',')
+    .map((entry) => entry.trim().replace(/^\./, ''))
+    .filter(Boolean);
+}
+
 /** The actions granted globally (tier 1: `permission_claim`). */
 export function vcsPermissions(): string[] {
   const raw = envConfigs.vcs_jwt_permissions || 'read,write';
@@ -138,6 +152,7 @@ export async function issueVcsToken(userId: string): Promise<VcsCredential> {
     exp: now + ttl,
     jti: crypto.randomUUID(),
     permissions: vcsPermissions(),
+    ...(vcsRootDomains().length > 0 ? { root_domains: vcsRootDomains() } : {}),
   };
 
   const signingInput = `${b64url(JSON.stringify(header))}.${b64url(JSON.stringify(payload))}`;
