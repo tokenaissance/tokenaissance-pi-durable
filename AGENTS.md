@@ -14,6 +14,16 @@ This is a **headless SaaS engine** — pre-wired business logic (payments, credi
 - **Database:** Drizzle ORM — supports PostgreSQL, MySQL, SQLite, Turso, Cloudflare D1
 - **All code is self-contained** — no external packages for business logic. Payment, email, storage, AI, auth, and utils are inlined in `src/core/` and `src/lib/`.
 
+## Commits and formatting
+
+`pre-commit` (husky + lint-staged) formats staged files, and `pre-push` refuses to push
+files that would fail `prettier --check`. Do not use `--no-verify` on either: CI's
+Formatting step is the same check, and bypassing the hook only moves the failure to CI
+where it blocks the deploy for everyone.
+
+This has already cost two red builds on files a parallel stream committed with hooks
+skipped. If a hook is not installed in your clone, run `pnpm prepare` once.
+
 ## Commands
 
 - `pnpm dev` — Vite dev server (port 3000)

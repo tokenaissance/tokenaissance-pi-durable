@@ -1,0 +1,21 @@
+#!/usr/bin/env sh
+# Refuse a push that would turn CI red on formatting.
+#
+# `pre-commit` formats staged files, but a commit made with `--no-verify` (or from a clone
+# where the hook was never installed) skips it — and CI's `prettier --check` then fails on
+# files nobody touched. That happened twice in two days, both times in files committed by a
+# parallel stream. Checking the files about to be pushed is cheap and catches both cases.
+base=$(git rev-parse --abbrev-ref --symbolic-full-name '@{push}' 2>/dev/null || echo origin/dev)
+files=$(git diff --name-only "$base"..HEAD -- '*.ts' '*.tsx' '*.js' '*.jsx' '*.mjs' '*.cjs' '*.json' '*.css' '*.md' '*.mdx' '*.yml' '*.yaml' 2>/dev/null)
+
+if [ -z "$files" ]; then
+  exit 0
+fi
+
+# shellcheck disable=SC2086
+if ! npx prettier --check $files; then
+  echo ""
+  echo "Formatting failed for the files above."
+  echo "Run npx prettier --write <file> (or pnpm format), then amend the commit."
+  exit 1
+fi
