@@ -10,10 +10,12 @@ What this deployment stores, what grows, what bounds it, and what is still owed.
 | Durable Object `AgentSession` (per user) | pi's nine `pi_*` tables: conversations, entries, documents, revisions, submissions, tasks, usage | **conversations × turns**, tool output size |
 | Durable Object key-value                 | `created:<id>`, `deleted:<id>`, `usage:<id>`                                                     | conversations (bytes each)                  |
 | Cloudflare Logs                          | request metadata + agent JSON lines (`scope=agent`)                                              | requests, retention set by the plan         |
-| Container `/workspace/<conversation>`    | files the tools wrote                                                                            | tool use, until the container is recycled   |
+| Container `/workspace`                   | files the tools wrote                                                                            | tool use, until the container is recycled   |
+| R2 `tokenaissance-workspaces`            | the same files, copied out after each run and back before the next one                           | conversations × workspace, 50 MB per one    |
 
 The agent is the only unbounded one that matters: pi's tables keep every entry and
-every tool output, and a container's workspace resets with the container.
+every tool output. The workspace is bounded twice over — 50 MB per conversation in R2,
+and gone from the container's disk the moment the container is recycled.
 
 ## What bounds it today
 
@@ -62,30 +64,37 @@ What that means in practice:
   happened once, on a run whose restore had failed, and the only copy was gone;
 - removing a conversation deletes its backup prefix before the sandbox is disposed.
 
-**The workspace is temporary by platform, not by policy.** A container's disk is
-ephemeral: "when a Container instance goes to sleep, the next time it starts, it uses a
-fresh disk from the container image" ([Lifecycle of a
+**The disk is temporary by platform; the backup is what makes the files last.** A
+container's disk is ephemeral: "when a Container instance goes to sleep, the next time it
+starts, it uses a fresh disk from the container image" ([Lifecycle of a
 Container](https://developers.cloudflare.com/containers/concepts/architecture/)). One
-container per conversation does not change that; it only means the files belong to one
-transcript while the instance lives. Persisting a workspace would need a snapshot on idle
-and a restore on wake, or a FUSE mount over R2 — neither is implemented.
+container per conversation does not change that — it only means the files belong to one
+transcript while the instance lives. What carries them past a sleep, a redeploy or an
+image change is the R2 copy described above, taken at `run_end` and restored before the
+next prompt. A snapshot would not do it: snapshots are bound to the image they were taken
+from, and a FUSE mount over R2 cannot run the `npm install` an agent does constantly.
+Nothing is restored on wake by itself — a workspace nobody writes to again is never
+pulled back into a container.
 
-**The workspace is the exception.** Removing a conversation deletes
-`/workspace/<sessionId>` in the sandbox (`Sandbox.removeWorkspace`, `rm -rf` through
-the container). Measured on dev: a PNG readable before the removal returns
-`File not found` after it, and the removal response carries `workspaceRemoved: true`.
-The container is disposed in the same step — stopped, and the object's storage cleared —
-so the platform reclaims it immediately instead of after an inactivity timeout. There is no
-separate "delete the workspace" step: the disk is ephemeral, so stopping the container
-discards it (measured: write a file, `destroy`, restart → `File not found`). Deleting the
-tree first would start a stopped container just to delete what is about to be thrown away.
-Measured on dev (session 38): `running: true` before the removal, `running: false` after.
+**A removal is three steps, in this order** (`src/core/agent-runtime/removal.ts`, with a
+test that pins the order): mark the conversation deleted, delete its R2 prefix
+(`workspaces/<sessionId>/`), then dispose the container — stop it and clear the object's
+storage. Measured on dev (session 38): the container reports `running: true` before the
+removal and `running: false` after.
 
-If the container cannot be reached, the conversation is still removed from the list
-and the answer says `workspaceRemoved: false` — the UI shows a warning instead of
-claiming the files are gone.
+The order is not cosmetic. Disposing first would leave the R2 prefix behind, and the next
+prompt that reused the id would restore the files of a deleted conversation. There is no
+`rm -rf` of the tree and no `workspaceRemoved` flag: the container disk is ephemeral, so
+stopping the container discards it (measured: write a file, `destroy`, restart → `File
+not found`), and deleting the tree first would start a stopped container just to delete
+what is about to be thrown away.
 
-Two ways to close it, in order of preference:
+Each step is allowed to fail without keeping the conversation on the list. The marker is
+written first, so a removal whose backup delete or container stop fails still disappears
+from the user's list; the failure is logged as `session.backup_remove_failed` or
+`session.sandbox_dispose_failed`.
+
+To close the transcript gap above, two ways, in order of preference:
 
 1. **Wait for `sessions.delete()` upstream** and call it from `AgentSession.remove`.
 2. **Schema-versioned purge** — check that pi's schema version matches, confirm no

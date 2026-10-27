@@ -46,7 +46,7 @@ Browser ──HTTPS+SSE──► Worker ──idFromName(userId)──► DO: Ag
 
 - **1 用户 = 1 DO**（`idFromName(userId)`）。会话是 DO 里的 conversation；不再需要 Registry DO。
 - DO 对外不可达，只能经 Worker；DO id 不下发客户端。
-- 容器：1 用户 1 个 sandbox，工作区按 `/workspace/<sessionId>` 分目录。
+- 容器：1 会话 1 个容器，工作根就是容器的 `/workspace`（不按会话分目录）。
 
 ---
 
@@ -296,7 +296,7 @@ defineTool({
 
 | 项       | 约定                                                                                                                                                                                                                                                                                                                    |
 | -------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| 工作目录 | `/workspace/<sessionId>`（容器内）                                                                                                                                                                                                                                                                                      |
+| 工作目录 | `/workspace`（容器内，一会话一容器）                                                                                                                                                                                                                                                                                    |
 | 超时     | 默认 30s；`container.exec()` 没有 timeout 参数，但接受 **`signal: AbortSignal`**。**官方示例对 `exec` 明确不用 `AbortSignal.timeout()`**（命令退出后 timer 仍会触发，对已退出进程发信号会打 runtime error；同一仓库另有把它用于等待 dev server 的用法）→ 自建 `AbortController` + `clearTimeout`；兜底 `process.kill()` |
 | 输出     | stdout+stderr 合并；默认 `50KB / 2000 行`（宿主 `DEFAULT_MAX_BYTES` / `DEFAULT_MAX_LINES`），超出截断并标注                                                                                                                                                                                                             |
 | 退出码   | 非 0 不算异常，`{ok:false, exitCode}` 交给模型判断                                                                                                                                                                                                                                                                      |
@@ -362,7 +362,7 @@ CMD ["sleep", "infinity"]
 
 ### 9.4 工具实现的坑（按 `@cloudflare/sandbox@1.0.3` 源码核对）
 
-1. **`Files` 不做路径沙箱**：只校验非空 / 无 NUL，且**相对路径必须配绝对 `cwd`**；symlink 交给 Linux。→ M2 必须自己把根钉在 `/workspace/<sessionId>`，并处理 `..` 与 symlink 逃逸。
+1. **`Files` 不做路径沙箱**：只校验非空 / 无 NUL，且**相对路径必须配绝对 `cwd`**；symlink 交给 Linux。→ M2 必须自己把根钉在 `/workspace`，并处理 `..` 与 symlink 逃逸。
 2. **`readFile` 没有 offset/limit**：返回 `Response`（200，无 content-type/length/etag），body 是 8 KiB 裸字节流。→ `read` 工具的 offset/limit 自己做流式切片；`ENOENT` 用 `SandboxFileError.is(e) && e.code === "ENOENT"`（跨 DO RPC 会丢原型，别用 `instanceof`）。
 3. **`writeFile` 非原子**：先 create/truncate 再消费流；`rename` 跨文件系统 `EXDEV` 不 fallback。→ `edit` 只能在**同目录** temp + rename。
 4. **`exec` 在启动时就 resolve**（返回 `ExecProcess`）：`stdout/stderr` 是流，`exitCode` 是 Promise，`output()` 是一次性聚合。**流式与 `output()` 二选一，不要混**（混用行为源码未定义）。`kill()` 是同步 `void`，对已退出进程调用会打错误日志 → kill 前先看 `exitCode`。

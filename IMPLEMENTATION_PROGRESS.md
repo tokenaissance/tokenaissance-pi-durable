@@ -34,7 +34,7 @@
 | `src/core/agent-runtime/env.ts`              | ✅（新）   | `Env` = `SESSION` / `SANDBOX` 两个 DO 命名空间 + CF 凭证 + 可选 `BACKUPS`                                                                                                                            |
 | `src/core/agent-runtime/models.ts`           | ✅（新）   | `createModels({authContext})` + `cloudflareWorkersAIProvider()`；`AI_MODEL` 可覆盖                                                                                                                   |
 | `src/core/agent-runtime/agent-session.ts`    | ✅（重写） | `Lifecycle.install(this).use(new PiHarness({harness: ({storage, context}) => Harness.open(storage, {models, registry}, context), defaults: {model}}))`；`watch()` 返回 `ReadableStream<StreamFrame>` |
-| `src/core/agent-runtime/sandbox.ts`          | ✅（重写） | 自有 DO 启动容器（`instance: "lite"`、`enableInternet: false`、inactivity 10min）；`Files` 做文件；自建 `AbortController` 做超时；`/workspace/<sid>` 路径守卫                                        |
+| `src/core/agent-runtime/sandbox.ts`          | ✅（重写） | 自有 DO 启动容器（`instance: "lite"`、`enableInternet: false`、inactivity 10min）；`Files` 做文件；自建 `AbortController` 做超时；`/workspace` 路径守卫（一会话一容器，无会话子目录）                |
 | `src/modules/agent/domain/session.ts`        | ✅（改）   | `end.reason` 补宿主 `WatchEnd` 五值 + 我方 `rotate`/`lag`/`timeout`                                                                                                                                  |
 | `src/modules/agent/ports/session-gateway.ts` | ✅（改）   | `watch(sessionId): Promise<ReadableStream<StreamFrame>>`（RPC 不能返回 async iterator）                                                                                                              |
 

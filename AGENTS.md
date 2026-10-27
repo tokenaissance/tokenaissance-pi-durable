@@ -643,7 +643,7 @@ Scenes (Excalidraw+ workspace, collection `1dcq2VwQqx1`):
 | ------------------------------------------------------- | ------------- | ------------------------------------------------------------------------------------- |
 | 架构（托管版）：Worker → PiHarness → 模块 / 工具 / 模型 | `WUKynESjox`  | layers, tool registry, model call                                                     |
 | 工具执行：意图 → 执行 → 结算                            | `AMPfFdKZBaz` | tool intent → sandbox → settlement                                                    |
-| M2 容器层（已实测）                                     | `AeaaxTJiI58` | container, `/workspace/<sid>`, exec, files                                            |
+| M2 容器层（已实测）                                     | `AeaaxTJiI58` | container, `/workspace`, exec, files                                                  |
 | 运行时序（托管版）                                      | `4THmES5boBe` | one request to task completion                                                        |
 | 客户端连接状态机（SSE）                                 | `5FCpS5aaez7` | stream states                                                                         |
 | 任务状态机与 generation 相位                            | `68MraYsuLM0` | task lifecycle                                                                        |
@@ -653,6 +653,11 @@ Scenes (Excalidraw+ workspace, collection `1dcq2VwQqx1`):
 | 权限与额度（已实测）                                    | `3O8fqO7Wx0k` | session ownership → tool boundary → credits/limits                                    |
 | 模型与调用（已实测）                                    | `6QlfZX81ZtT` | default model, modalities, gateway, token→credit                                      |
 | 接入层：配额 · 审计 · 输出流                            | `4XyKqUIjYSS` | quota, audit, output                                                                  |
+
+`AeaaxTJiI58`（M2）画的是 1 用户 : 1 Sandbox DO : 1 容器，工作区在
+`/workspace/<sessionId>`。**粒度后来变了**：现在 `env.SANDBOX.getByName(sessionId)`，
+一会话一个容器，容器的 `/workspace` 就是工作区，没有子目录。场景仍保留作 M2 记录，
+不是当前形态——读它的时候以 `src/core/agent-runtime/sandbox.ts` 为准。
 
 Rules that keep the drawings worth reading:
 

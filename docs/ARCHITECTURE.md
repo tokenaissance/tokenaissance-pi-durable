@@ -28,7 +28,7 @@ Browser
 Worker（一次 wrangler deploy）
   ├─ TanStack Start / Nitro（SSR、API routes、SSE、better-auth、Drizzle）
   ├─ AgentSession DO（PiHarness，一用户一 DO）
-  └─ Sandbox DO → Container（sandbox-shim + /workspace/<sid>）
+  └─ Sandbox DO → Container（sandbox-shim + /workspace）
 ```
 
 ### DO 类从 `exports.cloudflare.ts` 导出
@@ -112,7 +112,7 @@ CHANGELOG 与图上都已经写了"会删前缀"。现在改顺序或去掉某�
 
 ```
 AgentSession DO（沙箱外）                    Sandbox DO → Container（沙箱内）
-├─ pi 循环 / 工具调度                        ├─ /workspace/<sessionId>/
+├─ pi 循环 / 工具调度                        ├─ /workspace/（一会话一容器，无子目录）
 ├─ 模型调用（AI binding → gateway）           ├─ bash（exec / execStream）
 ├─ 转写（pi_* 表，DO 自带 SQLite）            ├─ read / write / edit（Files API）
 ├─ SSE 编码（watch）                          └─ 出网（curl / npm install）
@@ -127,7 +127,7 @@ AgentSession DO（沙箱外）                    Sandbox DO → Container（沙
 | `fetch_url`                     | **沙箱外** | 在 `AgentSession` 构造函数里注册，直接调 `BROWSER` binding                      |
 | 积分结算                        | **沙箱外** | `settleRun()` → `SELF` service binding → `/api/agent/settle`                    |
 
-**每个文件/命令调用都是一次 RPC**：`AgentSession` 从不碰 `ctx.container`（`sandbox-env.ts` 顶部注释写明），容器只由 `Sandbox` 对象持有；`Sandbox` 把每个会话钉在 `/workspace/<sessionId>`。
+**每个文件/命令调用都是一次 RPC**：`AgentSession` 从不碰 `ctx.container`（`sandbox-env.ts` 顶部注释写明），容器只由 `Sandbox` 对象持有；`Sandbox` 把工作根钉在 `/workspace`——一个会话一个容器，所以容器里不需要按会话分子目录。
 
 三条推论，做改动前值得先知道：
 

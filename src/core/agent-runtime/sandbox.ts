@@ -3,9 +3,10 @@
  *
  * Layer: Frameworks & Drivers.
  *
- * One object per user (`idFromName(userId)`), one container per object, one
- * workspace directory per session under `/workspace/<sessionId>` (M2 drawing:
- * 粒度 = 1 用户 1 个 Sandbox DO / 1 个容器).
+ * One object per conversation (`getByName(sessionId)`), one container per object,
+ * and the container's `/workspace` *is* the workspace — there is no
+ * per-conversation subdirectory (M2 drew 1 user : 1 object : 1 container with
+ * `/workspace/<sessionId>`; that granularity changed and the drawing did not).
  *
  * `@cloudflare/sandbox@1.0.3` deliberately ships no DO class: since 1.0 the
  * application owns the container (`this.ctx.container`) and the package only
@@ -14,7 +15,7 @@
  * wrapper — no tool logic lives in this layer.
  *
  * Invariants taken from the source-verified M2 drawing:
- * - `Files` does not sandbox paths, so this object pins `/workspace/<sid>` and
+ * - `Files` does not sandbox paths, so this object pins `/workspace` and
  *   rejects `..` / absolute escapes on every path argument.
  * - `container.exec` resolves as soon as the process starts and has no
  *   `timeout` option, so we build an `AbortController` per call.

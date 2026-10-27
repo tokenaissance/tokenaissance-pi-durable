@@ -8,7 +8,7 @@ import {
 import { sessionGatewayFor } from '@/server/agent/session-gateway';
 
 import { getAuth } from '@/core/auth';
-import { recordEvent } from '@/modules/events/service';
+// No `recordEvent`: this is the one write path that is still unaudited.
 import { respData, respErr } from '@/lib/resp';
 
 interface AbortBody {
