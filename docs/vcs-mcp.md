@@ -147,23 +147,29 @@ passes it through as `auth_configured` and never needs to know why it is false.
 With no `VCS_URL` the bridge answers `503 auth.token is not configured`, and
 `vcs_auth` relays that instead of failing somewhere inside the call.
 
-### `resource` has to match the endpoint
+### `resource` is the public URL
 
 RFC 9728 metadata is only useful if its `resource` is the identifier the client
-actually called. Ours comes from `app_url`, so the endpoint and the metadata
-must be served on the **same host**:
+actually called. Ours is the deployment's **public URL** — `VITE_APP_URL`, read as
+`app_url`; on dev that is `https://dev-new.tokenaissance.com` — so the endpoint and
+the metadata have to be served on that same host:
 
-```
-resource                = https://mcp.example.com
-endpoint                = https://mcp.example.com/api/mcp/vcs
-401 → resource_metadata = https://mcp.example.com/.well-known/oauth-protected-resource
+```text
+resource                = <public URL>            # VITE_APP_URL
+endpoint                = <public URL>/api/mcp/vcs
+401 → resource_metadata = <public URL>/.well-known/oauth-protected-resource
 ```
 
-The challenge is built from the request origin, so a Worker reachable on two
-hostnames (a `*.workers.dev` one and a custom domain) will describe itself as
-whichever host the client used while `resource` keeps naming `app_url`. That is
-harmless on the host that matches `app_url` and confusing on the other: point
-clients at the custom domain, or redirect the alias.
+Two ways this goes wrong:
+
+- **`VITE_APP_URL` unset.** `issuerOf()` falls back to the request origin, so
+  `resource` silently follows whichever hostname the client used. Configure the
+  public URL instead of relying on that fallback.
+- **A second hostname.** The challenge is always built from the request origin, so
+  a Worker answering on both `*.workers.dev` and a custom domain describes itself
+  as the host the client picked while `resource` keeps naming `VITE_APP_URL`.
+  Harmless on the matching host, confusing on the other: point clients at the
+  public URL, or redirect the alias.
 
 ## Log correlation
 
@@ -191,10 +197,12 @@ bridge bridges that gap with the VCS CLI, which already knows how to log in,
 cache the identity and report its expiry:
 
 ```
+
 agent ──Bearer A──▶ MCP Worker ──A in the body──▶ bridge ──LORE_TOKEN=A──▶ CLI
-                                                       CLI: auth login <VCS_URL>
-                                                       CLI: auth info --with-identity-token
-                   ◀── { token, user_id, expires_at, auth_url }
+CLI: auth login <VCS_URL>
+CLI: auth info --with-identity-token
+◀── { token, user_id, expires_at, auth_url }
+
 ```
 
 The caller's credential reaches the CLI through its **environment**, never argv,
