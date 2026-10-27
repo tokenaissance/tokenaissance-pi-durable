@@ -501,6 +501,19 @@ export class AgentSession extends DurableObject<Env> {
     }
     await this.sandboxFor(sessionId)
       .syncUp(this.workspaceName(sessionId))
+      .then((result) => {
+        // A backup that copied nothing is a fact worth having: `no-binding`,
+        // `collect-failed` and `empty-workspace-kept-backup` are three different
+        // faults and, without this, all three were silent.
+        if (result.files === 0) {
+          logAgent('session.backup_skipped', {
+            sessionId,
+            reason: result.reason ?? 'no-files',
+            skipped: result.skipped.slice(0, 5).join(','),
+            skippedCount: result.skipped.length,
+          });
+        }
+      })
       .catch((error: unknown) => {
         logAgent('session.backup_failed', {
           sessionId,
