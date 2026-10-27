@@ -16,7 +16,19 @@
 import { execFileSync } from 'node:child_process';
 import { readFileSync, writeFileSync } from 'node:fs';
 
-const DEV_URL = 'https://tokenaissance-pi-durable-dev.sakurainlab.workers.dev';
+import { loadEnvFile, requirePublicUrl } from './lib/env-file.mjs';
+
+// The public URL is the deployment's identity: `resource` in the discovery
+// document is built from it, and the client bundle bakes it. It lives in
+// .env.development so the build and the Worker cannot disagree.
+const ENV_FILE = '.env.development';
+const devEnv = loadEnvFile(ENV_FILE);
+// CI has no .env.development: it passes the same value in the environment, and
+// both paths go through the same validation.
+const DEV_URL = requirePublicUrl(
+  { VITE_APP_URL: process.env.VITE_APP_URL ?? devEnv.VITE_APP_URL },
+  process.env.VITE_APP_URL ? 'the environment' : ENV_FILE
+);
 const generated = '.output/server/wrangler.json';
 
 const dev = JSON.parse(
@@ -27,13 +39,13 @@ const dev = JSON.parse(
     .replace(/,\s*([}\]])/g, '$1')
 );
 
-console.log('· building with the dev URL');
+console.log(`· building with ${DEV_URL}`);
 execFileSync('pnpm', ['cf:build'], {
   stdio: 'inherit',
   env: {
+    ...devEnv,
     ...process.env,
     VITE_APP_URL: DEV_URL,
-    VITE_APP_NAME: 'Tokenaissance',
   },
 });
 
@@ -61,9 +73,20 @@ writeFileSync(generated, JSON.stringify(baked, null, 2));
 
 console.log(`· deploying ${dev.name}`);
 try {
-  execFileSync('npx', ['wrangler', 'deploy', '--config', generated], {
-    stdio: 'inherit',
-  });
+  execFileSync(
+    'npx',
+    [
+      'wrangler',
+      'deploy',
+      '--config',
+      generated,
+      // Same value the bundle baked: `resource` in the discovery document is
+      // built from the runtime var, and the two must not disagree.
+      '--var',
+      `VITE_APP_URL:${DEV_URL}`,
+    ],
+    { stdio: 'inherit' }
+  );
 } finally {
   // Restore even when the deploy fails: a root-level `wrangler deploy` would
   // otherwise ship the dev Worker name and route to production.

@@ -70,6 +70,9 @@ jobs:
         run: node scripts/deploy-dev.mjs --skip-build
         env:
           CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+          # The same value the build baked, from the same place a developer's
+          # .env.development would carry it.
+          VITE_APP_URL: https://dev-new.tokenaissance.com
           CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
 
       - name: Smoke test
