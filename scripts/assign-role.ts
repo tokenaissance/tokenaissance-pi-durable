@@ -4,12 +4,15 @@
  * Usage:
  *   pnpm rbac:assign --email=user@example.com --role=admin
  *   pnpm rbac:assign --email=user@example.com --role=viewer --expires-days=30
+ *   pnpm rbac:assign --remote --email=user@example.com --role=admin
+ *   pnpm rbac:assign --remote --database=pi-durable-db-dev --email=… --role=…
  */
 
 import { and, eq } from 'drizzle-orm';
 import { v4 as uuidv4 } from 'uuid';
 
 import * as schema from '../src/config/db/schema';
+import { d1Target, executeSql, queryRows, quote } from './lib/remote-d1';
 
 // ─── Create DB connection based on provider ─────────────────────────────────
 async function createScriptDb() {
@@ -40,6 +43,38 @@ async function createScriptDb() {
   return { db: drizzle({ client }) as any, close: () => {} };
 }
 
+/**
+ * The remote path reads both ids first (so a typo in the email fails loudly
+ * instead of inserting nothing), then writes one row. The id is derived from
+ * email and role, so re-running the same assignment is a no-op.
+ */
+function assignRemote(input: {
+  database?: string;
+  email: string;
+  roleName: string;
+  expiresAt: number | null;
+}) {
+  const target = d1Target(input.database);
+  const rows = queryRows(
+    target,
+    `SELECT u.id AS user_id, r.id AS role_id FROM user u, role r ` +
+      `WHERE u.email = ${quote(input.email)} AND r.name = ${quote(input.roleName)};`
+  );
+  const row = rows[0];
+  if (!row) {
+    console.error(`no such user/role pair: ${input.email} / ${input.roleName}`);
+    process.exit(1);
+  }
+  executeSql(
+    target,
+    `INSERT OR IGNORE INTO user_role (id, user_id, role_id, expires_at) VALUES (` +
+      `${quote(`ur:${input.email}:${input.roleName}`)}, ${quote(String(row.user_id))}, ` +
+      `${quote(String(row.role_id))}, ${input.expiresAt === null ? 'NULL' : input.expiresAt});`,
+    'rbac-assign'
+  );
+  console.log(`assigned ${input.roleName} to ${input.email} in ${target.name}`);
+}
+
 async function assignRole() {
   const args = process.argv.slice(2);
   const emailArg = args.find((arg) => arg.startsWith('--email='));
@@ -58,6 +93,17 @@ async function assignRole() {
 
   const email = emailArg.split('=')[1];
   const roleName = roleArg.split('=')[1];
+  const expiresAt = expiresDaysArg
+    ? Date.now() + Number(expiresDaysArg.split('=')[1]) * 86_400_000
+    : null;
+
+  if (args.includes('--remote')) {
+    const database = args
+      .find((arg) => arg.startsWith('--database='))
+      ?.split('=')[1];
+    assignRemote({ database, email, roleName, expiresAt });
+    return;
+  }
 
   const { db, close } = await createScriptDb();
 
