@@ -71,20 +71,32 @@ an object that already exists.
 
 ## Removing an account
 
-There is no in-app account deletion yet, so this is the operational procedure, and it is
-incomplete by construction: deleting rows in D1 removes sign-in, but the account's
-`AgentSession` object keeps its transcripts, each conversation keeps its R2 backup, and a
-warm container keeps its disk until it sleeps.
+**In the app**, and this is the path to prefer: settings → Danger zone → delete, which
+calls `DELETE /api/account`. It erases rather than hides — the agent object deletes every
+conversation's R2 prefix and then clears its own storage (pi's nine tables included), and
+the database rows that name the user are deleted with `user` last. It refuses while a
+conversation is running, and it succeeds on a retry (the first wipe leaves pi's tables
+missing, which `purge` treats as already erased). Measured on dev: `{"erased":true,
+"rows":{"deleted":5,"user":true},"conversations":2}`, then D1 `users 0 / sessions 0` and
+the old cookie answering `Unauthorized`. See `docs/DATA_RETENTION.md`.
+
+**By hand**, only for the case the app cannot serve — the user cannot sign in, or the
+endpoint itself is unreachable. Be clear about what it does and does not do: deleting rows
+in D1 removes sign-in and leaves the `AgentSession` object holding every transcript, every
+R2 prefix and every credit row. It is a sign-in removal, not an erasure.
 
 ```bash
 # 1. the rows
 npx wrangler d1 execute pi-durable-db --remote --config wrangler.jsonc --command \
   "delete from session where user_id in (select id from user where email='<email>')" # …and the rest
-# 2. the backups (one prefix per conversation)
-#    list keys under workspaces/<userId>:<conversation>/ and delete them from the bucket
+# 2. the backups (one prefix per conversation, keyed workspaces/<userId>:<conversation>/)
+#    read them with the REST API, not `wrangler r2 object` — see the next section
 # 3. the containers: nothing to do — a per-conversation container is idle and is reclaimed
 #    when its Durable Object is evicted; its disk is discarded with it
 ```
+
+Nothing in this repository can erase an `AgentSession` object without that account's
+session; if the erasure is the point, the user has to sign in and use the endpoint.
 
 ## The key contains a colon, and `wrangler r2 object` cannot address it
 
