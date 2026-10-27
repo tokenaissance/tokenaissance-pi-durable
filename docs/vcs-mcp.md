@@ -126,28 +126,50 @@ the environment of the component that uses it:
 lore auth login "$VCS_URL" --token-type "$VCS_TOKEN_TYPE"
 ```
 
+`VCS_URL` is not an HTTP URL. The CLI picks the transport from the scheme
+(`lore-transport/src/connection.rs`), and only these are registered:
+
+| scheme                | transport    | port  |
+| --------------------- | ------------ | ----- |
+| `lore://`, `lores://` | QUIC (UDP)   | 41337 |
+| `urc://`, `urcs://`   | QUIC, legacy | 41337 |
+| `grpc://`, `grpcs://` | gRPC (TCP)   | 41337 |
+| _(no scheme)_         | `lores://`   | 41337 |
+
+So `lores://lore:41337` or `grpcs://vcs.example.com` are valid, while
+`https://vcs.example.com` and `http://lore:41337` are rejected as
+"remote … is invalid" — 41339 is the content port and never appears here.
+gRPC defaults to `verify_client_certs = true`, so `grpcs://` needs the CLI to
+present a client certificate.
+
 The bridge reports the consequence in `/health` as `configured`; the Worker
 passes it through as `auth_configured` and never needs to know why it is false.
 With no `VCS_URL` the bridge answers `503 auth.token is not configured`, and
 `vcs_auth` relays that instead of failing somewhere inside the call.
 
-### `resource` has to match the endpoint
+### `resource` is the public URL
 
 RFC 9728 metadata is only useful if its `resource` is the identifier the client
-actually called. Ours comes from `app_url`, so the endpoint and the metadata
-must be served on the **same host**:
+actually called. Ours is the deployment's **public URL** — `VITE_APP_URL`, read as
+`app_url`; on dev that is `https://dev-new.tokenaissance.com` — so the endpoint and
+the metadata have to be served on that same host:
 
-```
-resource                = https://vcs.example.com
-endpoint                = https://vcs.example.com/api/mcp/vcs
-401 → resource_metadata = https://vcs.example.com/.well-known/oauth-protected-resource
+```text
+resource                = <public URL>            # VITE_APP_URL
+endpoint                = <public URL>/api/mcp/vcs
+401 → resource_metadata = <public URL>/.well-known/oauth-protected-resource
 ```
 
-The challenge is built from the request origin, so a Worker reachable on two
-hostnames (a `*.workers.dev` one and a custom domain) will describe itself as
-whichever host the client used while `resource` keeps naming `app_url`. That is
-harmless on the host that matches `app_url` and confusing on the other: point
-clients at the custom domain, or redirect the alias.
+Two ways this goes wrong:
+
+- **`VITE_APP_URL` unset.** `issuerOf()` falls back to the request origin, so
+  `resource` silently follows whichever hostname the client used. Configure the
+  public URL instead of relying on that fallback.
+- **A second hostname.** The challenge is always built from the request origin, so
+  a Worker answering on both `*.workers.dev` and a custom domain describes itself
+  as the host the client picked while `resource` keeps naming `VITE_APP_URL`.
+  Harmless on the matching host, confusing on the other: point clients at the
+  public URL, or redirect the alias.
 
 ## Log correlation
 
@@ -166,7 +188,7 @@ knowing anything about accounts.
 
 `clone` and `push`. They are long-lived and large, and a Worker request is the
 wrong place for them; the client speaks to the VCS directly. What it needs for
-that is a credential, which `vcs_token` mints (below).
+that is a credential, which `vcs_auth` hands out (below).
 
 ## `vcs_auth`: how the credential is obtained, and where
 
@@ -175,68 +197,51 @@ bridge bridges that gap with the VCS CLI, which already knows how to log in,
 cache the identity and report its expiry:
 
 ```
+
 agent ──Bearer A──▶ MCP Worker ──A in the body──▶ bridge ──LORE_TOKEN=A──▶ CLI
-                                                       CLI: auth login <VCS_URL>
-                                                       CLI: auth info --with-identity-token
-                   ◀── { token, user_id, expires_at, auth_url }
+CLI: auth login <VCS_URL>
+CLI: auth info --with-identity-token
+◀── { token, user_id, expires_at, auth_url }
+
 ```
 
 The caller's credential reaches the CLI through its **environment**, never argv,
 and the token the CLI cached is the only thing that travels back.
 
-```
-POST https://idp.example.com/token
-grant_type=urn:ietf:params:oauth:grant-type:token-exchange
-subject_token=<A>
-subject_token_type=urn:ietf:params:oauth:token-type:access_token
-audience=vcs
-resource=https://vcs.example.com/partitions/wayfare
-```
+### Why not an RFC 8693 token exchange
 
-The IdP validates `A`, checks that this user may touch `wayfare`, and issues a
-**new, narrower** `B`: audience `vcs`, that one resource, a short TTL. It is not
-a copy of `A`; it is a token minted after `A` proved who was asking.
+The first design had the Worker trade the agent key for a scoped VCS token at an
+external IdP. It does not work, and the reason is worth keeping:
 
-### Why the exchange stays at the edge
+- the agent key (`sa_admin_…`) is minted by this application and **only this
+  application's database can validate it**. No external IdP has ever seen it, so
+  `subject_token` is unverifiable there.
+- the VCS already has a client that knows how to exchange a credential for a
+  scoped one. Writing a second implementation at the edge means owning token
+  minting, expiry and revocation twice.
 
-| If the bridge exchanged                                                   | With the exchange at the edge                                      |
-| ------------------------------------------------------------------------- | ------------------------------------------------------------------ |
-| the bridge must hold the agent's `A` to use as subject_token              | `A` never leaves the edge; the bridge never sees a user credential |
-| `B` is attributable to the service, so VCS audit cannot tell agents apart | `B` is attributable to the real caller                             |
-| the bridge grows from executor into credential handler                    | the bridge stays stateless with a service token only               |
+So the exchange happens where the knowledge already is: in the bridge, through
+the VCS CLI. The Worker's job stays narrow — authenticate the caller, check
+`vcs.auth`, forward the credential, return what came back.
 
-Both halves of the rule therefore hold: **the exchange happens at the edge, the
-execution happens in the bridge.**
+### What the caller receives
 
-### The closed loop
-
-```
-1. agent → MCP   vcs_token({ partition: "wayfare" })
-                 ← { access_token: B, resource: "…/partitions/wayfare", expires_in: 300 }
-2. agent → VCS   direct, 41337 / QUIC, Authorization: Bearer B
-                 clone · commit · push
+```json
+{
+  "token": "…",
+  "token_type": "Bearer",
+  "user_id": "…",
+  "resource": "",
+  "expires_at": "2026-10-27T01:33:20.000Z",
+  "auth_url": "lores://vcs.example.com"
+}
 ```
 
-Step 2 never touches this Worker: the control plane carries small requests and
-credentials, the data plane carries bytes. That is what makes the agent workflow
-whole — create a branch over MCP, edit locally, commit, exchange, push directly.
+That token is the agent's data-plane credential: it goes straight to the VCS over
+41337 (`clone · branch · commit · push`), never back through this Worker. The
+control plane carries small requests and credentials; the data plane carries
+bytes.
 
-### Three prerequisites
-
-1. **The IdP supports RFC 8693.** Keycloak does out of the box; Auth0 needs an
-   Action; Cloudflare Access does not. This is a hard constraint when choosing an
-   IdP, not a detail.
-2. **The VCS enforces Tier 2.** Without `resource_claim` and
-   `resource_id_template` in `[server.auth]`, the `resource` on `B` is not
-   checked and nothing was actually narrowed.
-3. **Short TTL, never persisted.** Minutes, not hours, and the credential appears
-   only in the tool result — it must not be written to a transcript or a log.
-
-### If the IdP cannot do token exchange
-
-- **Long-lived per-partition tokens.** The IdP issues `B` directly and the agent
-  uses it as-is. Simple, but there is no step-down: `B` is itself the standing
-  credential.
-- **Self-signed.** This Worker signs a JWT with audience `vcs` from its own key,
-  and the VCS trusts that issuer. Workable, but you have built a small IdP and
-  now own its revocation and audit too.
+`expires_at` is what the CLI reported for its cached identity. When it passes,
+the client calls `vcs_auth` again — there is no refresh endpoint, and nothing is
+persisted between calls.
