@@ -7,6 +7,8 @@
  *   pnpm rbac:init
  *   pnpm rbac:init --admin-email=admin@example.com
  *   pnpm rbac:init --admin-email=admin@example.com --admin-password=your-password
+ *   pnpm rbac:init --remote                     # write to the deployed D1
+ *   pnpm rbac:init --remote --database=pi-durable-db-dev
  */
 
 import { hashPassword } from 'better-auth/crypto';
@@ -15,6 +17,7 @@ import { v4 as uuidv4 } from 'uuid';
 
 import * as schema from '../src/config/db/schema';
 import { adminScopes } from '../src/lib/admin-operations';
+import { d1Target, executeSql, quote, quoteOrNull } from './lib/remote-d1';
 
 // ─── Create DB connection based on provider ─────────────────────────────────
 async function createScriptDb() {
@@ -415,8 +418,67 @@ const defaultRoles = [
   },
 ];
 
+/**
+ * The remote path builds one SQL file and hands it to wrangler. Ids are derived
+ * from the codes and role names, so re-running is a no-op instead of a
+ * duplicate: `INSERT OR IGNORE` collides on the primary key, and grants resolve
+ * their foreign keys by code, not by an id we would have to read back.
+ */
+function seedRemote(database?: string) {
+  const target = d1Target(database);
+  const statements: string[] = [];
+
+  for (const perm of defaultPermissions) {
+    statements.push(
+      `INSERT OR IGNORE INTO permission (id, code, resource, action, title, description) VALUES (` +
+        `${quote(`perm:${perm.code}`)}, ${quote(perm.code)}, ${quote(perm.resource)}, ` +
+        `${quote(perm.action)}, ${quote(perm.title)}, ${quoteOrNull(perm.description)});`
+    );
+  }
+
+  for (const role of defaultRoles) {
+    statements.push(
+      `INSERT OR IGNORE INTO role (id, name, title, description, status, sort) VALUES (` +
+        `${quote(`role:${role.name}`)}, ${quote(role.name)}, ${quote(role.title)}, ` +
+        `${quoteOrNull(role.description)}, ${quote(role.status)}, ${role.sort ?? 0});`
+    );
+    for (const permission of role.permissions) {
+      // Wildcards expand to the codes that exist, exactly like the local path
+      // does — `admin.users.*` is a prefix, not a permission row of its own.
+      const selector = permission.endsWith('.*')
+        ? `code LIKE ${quote(`${permission.slice(0, -2)}.%`)}`
+        : `code = ${quote(permission)}`;
+      statements.push(
+        `INSERT OR IGNORE INTO role_permission (id, role_id, permission_id) ` +
+          `SELECT ${quote(`rp:${role.name}:`)} || code, ${quote(`role:${role.name}`)}, id ` +
+          `FROM permission WHERE ${selector};`
+      );
+    }
+  }
+
+  executeSql(target, statements.join('\n'), 'rbac-init');
+  console.log(
+    `seeded ${defaultPermissions.length} permissions and ${defaultRoles.length} roles into ${target.name}`
+  );
+}
+
 async function initializeRBAC() {
   console.log('Starting RBAC initialization...\n');
+
+  const argv = process.argv.slice(2);
+  if (argv.includes('--remote')) {
+    const database = argv
+      .find((arg) => arg.startsWith('--database='))
+      ?.split('=')[1];
+    if (argv.some((arg) => arg.startsWith('--admin-password='))) {
+      console.error(
+        '--admin-password is not supported with --remote: create the user through the app, then pnpm rbac:assign --remote'
+      );
+      process.exit(1);
+    }
+    seedRemote(database);
+    return;
+  }
 
   const provider = process.env.DATABASE_PROVIDER || 'sqlite';
   console.log(`Database provider: ${provider}\n`);
