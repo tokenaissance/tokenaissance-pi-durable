@@ -38,17 +38,23 @@ dialog says the session leaves the list and the transcript remains
 live-conversation cap (`MAX_LIVE_CONVERSATIONS`) is the only bound on growth. See
 `docs/DATA_RETENTION.md` for the store-by-store picture and the purge options.
 
-**Account deletion does not cover the object.** Deleting the user row in D1 removes
-sign-in, and the `session`/`account` rows with it — but the user's `AgentSession`
-Durable Object keeps every conversation, entry and tool output in its own SQLite.
-Observed while cleaning up the deployment's test accounts: `user`, `session` and
-`account` went to zero and sign-in answered 401, while the object's `pi_*` tables
-were untouched, because `wrangler d1` cannot reach Durable Object storage and the
-host has no delete.
+**Account deletion does cover the object — through the object, not through D1.**
+`DELETE /api/account` asks the `AgentSession` object to erase itself first
+(`purge`: every conversation's R2 prefix, then `ctx.storage.deleteAll()`, which takes
+pi's `pi_*` tables and the object's own keys with it) and only then deletes the rows
+that name the user. It refuses while a conversation is running, and a retried deletion
+succeeds — after the first wipe the open harness finds no `pi_conversations` table, and
+`purge` treats that as already erased.
 
-So "delete my account" is currently a **sign-in removal, not a data erasure**. If a
-compliance requirement says otherwise, this deployment cannot meet it until one of
-the two purge paths in `docs/DATA_RETENTION.md` exists.
+That order is not a preference. `wrangler d1` cannot reach Durable Object storage, and
+deleting the user row alone (the manual procedure in `docs/DEPLOY_AGENT.md`) leaves the
+transcripts behind — which is exactly what was observed while cleaning up the
+deployment's test accounts: `user`, `session` and `account` at zero, sign-in answering
+401, and the object's `pi_*` tables untouched.
+
+So "delete my account" is **an erasure**, and "delete this conversation" is still an
+archive. If a compliance requirement asks for the second, this deployment cannot meet
+it until one of the two purge paths in `docs/DATA_RETENTION.md` exists.
 
 **What would let us retire the workaround**
 
