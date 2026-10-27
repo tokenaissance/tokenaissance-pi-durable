@@ -28,20 +28,42 @@ rather than to the secret. Test it locally with:
 node scripts/ensure-config.mjs wrangler.jsonc   # prints +key / ~key, or "already present"
 ```
 
-## The sandbox diagnostic (`/api/agent/sandbox-probe`)
+## Two test suites, and what each can prove
 
-Signed-in only, and deliberately kept: it answers questions no other route can, without a
-model call (so no credits):
+| Suite   | Command             | Runs in                                       | Covers                                                                                                                                                                                                        |
+| ------- | ------------------- | --------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| Pure    | `pnpm test:agent`   | `node --test` + tsx                           | the decisions: path rules, backup filters, manifest rule, the symlink scan, the size boundary, the order of a removal, conversation titles                                                                    |
+| Runtime | `pnpm test:workers` | workerd via `@cloudflare/vitest-pool-workers` | the wiring: `SESSION` exists and constructs, R2 returns bytes unchanged, D1 answers, `CF_VERSION_METADATA` reports an id, and `remove()` writes its marker and deletes that conversation's R2 prefix for real |
 
-| Query                           | Answers                                                                                                   |
-| ------------------------------- | --------------------------------------------------------------------------------------------------------- |
-| `?session=<id>`                 | one `exec` timed inside the Sandbox object and end to end, plus whether the container was already running |
-| `?session=<id>&stop=1`          | the same after destroying the container — the cold-start number                                           |
-| `?session=<id>&status=1`        | whether the container is running, **without starting it**                                                 |
-| `?session=<id>&backup=up\|down` | runs the R2 sync and returns its own report (`files`, `bytes`, `skipped`, `reason`)                       |
+The runtime suite boots the Worker from `wrangler.test.jsonc`, so a binding that is missing
+or misnamed fails a test instead of shipping — which is how two deploys went out without
+`durable_objects` and without `ai`.
 
-It is a diagnostic, not a product surface: it exposes timings and the workspace backup's
-outcome for the caller's own account, and nothing else.
+Two constraints worth knowing:
+
+- **No containers.** The pool runs workerd; `ctx.container` is a `wrangler dev` + Docker
+  feature. `exec`, `dispose` against a live container and cold starts remain covered by the
+  diagnostic below, by hand.
+- **The compatibility date is 2026-08-22**, because the workerd bundled with the pool tops
+  out there; production runs 2026-10-26.
+
+## Container checks live in `pnpm verify:sandbox`
+
+`/api/agent/sandbox-probe` was removed. Everything it answered — one `exec` timed inside the
+Sandbox object, a cold start after `destroy()`, whether the container is running, the R2
+round trip, the workspace size — is now asserted by `pnpm verify:sandbox`, against a real
+container, on this machine and in CI (`Verify sandbox`).
+
+It boots `tests/sandbox-worker.ts` through `wrangler dev` with `wrangler.sandbox-test.jsonc`
+(Docker builds the image once) and checks, in order: `exec` writes into `/workspace` with
+`HOME` set there; `syncUp` copies it to R2; destroying the container leaves a fresh disk;
+`syncDown` restores the file and `cat` returns the same bytes; the workspace size is a
+positive number.
+
+The route was a diagnostic that only a signed-in user could reach, and once the container
+checks existed it was a product surface with no product purpose. `/api/agent/version` stays:
+it answers "is this Durable Object running the current build", which no test can answer for
+an object that already exists.
 
 ## Removing an account
 
@@ -94,6 +116,21 @@ from the `version_metadata` binding (`CF_VERSION_METADATA`); `worker` is the bui
 the request, also exposed as `version` on `GET /api/health`. `current: false` means that
 object predates the deploy — wait for it to be evicted or verify with another account,
 rather than debugging a change that was never running.
+
+#### Why this stays its own endpoint
+
+It was considered for folding into `GET /api/agent/sessions`, and rejected:
+
+- **An empty list cannot carry it.** Right after a user deletes every conversation — often
+  exactly when behaviour looks wrong — there is no row to hang a build id on.
+- **One DO-scoped value does not fit a list of sessions.** It would either repeat on every
+  row or change `data: Session[]` into `{ items, build }`, which breaks the client contract
+  for a field.
+
+It is not folded into `GET /api/health` either: health reports the Worker's build, and the
+question here is which script an **already existing** Durable Object is running. No external
+API answers that — `wrangler deployments` lists what was deployed, not what an object runs —
+so the id has to come from the object itself.
 
 ## Environments
 

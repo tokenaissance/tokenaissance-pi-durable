@@ -3,6 +3,26 @@
 All notable changes to this deployment. Dates are the date of the deploy that
 carried the change.
 
+## [0.2.5] - 2026-10-27
+
+### Removed
+
+- **`/api/agent/sandbox-probe`.** It existed because container behaviour could only be
+  checked by hand, and it was reachable by any signed-in user. `pnpm verify:sandbox` now
+  asserts the same things against a real container — `exec` and the `HOME` it sees, a cold
+  disk after `destroy()`, the R2 round trip, the workspace size — locally and in CI, so the
+  route was a diagnostic surface with no remaining purpose. `/api/agent/version` stays: it
+  answers whether a Durable Object is running the current build, which no test can answer for
+  an object that already exists.
+
+### Fixed
+
+- **A passing container check could still cancel its job.** `wrangler dev` spawns node,
+  workerd and esbuild; a SIGTERM to the parent did not reach them, the inherited pipes kept
+  the event loop alive, and CI ran a green result until the 25-minute timeout. The child now
+  runs in its own process group, the group is signalled, and the script exits explicitly.
+  Measured after: 72s in CI, 15s locally.
+
 ## [0.2.4] - 2026-10-27
 
 ### Added
