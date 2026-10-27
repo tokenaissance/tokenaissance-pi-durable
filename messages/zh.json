@@ -1321,5 +1321,22 @@
   "settings.agent.tool_failed": "失败",
   "settings.agent.copy": "复制这条回答",
   "settings.agent.copied": "已复制",
-  "settings.agent.retry": "把这条提示放回输入框"
+  "settings.agent.retry": "把这条提示放回输入框",
+  "settings.agent.workspace.title": "工作区",
+  "settings.agent.workspace.browse": "浏览工作区文件",
+  "settings.agent.workspace.description": "此会话工作区中的文件。只读：可打开文件夹、预览图片、下载文件。",
+  "settings.agent.workspace.root": "工作区",
+  "settings.agent.workspace.up": "上一级",
+  "settings.agent.workspace.refresh": "刷新列表",
+  "settings.agent.workspace.loading": "正在打开工作区…",
+  "settings.agent.workspace.loading_hint": "已停止的容器需要先启动，可能需要一分钟。",
+  "settings.agent.workspace.unavailable": "工作区不可用",
+  "settings.agent.workspace.retry": "重试",
+  "settings.agent.workspace.empty": "此文件夹为空。",
+  "settings.agent.workspace.truncated": "仅显示前 {count} 项。",
+  "settings.agent.workspace.download_file": "下载 {name}",
+  "settings.agent.workspace.too_large": "文件过大，无法下载",
+  "settings.agent.workspace.back": "返回文件列表",
+  "settings.agent.workspace.preview_file": "预览 {name}",
+  "settings.agent.workspace.preview_failed": "无法加载此图片。"
 }

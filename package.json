@@ -30,7 +30,7 @@
     "test:atomic:d1": "ATOMIC_D1=1 node --import tsx --test tests/atomic.test.ts",
     "test:atomic:pg": "TSX_TSCONFIG_PATH=tests/tsconfig.pg.json node --import tsx --test tests/atomic.test.ts",
     "dev:cf": "sh scripts/dev-cf.sh",
-    "test:agent": "node --import ./tests/stubs/register.mjs --import tsx --test tests/abort-audit.test.ts tests/agent-runtime.test.ts tests/sandbox-paths.test.ts tests/sandbox-sync.test.ts tests/sandbox-failures.test.ts tests/title.test.ts tests/removal.test.ts",
+    "test:agent": "node --import ./tests/stubs/register.mjs --import tsx --test tests/abort-audit.test.ts tests/agent-runtime.test.ts tests/sandbox-paths.test.ts tests/sandbox-sync.test.ts tests/sandbox-failures.test.ts tests/title.test.ts tests/removal.test.ts tests/workspace-files.test.ts",
     "test:vcs": "node --import tsx --test tests/vcs-mcp.test.ts",
     "test:e2e": "python3 scripts/e2e.py",
     "credits:grant": "tsx scripts/with-env.ts tsx scripts/grant-credits.ts",
