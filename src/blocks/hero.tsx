@@ -14,7 +14,9 @@ export function Hero() {
             AI-SaaS hero shape. It reads as the first words of the sentence now,
             which is where a wordmark belongs when the headline is one line of
             prose. */}
-        <h1 className="text-foreground font-serif text-5xl leading-[1.1] font-normal tracking-tight sm:text-6xl lg:text-7xl">
+        {/* One step down from 5xl/6xl/7xl: the name adds nine characters, and a
+            52-character sentence at 72 px fills a third of the viewport. */}
+        <h1 className="text-foreground font-serif text-4xl leading-[1.15] font-normal tracking-tight sm:text-5xl lg:text-6xl">
           <span className="text-muted-foreground">{envConfigs.app_name}</span>
           <span className="text-muted-foreground/60"> — </span>
           {m['landing.hero.headline']()}
