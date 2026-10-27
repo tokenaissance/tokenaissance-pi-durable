@@ -216,7 +216,7 @@ function AgentSessionPage() {
         <KeepAtBottom signal={view.entries.length} />
         <MessageScroller className="min-h-0 flex-1">
           <MessageScrollerViewport>
-            <MessageScrollerContent className="mx-auto w-full max-w-3xl px-4 pb-16 md:px-6">
+            <MessageScrollerContent className="mx-auto w-full max-w-3xl px-4 pb-24 sm:pb-16 md:px-6">
               {view.entries.length === 0 && !view.live ? (
                 <p className="text-muted-foreground py-16 text-center text-sm">
                   {m['settings.agent.placeholder']()}
@@ -360,7 +360,7 @@ function AgentSessionPage() {
               ) : null}
             </MessageScrollerContent>
           </MessageScrollerViewport>
-          <MessageScrollerButton className="inset-s-auto end-4 min-h-12 min-w-12 translate-x-0 sm:size-8 sm:min-h-0 sm:min-w-0" />
+          <MessageScrollerButton className="inset-s-auto end-3 bottom-3 min-h-11 min-w-11 translate-x-0 shadow-lg ring-1 ring-black/10 backdrop-blur sm:end-4 sm:bottom-4 sm:size-8 sm:min-h-0 sm:min-w-0" />
         </MessageScroller>
       </MessageScrollerProvider>
 
