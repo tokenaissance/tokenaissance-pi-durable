@@ -67,7 +67,7 @@ jobs:
         run: pnpm test:agent
 
       - name: Deploy
-        run: node scripts/deploy.mjs --mode=dev --skip-build
+        run: pnpm cf:deploy:dev --skip-build
         env:
           CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
           # The same value the build baked, from the same place a developer's

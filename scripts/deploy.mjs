@@ -90,6 +90,10 @@ let original = null;
 let configArgs = [];
 
 if (mode.rewriteGenerated) {
+  if (!existsSync(mode.config)) {
+    console.error(`${mode.config} is missing; ${modeArg} needs it`);
+    process.exit(1);
+  }
   const config = readJsonc(mode.config);
   original = readFileSync(generated, 'utf8');
   const baked = JSON.parse(original);

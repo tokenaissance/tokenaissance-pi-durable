@@ -33,7 +33,9 @@
     "test:agent": "node --import tsx --test tests/agent-runtime.test.ts tests/sandbox-paths.test.ts tests/sandbox-sync.test.ts tests/title.test.ts tests/removal.test.ts",
     "test:vcs": "node --import tsx --test tests/vcs-mcp.test.ts",
     "test:e2e": "python3 scripts/e2e.py",
-    "credits:grant": "tsx scripts/with-env.ts tsx scripts/grant-credits.ts"
+    "credits:grant": "tsx scripts/with-env.ts tsx scripts/grant-credits.ts",
+    "cf:deploy:dev": "node scripts/deploy.mjs --mode=dev",
+    "cf:deploy:prod": "node scripts/deploy.mjs --mode=prod"
   },
   "lint-staged": {
     "*.{ts,tsx,js,jsx,mjs,cjs}": "prettier --write",
