@@ -36,6 +36,7 @@ import {
   type Usage,
 } from '@/modules/agent/domain';
 import { checkConversationCap } from '@/modules/agent/domain/limits';
+import { deriveTitle } from '@/modules/agent/domain/title';
 import type { SessionGateway } from '@/modules/agent/ports';
 
 import type { Env } from './env';
@@ -160,7 +161,7 @@ export class AgentSession extends DurableObject<Env> {
           id: info.id,
           // A conversation with no user message yet is still worth listing; its
           // id is the only handle the UI has.
-          title: firstUser?.text.trim().slice(0, 80) || info.id,
+          title: firstUser?.text ? deriveTitle(firstUser.text) : info.id,
           createdAt: entries[0]?.timestamp ?? fallbackTime,
           updatedAt: latest?.timestamp ?? fallbackTime,
           // Turns the user actually had: tool results and reset markers are not
