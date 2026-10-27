@@ -39,6 +39,9 @@ export const userEvents = {
   // `agent_prompt_submitted` is the amber one — it is what spends model tokens.
   agent_session_created: { tone: 'gray' },
   agent_prompt_submitted: { tone: 'amber' },
+  // Written by the abort route (`sessions/$id/abort.ts`) with `{ sessionId,
+  // aborted }`. `aborted: false` is still recorded: "asked to stop, nothing
+  // was running" is what tells a dead button apart from a stop that worked.
   agent_run_aborted: { tone: 'red' },
   agent_session_deleted: { tone: 'gray' },
   // Tokens a run spent beyond what the credit balance could cover. The work is

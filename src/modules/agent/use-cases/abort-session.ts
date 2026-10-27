@@ -18,9 +18,9 @@ export async function abortSession(
   // caller's own object. The gateway is built per user id, so a caller can only
   // reach their own sandbox — ownership is structural, not a check here.
   //
-  // Still owed: the abort is not written to `user_event`. Every other write
-  // path in the agent routes calls `recordEvent`; this one does not, so an
-  // abort leaves no audit trail. Deliberately left as a separate change — it
-  // needs an event type, not just a call.
+  // The audit event is the route's job, not this function's: it needs the user
+  // id and `recordEvent`, and a module may not import another one. Every abort
+  // therefore records `agent_run_aborted` next to the gateway call in
+  // `src/routes/api/agent/sessions/$id/abort.ts`, with the boolean this returns.
   return gateway.abort({ sessionId, operationId });
 }
