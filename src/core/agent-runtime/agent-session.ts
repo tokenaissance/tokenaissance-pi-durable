@@ -43,7 +43,11 @@ import { createWorkerModels, defaultModel } from './models';
 import { ContainerExecutionEnv, type SandboxStub } from './sandbox-env';
 import { createFetchUrlTool } from './tools/fetch-url';
 import { createReadImageTool } from './tools/read-image';
-import { removalRefusal } from './workspace-backup';
+import {
+  MAX_WORKSPACE_BYTES,
+  removalRefusal,
+  WorkspaceFullError,
+} from './workspace-backup';
 
 export class AgentSession extends DurableObject<Env> {
   readonly harness: PiHarness;
@@ -304,6 +308,20 @@ export class AgentSession extends DurableObject<Env> {
         });
       });
 
+    // A workspace that has filled the disk cannot run anything useful, and the failure would
+    // surface as a random command error. Refuse the prompt with the number instead.
+    const bytes = await this.sandboxFor(input.sessionId)
+      .workspaceBytes(input.sessionId)
+      .catch(() => 0);
+    await this.ctx.storage.put(`workspace-bytes:${input.sessionId}`, bytes);
+    if (bytes > MAX_WORKSPACE_BYTES) {
+      logAgent('session.workspace_full', {
+        sessionId: input.sessionId,
+        bytes,
+      });
+      throw new WorkspaceFullError(bytes);
+    }
+
     const receipt = await this.harness.submit(input.text, {
       session: input.sessionId,
       operationId: input.operationId,
@@ -393,6 +411,13 @@ export class AgentSession extends DurableObject<Env> {
     await this.settleRun(sessionId);
     // The run is over and the conversation is quiet: this is the cheapest moment to copy
     // the workspace out, and the only one where the files cannot change mid-walk.
+    const bytes = await this.sandboxFor(sessionId)
+      .workspaceBytes(sessionId)
+      .catch(() => null);
+    if (bytes !== null) {
+      await this.ctx.storage.put(`workspace-bytes:${sessionId}`, bytes);
+      logAgent('session.workspace_size', { sessionId, bytes });
+    }
     await this.sandboxFor(sessionId)
       .syncUp(sessionId)
       .catch((error: unknown) => {

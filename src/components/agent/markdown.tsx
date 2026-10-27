@@ -7,6 +7,7 @@ import MarkdownIt from 'markdown-it';
 
 import { cn } from '@/lib/utils';
 import {
+  inlineImagePreviews,
   redactBinaryBlocks,
   rewriteImageSources,
 } from '@/components/agent/binary';
@@ -34,8 +35,8 @@ export function AgentMarkdown({
       // Safe: `html: false` escapes raw HTML, so the output is the renderer's
       // own tags only.
       dangerouslySetInnerHTML={{
-        __html: rewriteImageSources(
-          md.render(redactBinaryBlocks(text)),
+        __html: inlineImagePreviews(
+          rewriteImageSources(md.render(redactBinaryBlocks(text)), sessionId),
           sessionId
         ),
       }}

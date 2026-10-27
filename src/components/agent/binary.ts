@@ -102,3 +102,81 @@ export function rewriteImageSources(
     }
   );
 }
+
+const INLINE_IMAGE = /^[\w./-]+\.(png|jpe?g|gif|webp|avif)$/i;
+
+/**
+ * Is this inline code a reference to a workspace image?
+ *
+ * Models write "**File:** `chart.png`" — a path in backticks, not markdown image syntax —
+ * and the reader is left looking at a filename. Only a bare path with a raster extension
+ * qualifies; anything with spaces, a protocol, or prose stays code.
+ */
+export function inlineImagePath(text: string): string | null {
+  const trimmed = text.trim();
+  if (!trimmed || /\s/.test(trimmed)) return null;
+  if (/^[a-z]+:/i.test(trimmed)) return null;
+  if (trimmed.startsWith('/workspace/')) {
+    return INLINE_IMAGE.test(trimmed.slice('/workspace/'.length))
+      ? trimmed
+      : null;
+  }
+  return INLINE_IMAGE.test(trimmed) && !trimmed.startsWith('/')
+    ? trimmed
+    : null;
+}
+
+/**
+ * Renders an inline code span that names a workspace image as the image *and* the code.
+ *
+ * Models write "**File:** `chart.png`" instead of markdown image syntax, so the reader got
+ * a filename and no picture. This keeps the filename readable and puts the picture next to
+ * it; `onerror` removes the image, so a path that does not resolve looks exactly like it
+ * did before. String post-processing rather than a markdown-it renderer rule, because the
+ * renderer is a module singleton and two requests with different conversations would
+ * overwrite each other's rule.
+ */
+function imageUrl(sessionId: string, path: string): string {
+  return `/api/agent/sessions/${sessionId}/files?path=${encodeURIComponent(path)}`;
+}
+
+function decodeEntities(text: string): string {
+  return text
+    .replace(/&lt;/g, '<')
+    .replace(/&gt;/g, '>')
+    .replace(/&amp;/g, '&');
+}
+
+export function inlineImagePreviews(
+  html: string,
+  sessionId: string | undefined
+): string {
+  if (!sessionId) return html;
+  // `fenced` keeps `<pre>` blocks out of the rewrite: a code block whose only line is
+  // `chart.png` is an example, not a reference to a file.
+  const parts = html.split(/(<pre[\s\S]*?<\/pre>)/);
+  return parts
+    .map((part, index) => {
+      if (index % 2 === 1) return part;
+      // Only a code span that ends its paragraph becomes a picture. Mid-sentence paths
+      // ("run `chart.png` now") stay code: an image between two words breaks the line.
+      return part.replace(
+        /<p>([\s\S]*?)<code>([^<]*)<\/code>\s*<\/p>/g,
+        (whole, before: string, inner: string) => {
+          const path = inlineImagePath(decodeEntities(inner));
+          if (!path) return whole;
+          const url = imageUrl(sessionId, path);
+          const caption = `<figcaption><code>${inner}</code></figcaption>`;
+          return [
+            `<p>${before}</p>`,
+            `<figure class="agent-inline-figure">`,
+            `<a href="${url}" target="_blank" rel="noopener noreferrer">`,
+            `<img src="${url}" alt="" loading="lazy" class="agent-inline-image"`,
+            ` onerror="this.closest('figure').remove()">`,
+            `</a>${caption}</figure>`,
+          ].join('');
+        }
+      );
+    })
+    .join('');
+}

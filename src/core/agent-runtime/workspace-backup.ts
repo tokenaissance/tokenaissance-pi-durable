@@ -154,3 +154,56 @@ export function removalRefusal(
   const target = sessions.find((session) => session.id === sessionId);
   return target?.busy ? 'busy' : null;
 }
+
+/**
+ * Path components of a workspace-relative path, in order: `a/b/c.txt` → `a`, `a/b`, `a/b/c.txt`.
+ *
+ * The guard has to check every component: a symlink in the middle of a path follows just as
+ * well as one at the end, and `lstat` on the final path says nothing about its parents.
+ */
+export function pathComponents(path: string): string[] {
+  const clean = path.replace(/^\/workspace\/?/, '').replace(/^\/+/, '');
+  // `.` is a no-op component; `..` is refused before this ever runs.
+  const parts = clean.split('/').filter((part) => part && part !== '.');
+  return parts.map((_, index) => parts.slice(0, index + 1).join('/'));
+}
+
+/** The types that make a path leave the workspace if anything follows them. */
+export function escapingType(type: string): boolean {
+  return type === 'symlink' || type === 'link';
+}
+
+/** Disk a workspace may use before new runs are refused (not before it is deleted). */
+export const MAX_WORKSPACE_BYTES = 1024 * 1024 * 1024; // 1 GiB
+
+/**
+ * Whether a backup should overwrite the previous manifest.
+ *
+ * An empty workspace is usually "the container restarted and nothing has been restored yet",
+ * not "the user deleted every file" — and writing the empty manifest then destroys the only
+ * copy of the work. It happened once, on a run whose restore had failed silently.
+ */
+export function shouldWriteManifest(
+  fileCount: number,
+  hasExistingManifest: boolean
+): boolean {
+  return fileCount > 0 || !hasExistingManifest;
+}
+
+/** `du -sb` output ("1234\t/workspace") → bytes; unparseable output reads as 0. */
+export function parseDuBytes(output: string): number {
+  const match = output.match(/(\d+)/);
+  return match ? Number(match[1]) : 0;
+}
+
+/** Thrown from `submit` when the workspace is too large to keep working in. */
+export class WorkspaceFullError extends Error {
+  constructor(readonly bytes: number) {
+    super(
+      `The workspace is using ${Math.round(bytes / 1024 / 1024)} MB of its ${Math.round(
+        MAX_WORKSPACE_BYTES / 1024 / 1024
+      )} MB. Delete files to continue.`
+    );
+    this.name = 'WorkspaceFullError';
+  }
+}

@@ -81,6 +81,7 @@ export interface SandboxStub {
   destroy(): Promise<void>;
   dispose(): Promise<void>;
   syncUp(sessionId: string): Promise<{ files: number; bytes: number }>;
+  workspaceBytes(sessionId: string): Promise<number>;
   syncDown(sessionId: string): Promise<{ files: number; bytes: number }>;
   removeBackup(sessionId: string): Promise<void>;
   rename(sessionId: string, from: string, to: string): Promise<void>;

@@ -112,3 +112,65 @@ test('removal is refused only for a conversation that is running', () => {
   // An unknown id is not "busy"; the host decides what a missing conversation means.
   assert.equal(removalRefusal(sessions, 'missing'), null);
 });
+
+test('an inline code path becomes a figure, and code stays code', async () => {
+  const MarkdownIt = (await import('markdown-it')).default;
+  const { inlineImagePath, inlineImagePreviews } =
+    await import('@/components/agent/binary');
+  const md = new MarkdownIt({ html: false, linkify: true, breaks: true });
+  const render = (text: string) => inlineImagePreviews(md.render(text), '7');
+
+  assert.equal(inlineImagePath('chart.png'), 'chart.png');
+  assert.equal(
+    inlineImagePath('/workspace/out/chart.png'),
+    '/workspace/out/chart.png'
+  );
+  assert.equal(inlineImagePath('notes.md'), null);
+  assert.equal(inlineImagePath('see chart.png'), null);
+  assert.equal(inlineImagePath('https://x.test/a.png'), null);
+
+  // A path that ends its paragraph becomes a captioned figure, linked to the full file.
+  const figure = render('**File:** `chart.png`');
+  assert.match(figure, /<figure class="agent-inline-figure">/);
+  assert.match(
+    figure,
+    /<a href="\/api\/agent\/sessions\/7\/files\?path=chart\.png"/
+  );
+  assert.match(figure, /<figcaption><code>chart\.png<\/code><\/figcaption>/);
+  // Decorative alt: the caption already carries the name.
+  assert.match(figure, /alt=""/);
+
+  // A fenced block is an example, not a reference.
+  assert.doesNotMatch(render('```\nchart.png\n```'), /agent-inline-figure/);
+  // Mid-sentence paths stay code: an image between two words breaks the line.
+  assert.doesNotMatch(render('Run `chart.png` now'), /agent-inline-figure/);
+  // Without a conversation there is no endpoint to point at.
+  assert.equal(
+    inlineImagePreviews('<p><code>chart.png</code></p>', undefined),
+    '<p><code>chart.png</code></p>'
+  );
+});
+
+test('a backup refuses to overwrite a good manifest with an empty one', async () => {
+  const {
+    shouldWriteManifest,
+    parseDuBytes,
+    MAX_WORKSPACE_BYTES,
+    WorkspaceFullError,
+  } = await import('@/core/agent-runtime/workspace-backup');
+
+  // The rule that once destroyed the only copy of a conversation's work.
+  assert.equal(shouldWriteManifest(0, true), false);
+  assert.equal(shouldWriteManifest(0, false), true);
+  assert.equal(shouldWriteManifest(3, true), true);
+  assert.equal(shouldWriteManifest(3, false), true);
+
+  // `du -sb` prints "<bytes>\t<path>"; anything unparseable reads as zero, not NaN.
+  assert.equal(parseDuBytes('12345\t/workspace\n'), 12345);
+  assert.equal(parseDuBytes(''), 0);
+  assert.equal(parseDuBytes('du: cannot access'), 0);
+
+  const error = new WorkspaceFullError(MAX_WORKSPACE_BYTES + 1024);
+  assert.equal(error.name, 'WorkspaceFullError');
+  assert.match(error.message, /Delete files to continue/);
+});

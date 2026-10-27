@@ -9,6 +9,7 @@ import {
 import { sessionGatewayFor } from '@/server/agent/session-gateway';
 import { logAgentError } from '@/server/agent/telemetry';
 
+import { WorkspaceFullError } from '@/core/agent-runtime/workspace-backup';
 import { getAuth } from '@/core/auth';
 import { recordEvent } from '@/modules/events/service';
 import { respData, respErr, respJson } from '@/lib/resp';
@@ -120,6 +121,18 @@ async function POST({
     });
   } catch (error) {
     logAgentError('submit.failed', error, { sessionId: params.id });
+    // A full workspace is a state the user can fix by deleting files, so it answers with a
+    // reason the UI can act on (like insufficient credits), not a generic failure.
+    if (error instanceof WorkspaceFullError) {
+      return respJson(
+        -1,
+        error.message,
+        { reason: 'workspace_full', bytes: error.bytes },
+        {
+          status: 413,
+        }
+      );
+    }
     return respErr(error instanceof Error ? error.message : 'Failed to submit');
   }
 }

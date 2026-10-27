@@ -3,6 +3,31 @@
 All notable changes to this deployment. Dates are the date of the deploy that
 carried the change.
 
+## [0.2.4] - 2026-10-27
+
+### Added
+
+- **A workspace that is too large says so.** The workspace is measured after every run
+  (`du -sb /workspace`, logged as `session.workspace_size`); past **1 GiB** the next prompt is
+  refused with `413 {reason: 'workspace_full', bytes}` instead of failing later as a random
+  command error. Nothing is deleted on the user's behalf.
+- **A drawn image in the answer.** A code span that ends its paragraph and names a workspace
+  image ("**File:** `chart.png`") renders a captioned figure linked to the full file. Fenced
+  blocks and mid-sentence paths stay code: an example is not a reference, and a picture
+  between two words breaks the line.
+
+### Fixed
+
+- **Reads and writes refuse symlinks.** Every component of the path is `lstat`-ed, so a link
+  anywhere in it is refused before the file is opened. Measured:
+  `alias.png -> swatch.png` → `symlink refused: alias.png`. The shell inside the container
+  still follows links; the guard covers the RPC paths, not `bash`.
+- **A tiny image no longer renders as a stray dot** (8×8 → at least 24×24, pixelated), and a
+  tall preview no longer inflates the line box of the sentence above it (block figure).
+- **The inline image cannot break a code block** — the rewrite skips `<pre>`.
+- **A restore report no longer counts a failed write** (previous entry), and an empty
+  workspace still never overwrites a good backup.
+
 ## [0.2.3] - 2026-10-27
 
 ### Added

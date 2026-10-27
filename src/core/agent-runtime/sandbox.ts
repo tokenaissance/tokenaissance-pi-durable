@@ -28,8 +28,12 @@ import { DurableObject } from 'cloudflare:workers';
 import type { SandboxEnv } from './env';
 import {
   collectWorkspace,
+  escapingType,
   joinPath,
   manifestKey,
+  parseDuBytes,
+  pathComponents,
+  shouldWriteManifest,
   skipDirectory,
   workspaceKey,
   type BackupFile,
@@ -321,10 +325,32 @@ export class Sandbox extends DurableObject<SandboxEnv> {
   }
 
   /** Read a file. Upstream answers with a plain `Response`: no ranges, no headers. */
+  /**
+   * Refuse to follow a symlink, at any depth.
+   *
+   * The workspace is the container's `/workspace`, and a symlink is the one way a path that
+   * looks inside it can read or overwrite something outside. `lstat` is used rather than
+   * `stat` for exactly that reason: `stat` follows the link and reports a harmless file.
+   */
+  private async assertNoSymlink(
+    sessionId: string,
+    path: string
+  ): Promise<void> {
+    for (const component of pathComponents(path)) {
+      const info = await this.files()
+        .lstat(this.workspacePath(sessionId, component))
+        .catch(() => null);
+      if (info && escapingType(String(info.type))) {
+        throw new Error(`symlink refused: ${component}`);
+      }
+    }
+  }
+
   async readFile(
     sessionId: string,
     path: string
   ): Promise<{ body: Uint8Array; size: number }> {
+    await this.assertNoSymlink(sessionId, path);
     const response = await this.files().readFile(
       this.workspacePath(sessionId, path)
     );
@@ -337,6 +363,7 @@ export class Sandbox extends DurableObject<SandboxEnv> {
     path: string,
     content: string | Uint8Array
   ): Promise<void> {
+    await this.assertNoSymlink(sessionId, path);
     const target = this.workspacePath(sessionId, path);
     // `Files.writeFile` requires the parent to exist; the tool path creates it itself and
     // the restore path did not, which failed on every file inside a directory.
@@ -354,6 +381,7 @@ export class Sandbox extends DurableObject<SandboxEnv> {
     sessionId: string,
     path: string
   ): Promise<{ type: string; size: number }> {
+    await this.assertNoSymlink(sessionId, path);
     const info = await this.files().stat(this.workspacePath(sessionId, path));
     return { type: String(info.type), size: Number(info.size) };
   }
@@ -440,7 +468,7 @@ export class Sandbox extends DurableObject<SandboxEnv> {
     skipped.push(...collected.skipped);
     const existingManifest =
       files.length === 0 ? await bucket.get(manifestKey(sessionId)) : null;
-    if (files.length === 0 && existingManifest) {
+    if (!shouldWriteManifest(files.length, Boolean(existingManifest))) {
       // An empty workspace is usually "the container restarted and nothing has been
       // restored yet", not "the user deleted every file". Writing this manifest would
       // destroy the only copy of the work — it happened once, on a run whose restore had
@@ -516,6 +544,17 @@ export class Sandbox extends DurableObject<SandboxEnv> {
       skipped,
       reason: restored > 0 ? 'restored' : 'restore-failed',
     };
+  }
+
+  /**
+   * Bytes the workspace occupies on the container's disk.
+   *
+   * Measured with `du`, not summed over `readFile`: the container can hold a 900 MB dataset
+   * that no read would touch, and the point is to notice it before the disk fills.
+   */
+  async workspaceBytes(sessionId: string): Promise<number> {
+    const result = await this.exec(sessionId, ['du', '-sb', '/workspace']);
+    return parseDuBytes(result.stdout);
   }
 
   /** Drop a conversation's backup; called when the conversation is removed. */

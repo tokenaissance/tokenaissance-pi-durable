@@ -33,6 +33,7 @@ interface SandboxProbeStub {
   syncDown(
     sessionId: string
   ): Promise<{ files: number; bytes: number; skipped: string[] }>;
+  workspaceBytes(sessionId: string): Promise<number>;
 }
 
 function sandboxFor(sessionId: string): SandboxProbeStub | null {
@@ -57,6 +58,10 @@ async function GET({ request }: { request: Request }) {
     requested === 'write' || requested === 'read' ? requested : undefined;
 
   try {
+    if (params.get('size') === '1') {
+      const bytes = await sandbox.workspaceBytes(sessionId);
+      return respData({ session: sessionId, bytes });
+    }
     const backup = params.get('backup');
     if (backup === 'up' || backup === 'down') {
       // Diagnostic: the backup path, with its own return value, so a silent no-op is

@@ -90,6 +90,16 @@ export { Sandbox } from './src/core/agent-runtime/sandbox';
 工作区就是容器的 `/workspace` 本身，没有 `<会话 id>` 子目录——一个容器只服务一个会话，
 没有"父目录"可逃逸，因此也不再需要挂载命名空间、路径归一或 shell 写法兼容。
 
+**工作区边界（实测）**：`read` / `read_image` / 预览 / `write` 走的 RPC 路径在解析路径后逐段
+`lstat`，任何一段是 symlink 就拒绝——实测 `alias.png -> swatch.png` 触发
+`symlink refused: alias.png`。**但 bash 里的 `cat link.txt` 仍会跟随**：guard 保护的是我们的
+RPC 通道，不是容器内的 shell。容器里没有用户凭据，只有镜像本身与该会话的工作区，这是可接受
+的残余面；要彻底关闭需要在镜像层做 mount 命名空间，不值得。
+
+**工作区容量**：每次 run 结束用 `du -sb /workspace` 记录体积（`session.workspace_size`），
+超过 **1 GiB** 时下一次提交返回 `413 {reason: 'workspace_full', bytes}`——不删文件，也不让
+失败表现为随机的命令错误。
+
 工作区的持久性由 R2 备份承担（`Sandbox.syncUp` / `syncDown`）：跑完拷出、下次提交前拷回，
 依赖/缓存目录不拷。容器磁盘仍是临时的，这是平台事实，不是我们的选择。
 
