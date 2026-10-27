@@ -24,3 +24,20 @@ Measured during the same run with a 130 ms DOM sampler:
 | `scrollTop` while content grows       | 0 (never follows)     | follows (27 → 292 → 598)         |
 | Commit-time scroll collapse           | 911 → 0               | none observed (`topResets: []`)  |
 | Reasoning disclosures per 5-step turn | 8                     | 1                                |
+
+## `agent-320.png`, `agent-414.png`, `agent-768.png`, `workspace-320.png`
+
+The same conversation surface and the workspace panel at the three widths the earlier
+screenshots did not cover (2026-10-27, dev, headless Chromium). Measured with a DOM
+probe rather than by eye:
+
+| Width | Horizontal overflow      | Composer              | Header  | Folder button | Workspace panel                           |
+| ----: | ------------------------ | --------------------- | ------- | ------------- | ----------------------------------------- |
+|   320 | none (`scrollWidth` 320) | present, 16 px inset  | present | 44 × 44       | 240 px wide, flush right, nothing clipped |
+|   414 | none (`scrollWidth` 414) | present, 16 px inset  | present | 44 × 44       | 311 px wide, flush right                  |
+|   768 | none (`scrollWidth` 768) | present, 280 px inset | present | 32 × 32       | 384 px wide, flush right                  |
+
+No element's bounding box crossed the viewport edge at any of the three widths (the probe
+lists every node whose `right` exceeded `innerWidth`; all three came back empty). The panel
+is 75 % of the viewport, which is its designed width — cramped at 320, and it scrolls
+vertically rather than growing wider.
