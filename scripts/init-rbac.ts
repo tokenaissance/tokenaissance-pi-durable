@@ -443,10 +443,15 @@ function seedRemote(database?: string) {
         `${quoteOrNull(role.description)}, ${quote(role.status)}, ${role.sort ?? 0});`
     );
     for (const permission of role.permissions) {
+      // Wildcards expand to the codes that exist, exactly like the local path
+      // does — `admin.users.*` is a prefix, not a permission row of its own.
+      const selector = permission.endsWith('.*')
+        ? `code LIKE ${quote(`${permission.slice(0, -2)}.%`)}`
+        : `code = ${quote(permission)}`;
       statements.push(
         `INSERT OR IGNORE INTO role_permission (id, role_id, permission_id) ` +
-          `SELECT ${quote(`rp:${role.name}:${permission}`)}, ${quote(`role:${role.name}`)}, id ` +
-          `FROM permission WHERE code = ${quote(permission)};`
+          `SELECT ${quote(`rp:${role.name}:`)} || code, ${quote(`role:${role.name}`)}, id ` +
+          `FROM permission WHERE ${selector};`
       );
     }
   }
