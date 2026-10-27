@@ -133,7 +133,7 @@ export async function handleVcsMcp(request: Request): Promise<Response> {
               ok: bridge.reachable && bridge.backend === 'up',
               worker: 'up',
               bridge,
-              auth_configured: Boolean(envConfigs.vcs_url),
+              auth_configured: bridge.configured,
               request_id: requestId,
             };
           }

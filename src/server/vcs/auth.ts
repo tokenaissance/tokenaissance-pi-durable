@@ -1,5 +1,3 @@
-import { envConfigs } from '@/config';
-
 import { callBridge, VcsError, type BridgeCallContext } from './bridge';
 
 export interface AuthCredential {
@@ -20,6 +18,10 @@ export interface AuthCredential {
  * service, cache the identity, and describe its expiry. The caller's credential
  * travels in the request body to the bridge and reaches the CLI through its
  * environment — never argv, never a URL.
+ *
+ * Note what is *not* here: the VCS address. The bridge sits beside the VCS and
+ * keeps that in its own environment, so this Worker never needs to know where
+ * the backend lives — only where the bridge is.
  */
 export async function requestAuthToken(
   credential: string,
@@ -27,17 +29,9 @@ export async function requestAuthToken(
 ): Promise<AuthCredential> {
   if (!credential)
     throw new VcsError('vcs_auth needs the caller bearer token', 401);
-  const remoteUrl = envConfigs.vcs_url;
-  if (!remoteUrl)
-    throw new VcsError('vcs_auth is not configured: set VCS_URL', 503);
-
   const result = await callBridge<AuthCredential>(
     'auth.token',
-    {
-      remoteUrl,
-      tokenType: envConfigs.vcs_token_type || 'lore',
-      credential,
-    },
+    { credential },
     ctx
   );
   if (!result?.token)

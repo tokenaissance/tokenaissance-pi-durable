@@ -37,10 +37,8 @@ export const envConfigs: Record<string, string> = {
   auth_secret: procEnv.AUTH_SECRET ?? '',
   auth_cookie_prefix: procEnv.AUTH_COOKIE_PREFIX ?? '',
 
-  // VCS authentication: the CLI in the bridge does the exchange, so these only
-  // say where the server is and which token type to log in with.
-  vcs_url: procEnv.VCS_URL ?? '',
-  vcs_token_type: procEnv.VCS_TOKEN_TYPE ?? 'lore',
+  // The VCS address lives on the bridge, which is the component that talks to
+  // it. This Worker only needs to know where the bridge is.
 
   // VCS bridge (server-only): the cluster-side process that owns the working copies
   vcs_bridge_url: procEnv.VCS_BRIDGE_URL ?? '',

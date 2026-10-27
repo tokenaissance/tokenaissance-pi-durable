@@ -106,13 +106,48 @@ without guessing which call it was.
 
 ## Configuration
 
-| var                | meaning                                                            |
-| ------------------ | ------------------------------------------------------------------ |
-| `VCS_BRIDGE_URL`   | public origin of the bridge, e.g. `https://vcs-bridge.example.com` |
-| `VCS_BRIDGE_TOKEN` | service token the bridge accepts                                   |
+Each side keeps only what it can see. The Worker talks to the bridge; the bridge
+talks to the VCS.
 
-Unset `VCS_URL` and `vcs_auth` answers `503 vcs_auth is not configured`, rather
-than failing somewhere inside the call.
+| var                | who reads it   | meaning                                                     |
+| ------------------ | -------------- | ----------------------------------------------------------- |
+| `VCS_BRIDGE_URL`   | **the Worker** | origin of the bridge, e.g. `https://vcs-bridge.example.com` |
+| `VCS_BRIDGE_TOKEN` | **the Worker** | service token the bridge accepts                            |
+| `VCS_URL`          | **the bridge** | the VCS server, passed to `lore auth login`                 |
+| `VCS_TOKEN_TYPE`   | **the bridge** | `--token-type` for that login (default `lore`)              |
+
+The Worker does **not** carry `VCS_URL`. It used to forward it, which meant two
+places had to agree on where the backend lives — and a dev Worker could point a
+prod bridge somewhere it did not belong. Now the address is configured once, in
+the environment of the component that uses it:
+
+```bash
+# on the bridge, next to the VCS
+lore auth login "$VCS_URL" --token-type "$VCS_TOKEN_TYPE"
+```
+
+The bridge reports the consequence in `/health` as `configured`; the Worker
+passes it through as `auth_configured` and never needs to know why it is false.
+With no `VCS_URL` the bridge answers `503 auth.token is not configured`, and
+`vcs_auth` relays that instead of failing somewhere inside the call.
+
+### `resource` has to match the endpoint
+
+RFC 9728 metadata is only useful if its `resource` is the identifier the client
+actually called. Ours comes from `app_url`, so the endpoint and the metadata
+must be served on the **same host**:
+
+```
+resource                = https://vcs.example.com
+endpoint                = https://vcs.example.com/api/mcp/vcs
+401 → resource_metadata = https://vcs.example.com/.well-known/oauth-protected-resource
+```
+
+The challenge is built from the request origin, so a Worker reachable on two
+hostnames (a `*.workers.dev` one and a custom domain) will describe itself as
+whichever host the client used while `resource` keeps naming `app_url`. That is
+harmless on the host that matches `app_url` and confusing on the other: point
+clients at the custom domain, or redirect the alias.
 
 ## Log correlation
 
