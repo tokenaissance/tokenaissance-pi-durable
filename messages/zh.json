@@ -1338,5 +1338,17 @@
   "settings.agent.workspace.too_large": "文件过大，无法下载",
   "settings.agent.workspace.back": "返回文件列表",
   "settings.agent.workspace.preview_file": "预览 {name}",
-  "settings.agent.workspace.preview_failed": "无法加载此图片。"
+  "settings.agent.workspace.preview_failed": "无法加载此图片。",
+  "settings": {
+    "account": {
+      "danger_title": "危险操作",
+      "danger_body": "删除账号会清除所有会话、它们的工作区文件以及积分记录，且无法恢复。",
+      "delete_button": "删除账号",
+      "deleting": "删除中…",
+      "confirm_title": "确认删除账号？",
+      "confirm_body": "所有会话、Agent 写过的文件以及账号本身都会被清除。此操作无法撤销。",
+      "confirm_action": "确认全部删除",
+      "cancel": "取消"
+    }
+  }
 }

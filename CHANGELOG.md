@@ -28,6 +28,12 @@ carried the change.
 
 ### Added
 
+- **An account can be deleted, and deleting it erases.** `DELETE /api/account` asks
+  the agent object to erase itself (every conversation's R2 prefix, then its own
+  storage — pi's tables included) and then deletes the database rows that name the
+  user. Until now the documented answer was a manual `delete from user`, which removed
+  sign-in and left every transcript behind. There is a "Danger zone" in settings that
+  calls it.
 - **`abort` writes an audit event.** `agent_run_aborted` existed in the event table with
   labels in both locales and had never been recorded; it now is, with `sessionId` and
   `aborted` (`false` means "asked to stop, nothing was running").

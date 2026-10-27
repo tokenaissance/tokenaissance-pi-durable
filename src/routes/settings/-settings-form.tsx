@@ -4,8 +4,9 @@ import { useMutation, useQueryClient } from '@tanstack/react-query';
 import { toast } from 'sonner';
 import { z } from 'zod';
 
-import { apiPatch } from '@/lib/api-client';
+import { apiDelete, apiPatch } from '@/lib/api-client';
 import { m } from '@/paraglide/messages.js';
+import { ConfirmDialog } from '@/components/confirm-dialog';
 import { TextField } from '@/components/form-field';
 import { ImageUploader, ImageUploaderValue } from '@/components/image-uploader';
 import { Button } from '@/components/ui/button';
@@ -125,5 +126,69 @@ export function SettingsForm({
         </CardFooter>
       </Card>
     </form>
+  );
+}
+
+/**
+ * Irreversible, so it is a section of its own with a typed confirmation rather
+ * than a button next to "Save". The endpoint erases the agent object first and the
+ * database rows second; this only reports what happened.
+ */
+export function DangerZone() {
+  const [open, setOpen] = useState(false);
+  const [pending, setPending] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+
+  const erase = async () => {
+    setPending(true);
+    setError(null);
+    try {
+      await apiDelete('/api/account');
+      // The cookie is cleared by the endpoint; a full navigation drops every cached
+      // query that belongs to the account that no longer exists.
+      window.location.href = '/';
+    } catch (caught) {
+      setError(caught instanceof Error ? caught.message : String(caught));
+      setPending(false);
+      setOpen(false);
+    }
+  };
+
+  return (
+    <Card className="border-destructive/40">
+      <CardHeader>
+        <CardTitle className="text-destructive">
+          {m['settings.account.danger_title']()}
+        </CardTitle>
+      </CardHeader>
+      <CardContent className="space-y-2 text-sm">
+        <p className="text-muted-foreground">
+          {m['settings.account.danger_body']()}
+        </p>
+        {error && <p className="text-destructive">{error}</p>}
+      </CardContent>
+      <CardFooter>
+        <Button
+          variant="destructive"
+          disabled={pending}
+          onClick={() => setOpen(true)}
+        >
+          {pending
+            ? m['settings.account.deleting']()
+            : m['settings.account.delete_button']()}
+        </Button>
+      </CardFooter>
+
+      <ConfirmDialog
+        open={open}
+        destructive
+        title={m['settings.account.confirm_title']()}
+        description={m['settings.account.confirm_body']()}
+        confirmLabel={m['settings.account.confirm_action']()}
+        cancelLabel={m['settings.account.cancel']()}
+        onCancel={() => setOpen(false)}
+        onConfirm={() => void erase()}
+      />
+    </Card>
   );
 }

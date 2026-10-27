@@ -30,19 +30,42 @@ and gone from the container's disk the moment the container is recycled.
 4. **Archive** — deleting a conversation removes it from the list and from the
    user's active count, which returns the cap slot.
 
-## What is still owed
+## Deleting one conversation, and deleting the account
 
-**Physical deletion.** Archiving keeps the rows (the host has no delete — see
-`docs/UPSTREAM.md`). The same holds for accounts: deleting the user in D1 removes
-sign-in, and the `session`/`account` rows with it, but the user's `AgentSession`
-object keeps its `pi_*` tables. Account deletion is a sign-in removal, not an
-erasure. So:
+**One conversation: archive, not erase.** The host has no delete for it (see
+`docs/UPSTREAM.md`), so `DELETE /api/agent/sessions/:id` marks the conversation
+deleted and deletes its R2 prefix; pi's rows stay. The retention window for a
+removed conversation's **transcript** is therefore **indefinite**.
+
+**The account: erased.** `DELETE /api/account` is the path that actually removes
+things, and it runs in this order:
+
+1. the agent object (`AgentSession.purge`) deletes every conversation's R2 prefix
+   and then clears its own storage — pi's nine tables, the `created:`/`deleted:`/
+   `usage:` keys, all of it. It refuses while a conversation is running.
+2. the database rows that name the user are deleted (`src/modules/account/service.ts`),
+   the `user` row last.
+
+The order is the point: the R2 prefixes are named from conversation ids that only
+the object knows, so wiping the database first would leave the files behind with
+nothing left to name them. A retried deletion still succeeds — `purge` treats an
+already-empty object as nothing to enumerate rather than failing, which matters
+because the step that can fail is the second one.
+
+Two things this does not reach:
+
+- a conversation's pi rows when only that conversation is removed (see above);
+- anything outside this deployment — Cloudflare Logs keep the request metadata for
+  the plan's retention period, and that is set in the dashboard.
+
+So:
 
 - the retention window for a _removed_ conversation's **transcript** is
   **indefinite** today;
-- a user who asks "delete my data" cannot be fully served by this deployment,
-  whether they mean one conversation or their whole account;
-- product copy must say "removed from your list", never "erased".
+- a user who asks to delete **one conversation** cannot be fully served: product copy
+  must say "removed from your list", never "erased";
+- a user who asks to delete their **account** can be: the account endpoint erases
+  the object and the rows, and that is the honest answer to "delete my data".
 
 **The workspace survives a restart, in R2.** The container disk is still ephemeral, but the
 workspace is copied to the `tokenaissance-workspaces` bucket after each run and copied back

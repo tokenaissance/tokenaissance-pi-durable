@@ -4,7 +4,7 @@ import { createFileRoute } from '@tanstack/react-router';
 import { apiGet } from '@/lib/api-client';
 import { m } from '@/paraglide/messages.js';
 
-import { SettingsForm } from './-settings-form';
+import { DangerZone, SettingsForm } from './-settings-form';
 
 function SettingsPage() {
   const { data: user } = useQuery({
@@ -32,7 +32,10 @@ function SettingsPage() {
   }
 
   return (
-    <SettingsForm name={user.name} email={user.email} image={user.image} />
+    <div className="space-y-6">
+      <SettingsForm name={user.name} email={user.email} image={user.image} />
+      <DangerZone />
+    </div>
   );
 }
 

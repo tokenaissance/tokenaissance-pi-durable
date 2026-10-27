@@ -36,7 +36,8 @@ RUN apt-get update \
     ripgrep \
   && rm -rf /var/lib/apt/lists/*
 
-# Per-session workspaces live here; the Sandbox DO creates /workspace/<sessionId>.
+# The workspace root. One container serves one conversation, so there is no
+# per-session subdirectory: the Sandbox DO pins every path inside /workspace.
 RUN mkdir -p /workspace
 WORKDIR /workspace
 

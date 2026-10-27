@@ -1338,5 +1338,17 @@
   "settings.agent.workspace.too_large": "Too large to download",
   "settings.agent.workspace.back": "Back to files",
   "settings.agent.workspace.preview_file": "Preview {name}",
-  "settings.agent.workspace.preview_failed": "This image could not be loaded."
+  "settings.agent.workspace.preview_failed": "This image could not be loaded.",
+  "settings": {
+    "account": {
+      "danger_title": "Danger zone",
+      "danger_body": "Deleting your account erases every conversation, its workspace files and your credits history. This cannot be undone.",
+      "delete_button": "Delete account",
+      "deleting": "Deleting…",
+      "confirm_title": "Delete your account?",
+      "confirm_body": "Every conversation, every file the agent wrote, and the account itself will be erased. This cannot be undone.",
+      "confirm_action": "Yes, delete everything",
+      "cancel": "Cancel"
+    }
+  }
 }

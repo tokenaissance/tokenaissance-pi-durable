@@ -46,6 +46,16 @@ export interface SessionGateway {
   remove(sessionId: string): Promise<boolean>;
 
   /**
+   * Erase everything this account's agent object holds.
+   *
+   * `remove` is an archive — it marks a conversation deleted and keeps the
+   * transcript. This is the other thing: it deletes each conversation's R2 prefix
+   * and then clears the object's storage, so pi's tables are gone rather than
+   * hidden. Refused (`false`) while a conversation is mid-run.
+   */
+  purge(): Promise<{ conversations: number } | false>;
+
+  /**
    * Create a new session
    */
   create(): Promise<{ id: string }>;

@@ -232,6 +232,63 @@ export class AgentSession extends DurableObject<Env> {
     return true;
   }
 
+  /**
+   * Erase this account's agent data.
+   *
+   * The host has no delete for a conversation, so `remove` archives. This does the
+   * other thing, and it is the only path that does: the R2 prefix of every
+   * conversation is deleted while the ids are still readable, then the object's
+   * storage is cleared — pi's nine tables, the `deleted:`/`created:`/`usage:` keys,
+   * everything. What is left is a Durable Object with an empty disk, which is what
+   * "delete my data" has to mean.
+   *
+   * Refused while a conversation is running: wiping storage under a live task would
+   * leave the model writing into a database that no longer exists.
+   */
+  async purge(): Promise<{ conversations: number } | false> {
+    let sessions: Awaited<ReturnType<typeof this.harness.sessions.list>>;
+    try {
+      sessions = await this.harness.sessions.list();
+    } catch (error) {
+      // A retried deletion: the first attempt already wiped this object, and the
+      // harness that is still open holds a handle to tables that no longer exist
+      // ("no such table: pi_conversations"). Nothing is left to enumerate — but the
+      // caller must still succeed, or an account deleted up to the database step
+      // can never be deleted from.
+      logAgent('session.purge_already_erased', {
+        reason: error instanceof Error ? error.message : String(error),
+      });
+      sessions = [];
+    }
+    if (sessions.some((info) => info.busy)) return false;
+
+    for (const info of sessions) {
+      // Before the wipe: after it the ids are unrecoverable.
+      await this.sandboxFor(info.id)
+        .removeBackup(this.workspaceName(info.id))
+        .catch((error: unknown) => {
+          logAgent('session.backup_remove_failed', {
+            sessionId: info.id,
+            reason: error instanceof Error ? error.message : String(error),
+          });
+        });
+      await this.sandboxFor(info.id)
+        .dispose()
+        .catch((error: unknown) => {
+          logAgent('session.sandbox_dispose_failed', {
+            sessionId: info.id,
+            reason: error instanceof Error ? error.message : String(error),
+          });
+        });
+    }
+
+    const conversations = sessions.length;
+    await (
+      this.ctx.storage as unknown as { deleteAll(): Promise<void> }
+    ).deleteAll();
+    return { conversations };
+  }
+
   /** The build this instance is running — see SessionGateway.runtime(). */
   async runtime(): Promise<{ version: string }> {
     return { version: this.env.CF_VERSION_METADATA?.id ?? 'unknown' };

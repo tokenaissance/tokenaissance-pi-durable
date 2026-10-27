@@ -650,7 +650,7 @@ Scenes (Excalidraw+ workspace, collection `1dcq2VwQqx1`):
 | 图片链路（已实测）                                      | `75FcBlBj7AM` | `read_image` → `ImageContent` → transcript；回答侧内联图（`figure`、围栏/句中不插图） |
 | UI 规则与验证地图（已实测）                             | `67nx026bNtf` | 三层验证：41 纯逻辑 / 8 运行时 / 9 容器检查；375×812 的 UI 规则与实测方法             |
 | 工作区持久化（已实测）                                  | `3FsnMDjxf8m` | run_end → R2 → syncDown；跳过规则、1 GiB 容量上限、symlink 守卫、移除删前缀           |
-| 工具目录与边界（已实测）                                | `8rRk4XUYadX` | all six tools, replay flags, caps, which side of the sandbox                          |
+| 工具目录与边界（已实测 + 一处仅单测）                   | `8rRk4XUYadX` | all six tools, replay flags, caps, which side of the sandbox；`read` 拒二进制只有单测 |
 | 权限与额度（已实测）                                    | `3O8fqO7Wx0k` | session ownership → tool boundary → credits/limits                                    |
 | 模型与调用（已实测）                                    | `6QlfZX81ZtT` | default model, modalities, gateway, token→credit                                      |
 | 接入层：配额 · 审计 · 输出流                            | `4XyKqUIjYSS` | quota, audit, output                                                                  |
