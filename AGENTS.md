@@ -648,7 +648,7 @@ Scenes (Excalidraw+ workspace, collection `1dcq2VwQqx1`):
 | 客户端连接状态机（SSE）                                 | `5FCpS5aaez7` | stream states                                                                         |
 | 任务状态机与 generation 相位                            | `68MraYsuLM0` | task lifecycle                                                                        |
 | 图片链路（已实测）                                      | `75FcBlBj7AM` | `read_image` → `ImageContent` → transcript；回答侧内联图（`figure`、围栏/句中不插图） |
-| UI 规则与验证地图（已实测）                             | `67nx026bNtf` | 规则 → 会变红的测试；375×812 的 UI 规则与实测方法                                     |
+| UI 规则与验证地图（已实测）                             | `67nx026bNtf` | 三层验证：41 纯逻辑 / 8 运行时 / 9 容器检查；375×812 的 UI 规则与实测方法             |
 | 工作区持久化（已实测）                                  | `3FsnMDjxf8m` | run_end → R2 → syncDown；跳过规则、1 GiB 容量上限、symlink 守卫、移除删前缀           |
 | 工具目录与边界（已实测）                                | `8rRk4XUYadX` | all six tools, replay flags, caps, which side of the sandbox                          |
 | 权限与额度（已实测）                                    | `3O8fqO7Wx0k` | session ownership → tool boundary → credits/limits                                    |

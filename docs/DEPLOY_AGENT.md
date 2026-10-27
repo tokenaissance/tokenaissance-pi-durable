@@ -47,20 +47,23 @@ Two constraints worth knowing:
 - **The compatibility date is 2026-08-22**, because the workerd bundled with the pool tops
   out there; production runs 2026-10-26.
 
-## The sandbox diagnostic (`/api/agent/sandbox-probe`)
+## Container checks live in `pnpm verify:sandbox`
 
-Signed-in only, and deliberately kept: it answers questions no other route can, without a
-model call (so no credits):
+`/api/agent/sandbox-probe` was removed. Everything it answered — one `exec` timed inside the
+Sandbox object, a cold start after `destroy()`, whether the container is running, the R2
+round trip, the workspace size — is now asserted by `pnpm verify:sandbox`, against a real
+container, on this machine and in CI (`Verify sandbox`).
 
-| Query                           | Answers                                                                                                   |
-| ------------------------------- | --------------------------------------------------------------------------------------------------------- |
-| `?session=<id>`                 | one `exec` timed inside the Sandbox object and end to end, plus whether the container was already running |
-| `?session=<id>&stop=1`          | the same after destroying the container — the cold-start number                                           |
-| `?session=<id>&status=1`        | whether the container is running, **without starting it**                                                 |
-| `?session=<id>&backup=up\|down` | runs the R2 sync and returns its own report (`files`, `bytes`, `skipped`, `reason`)                       |
+It boots `tests/sandbox-worker.ts` through `wrangler dev` with `wrangler.sandbox-test.jsonc`
+(Docker builds the image once) and checks, in order: `exec` writes into `/workspace` with
+`HOME` set there; `syncUp` copies it to R2; destroying the container leaves a fresh disk;
+`syncDown` restores the file and `cat` returns the same bytes; the workspace size is a
+positive number.
 
-It is a diagnostic, not a product surface: it exposes timings and the workspace backup's
-outcome for the caller's own account, and nothing else.
+The route was a diagnostic that only a signed-in user could reach, and once the container
+checks existed it was a product surface with no product purpose. `/api/agent/version` stays:
+it answers "is this Durable Object running the current build", which no test can answer for
+an object that already exists.
 
 ## Removing an account
 

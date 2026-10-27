@@ -5,6 +5,16 @@ carried the change.
 
 ## [0.2.4] - 2026-10-27
 
+### Removed
+
+- **`/api/agent/sandbox-probe`.** It existed because container behaviour could only be
+  checked by hand, and it was reachable by any signed-in user. `pnpm verify:sandbox` now
+  asserts the same things against a real container — `exec` and the `HOME` it sees, a cold
+  disk after `destroy()`, the R2 round trip, the workspace size — locally and in CI, so the
+  route was a diagnostic surface with no remaining purpose. `/api/agent/version` stays: it
+  answers whether a Durable Object is running the current build, which no test can answer for
+  an object that already exists.
+
 ### Added
 
 - **A workspace that is too large says so.** The workspace is measured after every run
