@@ -12,7 +12,8 @@
  *   3. destroying the container empties the disk (the platform's promise);
  *   4. syncDown brings the file back, byte for byte;
  *   5. stopping a run kills the command it started (no `ps` in the image: read /proc);
- *   6. the workspace has a measurable size.
+ *   6. `read` accepts the text files and refuses the binary ones, by type;
+ *   7. the workspace has a measurable size.
  *
  * Usage: pnpm verify:sandbox   (needs Docker; ~2 min the first time, for the image build)
  */
@@ -191,7 +192,65 @@ try {
     JSON.stringify(after)
   );
 
-  console.log('6. the workspace has a measurable size');
+  console.log('6. `read` decides by file type, not by hope');
+  // The matrix a user actually produces: text in two encodings, an empty file, a
+  // character split by the 8 KiB sniff boundary, and the binary formats a model is
+  // most likely to be pointed at. Written with python3 — it is in the image, and it
+  // writes exact bytes without shell quoting games.
+  const put = (name, body) =>
+    post('/exec', {
+      argv: ['python3', '-c', `open('/workspace/${name}','wb').write(${body})`],
+    });
+
+  await put('notes.txt', "b'alpha\\nbeta\\n'");
+  await put('zh.txt', "('\\u4e2d\\u6587\\n' * 2).encode('utf-8')");
+  await put('empty.txt', "b''");
+  // 8 KiB minus two ASCII bytes, then a 3-byte character that the cutoff splits.
+  await put(
+    'edge.txt',
+    "b'a' * (8192 - 2) + '\\u4e2d'.encode('utf-8') + b'\\n'"
+  );
+  await put('image.png', "bytes.fromhex('89504e470d0a1a0a0000000d49484452')");
+  await put('doc.pdf', "b'%PDF-1.4\\n%\\xe2\\xe3\\xcf\\xd3\\n1 0 obj<<>>'");
+  await put('bundle.zip', "bytes.fromhex('504b0304000011223344')");
+  await put('run.elf', "b'\\x7fELF\\x02\\x01\\x01\\x00'");
+  await put('data.gz', "bytes.fromhex('1f8b0800') + b'compressed'");
+
+  // [file, expected newline count when it is text, or null when it must be refused]
+  const reads = [
+    ['notes.txt', 2],
+    ['zh.txt', 2],
+    ['empty.txt', 0],
+    ['edge.txt', 1],
+    ['image.png', null],
+    ['doc.pdf', null],
+    ['bundle.zip', null],
+    ['run.elf', null],
+    ['data.gz', null],
+  ];
+
+  for (const [name, newlines] of reads) {
+    const result = await post('/read-lines', { path: name });
+    if (newlines === null) {
+      check(
+        `${name} is refused as binary`,
+        result.ok === false &&
+          result.code === 'invalid' &&
+          new RegExp(`${name}: binary file \\([1-9][0-9]* bytes\\)`).test(
+            String(result.error)
+          ),
+        JSON.stringify(result)
+      );
+    } else {
+      check(
+        `${name} reads as text`,
+        result.ok === true && result.newlines === newlines,
+        JSON.stringify(result)
+      );
+    }
+  }
+
+  console.log('7. the workspace has a measurable size');
   const size = await get('/size');
   check(
     'size is a positive number',

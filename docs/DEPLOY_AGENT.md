@@ -58,7 +58,10 @@ It boots `tests/sandbox-worker.ts` through `wrangler dev` with `wrangler.sandbox
 (Docker builds the image once) and checks, in order: `exec` writes into `/workspace` with
 `HOME` set there; `syncUp` copies it to R2; destroying the container leaves a fresh disk;
 `syncDown` restores the file and `cat` returns the same bytes; a `sleep` started through the
-Sandbox object is gone after `killAll` (the image has no `ps`, so it reads `/proc`); the workspace size is a
+Sandbox object is gone after `killAll` (the image has no `ps`, so it reads `/proc`); `read`
+accepts text in two encodings, an empty file and a file whose 8 KiB boundary splits a
+multi-byte character, and refuses png / pdf / zip / elf / gzip as `binary file (N bytes)`;
+the workspace size is a
 positive number.
 
 The route was a diagnostic that only a signed-in user could reach, and once the container

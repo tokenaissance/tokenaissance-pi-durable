@@ -6,6 +6,7 @@
 // results.
 import type { SandboxEnv } from '@/core/agent-runtime/env';
 import { Sandbox } from '@/core/agent-runtime/sandbox';
+import { ContainerExecutionEnv } from '@/core/agent-runtime/sandbox-env';
 
 export { Sandbox };
 
@@ -70,6 +71,44 @@ export default {
         }
         case '/abort':
           return json({ killed: await sandbox.killAll(session) });
+        // What `read` does to a file: open it as bytes, then scan lines. The judgement
+        // about binary content lives in ContainerExecutionEnv, so the check goes
+        // through that class rather than through the container directly.
+        case '/read-lines': {
+          const { path } = body as { path?: string };
+          const env = new ContainerExecutionEnv(
+            sandbox as unknown as ConstructorParameters<
+              typeof ContainerExecutionEnv
+            >[0],
+            session,
+            `sandbox:${session}`
+          );
+          const opened = await env.openBinaryReader(
+            path ?? 'notes/state.txt',
+            undefined,
+            {} as never
+          );
+          if (!opened.ok) {
+            return json({
+              ok: false,
+              code: opened.error.code,
+              error: opened.error.message,
+            });
+          }
+          const scanned = await opened.value.scanLines(
+            { startLine: 0 },
+            {} as never
+          );
+          await opened.value.close({} as never).catch(() => {});
+          if (!scanned.ok) {
+            return json({
+              ok: false,
+              code: scanned.error.code,
+              error: scanned.error.message,
+            });
+          }
+          return json({ ok: true, newlines: scanned.value.newlines });
+        }
         case '/stop': {
           await sandbox.destroy();
           return json({ stopped: true });
