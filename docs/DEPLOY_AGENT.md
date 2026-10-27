@@ -115,6 +115,13 @@ curl -s -H "Authorization: Bearer $CF_TOKEN" \
 The API has no upload; writing a key like this needs the S3 API with an R2 token, or a
 Worker. That is the reason the migration below is still outstanding rather than done.
 
+The list endpoint pages at 20 and says so (`result_info.is_truncated`), so follow the
+cursor — a single call looks like the bucket has exactly twenty objects, and an object
+that a prefix query finds can look "missing" from the unpaginated view.
+
+The bucket has no object-expiration rule; its only lifecycle rule aborts incomplete
+multipart uploads after 7 days, so a backup is never deleted by the platform.
+
 What the bucket held on 2026-10-27, read that way: 21 objects. Six prefixes in the
 current shape (`workspaces/<uuid>:7/…`), and four legacy ones — `workspaces/7/` and
 `workspaces/228/` with empty manifests, `workspaces/22/` with three small files from a

@@ -83,6 +83,10 @@ What that means in practice:
   they are rebuilt by the command that needs them and would dominate every sync;
 - one conversation keeps at most 50 MB, 10 MB per file; anything skipped is reported by the
   sync rather than dropped silently;
+- **nothing in the bucket expires on its own.** The only lifecycle rule is the default one
+  that aborts incomplete multipart uploads after 7 days; there is no object-expiration
+  rule. A backup lives until `removeBackup` or `purge` deletes it, which is why the
+  retention answer above is "indefinite" rather than "as long as the platform keeps it";
 - an empty workspace never overwrites an existing backup — that guard exists because it
   happened once, on a run whose restore had failed, and the only copy was gone;
 - removing a conversation deletes its backup prefix before the sandbox is disposed.
