@@ -1,0 +1,22 @@
+{
+  "$schema": "./node_modules/wrangler/config-schema.json",
+  "name": "tokenaissance-sandbox-verify",
+  "main": "tests/sandbox-worker.ts",
+  "compatibility_date": "2026-08-22",
+  "compatibility_flags": ["nodejs_compat"],
+  "containers": [
+    {
+      "class_name": "Sandbox",
+      "scheduling_policy": "durable_object",
+      "images": { "sandbox": { "dockerfile": "./sandbox/Dockerfile" } },
+    },
+  ],
+  "durable_objects": {
+    "bindings": [{ "name": "SANDBOX", "class_name": "Sandbox" }],
+  },
+  "migrations": [{ "tag": "v1", "new_sqlite_classes": ["Sandbox"] }],
+  "r2_buckets": [
+    { "binding": "BACKUPS", "bucket_name": "tokenaissance-workspaces-test" },
+  ],
+  "vars": { "AI_PROVIDER": "faux", "AUTH_SECRET": "test-secret" },
+}

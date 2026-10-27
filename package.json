@@ -36,7 +36,8 @@
     "credits:grant": "tsx scripts/with-env.ts tsx scripts/grant-credits.ts",
     "cf:deploy:dev": "node scripts/deploy.mjs dev",
     "cf:deploy:prod": "node scripts/deploy.mjs prod",
-    "test:workers": "vitest run --config vitest.config.ts"
+    "test:workers": "vitest run --config vitest.config.ts",
+    "verify:sandbox": "node scripts/verify-sandbox.mjs"
   },
   "lint-staged": {
     "*.{ts,tsx,js,jsx,mjs,cjs}": "prettier --write",

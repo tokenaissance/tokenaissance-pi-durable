@@ -1,0 +1,161 @@
+#!/usr/bin/env node
+/**
+ * Container paths, against a real container.
+ *
+ * `@cloudflare/vitest-pool-workers` runs workerd without Docker, so `ctx.container` is null
+ * there; `wrangler dev` does start one (Cloudflare documents local containers as supported,
+ * FUSE included). This script boots `tests/sandbox-worker.ts` — a Worker with no product
+ * surface — and asserts the four things only a container can answer:
+ *
+ *   1. exec writes a file in /workspace and runs with HOME set there;
+ *   2. syncUp copies it to R2 and reports the bytes;
+ *   3. destroying the container empties the disk (the platform's promise);
+ *   4. syncDown brings the file back, byte for byte.
+ *
+ * Usage: pnpm verify:sandbox   (needs Docker; ~2 min the first time, for the image build)
+ */
+import { spawn } from 'node:child_process';
+import { setTimeout as sleep } from 'node:timers/promises';
+
+const PORT = Number(process.env.SANDBOX_VERIFY_PORT ?? 8799);
+const BASE = `http://127.0.0.1:${PORT}`;
+const SESSION = 'verify';
+
+const post = async (path, body = {}) => {
+  const response = await fetch(`${BASE}${path}?session=${SESSION}`, {
+    method: 'POST',
+    headers: { 'content-type': 'application/json' },
+    body: JSON.stringify(body),
+  });
+  return response.json();
+};
+const get = async (path) =>
+  (await fetch(`${BASE}${path}?session=${SESSION}`)).json();
+
+const failures = [];
+const check = (label, condition, detail) => {
+  if (condition) {
+    console.log(`  ok   ${label}`);
+    return;
+  }
+  failures.push(label);
+  console.log(`  FAIL ${label}${detail ? ` — ${detail}` : ''}`);
+};
+
+const child = spawn(
+  'npx',
+  [
+    'wrangler',
+    'dev',
+    '--config',
+    'wrangler.sandbox-test.jsonc',
+    '--port',
+    String(PORT),
+    '--local',
+  ],
+  { stdio: ['ignore', 'pipe', 'pipe'], env: { ...process.env } }
+);
+child.stdout.on(
+  'data',
+  (chunk) => process.env.VERBOSE && process.stdout.write(chunk)
+);
+child.stderr.on(
+  'data',
+  (chunk) => process.env.VERBOSE && process.stderr.write(chunk)
+);
+
+const stop = () => {
+  try {
+    child.kill('SIGTERM');
+  } catch {}
+};
+
+try {
+  console.log(
+    `· booting wrangler dev on ${BASE} (docker builds the image once)`
+  );
+  let ready = false;
+  for (let i = 0; i < 180; i++) {
+    await sleep(2000);
+    try {
+      const response = await fetch(`${BASE}/health`);
+      if (response.ok) {
+        ready = true;
+        break;
+      }
+    } catch {}
+    if (child.exitCode !== null) break;
+  }
+  if (!ready) throw new Error('wrangler dev did not become ready');
+
+  console.log('1. exec writes into /workspace');
+  const write = await post('/exec', {
+    argv: [
+      'sh',
+      '-c',
+      "mkdir -p notes && printf 'kept' > notes/state.txt && echo $HOME && cat notes/state.txt",
+    ],
+  });
+  check(
+    'exec exits 0',
+    write.exitCode === 0,
+    JSON.stringify(write).slice(0, 200)
+  );
+  check(
+    'stdout carries the file content',
+    String(write.stdout).includes('kept'),
+    write.stdout
+  );
+  check(
+    'HOME is /workspace',
+    String(write.stdout).includes('/workspace'),
+    write.stdout
+  );
+
+  console.log('2. syncUp copies it to R2');
+  const up = await post('/sync-up');
+  check('at least one file copied', up.files >= 1, JSON.stringify(up));
+  check('bytes reported', up.bytes > 0, JSON.stringify(up));
+
+  console.log('3. destroying the container empties the disk');
+  await post('/stop');
+  const afterStop = await post('/exec', {
+    argv: ['sh', '-c', 'ls notes 2>&1 || true'],
+  });
+  check(
+    'the file is gone from the fresh disk',
+    !String(afterStop.stdout).includes('state.txt'),
+    afterStop.stdout
+  );
+
+  console.log('4. syncDown brings it back');
+  const down = await post('/sync-down');
+  check('restore reports the file', down.files >= 1, JSON.stringify(down));
+  const read = await post('/exec', {
+    argv: ['sh', '-c', 'cat notes/state.txt'],
+  });
+  check(
+    'content survives the round trip',
+    String(read.stdout).includes('kept'),
+    read.stdout
+  );
+
+  console.log('5. the workspace has a measurable size');
+  const size = await get('/size');
+  check(
+    'size is a positive number',
+    Number(size.bytes) > 0,
+    JSON.stringify(size)
+  );
+} catch (error) {
+  failures.push(error instanceof Error ? error.message : String(error));
+  console.error('· verification aborted:', error);
+} finally {
+  stop();
+}
+
+if (failures.length) {
+  console.error(`\n${failures.length} container check(s) failed`);
+  process.exit(1);
+}
+console.log('\nall container checks passed');
