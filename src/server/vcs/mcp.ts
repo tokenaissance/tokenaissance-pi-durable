@@ -6,26 +6,19 @@ import { envConfigs } from '@/config';
 
 import { authenticateAdmin } from '../admin/auth';
 import { AdminError } from '../admin/types';
-import {
-  bridgeHealth,
-  callBridge,
-  VcsError,
-  type BridgeCallContext,
-} from './bridge';
-import { exchangeToken } from './idp';
+import { requestAuthToken } from './auth';
+import { bridgeHealth, VcsError, type BridgeCallContext } from './bridge';
 import { challengeMissingToken } from './policy';
 
 /** Every tool names the permission it needs; the actor's RBAC roles decide. */
-const TOOL_PERMISSIONS = {
+const TOOL_PERMISSIONS: Record<string, string | null> = {
   // No permission: liveness reveals nothing, and a caller that cannot do
   // anything else still deserves an answer to "are you there?".
   vcs_health: null,
-  vcs_projects: 'vcs.read',
-  vcs_auth_info: 'vcs.read',
-  vcs_branch_create: 'vcs.write',
-  vcs_lock: 'vcs.write',
-  vcs_token: 'vcs.token',
-} as const;
+  // One authority, named after the one tool that grants anything: may this
+  // caller obtain a credential at all?
+  vcs_auth: 'vcs.auth',
+};
 
 type ToolName = keyof typeof TOOL_PERMISSIONS;
 
@@ -140,48 +133,17 @@ export async function handleVcsMcp(request: Request): Promise<Response> {
               ok: bridge.reachable && bridge.backend === 'up',
               worker: 'up',
               bridge,
-              idp_configured: Boolean(envConfigs.vcs_idp_token_endpoint),
+              auth_configured: Boolean(envConfigs.vcs_url),
               request_id: requestId,
             };
           }
         );
         register(
-          'vcs_projects',
-          'List the repositories this identity may reach.',
+          'vcs_auth',
+          'Authenticate the caller against the version-control service and return its identity token. The result is a credential: hand it to the client, never log it.',
           {},
-          () => callBridge('repository.list', {}, ctx)
+          () => requestAuthToken(subjectToken, ctx)
         );
-        register(
-          'vcs_branch_create',
-          'Create a branch in a working copy in the workspace.',
-          { dir: z.string(), name: z.string() },
-          ({ dir, name }) => callBridge('branch.create', { dir, name }, ctx)
-        );
-        register(
-          'vcs_lock',
-          'Acquire, release or inspect the lock on paths whose content cannot be merged.',
-          {
-            dir: z.string(),
-            action: z.enum(['acquire', 'release', 'status']),
-            paths: z.array(z.string()).default([]),
-          },
-          ({ dir, action, paths }) =>
-            callBridge(`lock.${action}`, { dir, paths }, ctx)
-        );
-        register(
-          'vcs_token',
-          'Exchange the caller token for a partition-scoped VCS token (RFC 8693). The result is a credential: hand it to the client, never log it.',
-          { partition: z.string().default(''), scope: z.string().optional() },
-          ({ partition, scope }) =>
-            exchangeToken(subjectToken, { partition, scope })
-        );
-        register(
-          'vcs_auth_info',
-          'Report which identity the backend is authenticated as.',
-          {},
-          () => callBridge('auth.info', {}, ctx)
-        );
-
         return server;
       },
       { maxRequestBodySize: 2_000_000 }

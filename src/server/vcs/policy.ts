@@ -2,22 +2,17 @@ import { envConfigs } from '@/config';
 
 /**
  * The authorities this endpoint understands. They double as the RBAC
- * permission codes (`vcs.read` …) and as the OAuth scopes advertised in the
+ * permission codes (`vcs.auth`) and as the OAuth scopes advertised in the
  * protected-resource metadata, so there is one vocabulary instead of two.
  */
 export const VCS_SCOPES = {
-  read: 'vcs.read',
-  write: 'vcs.write',
-  token: 'vcs.token',
+  /** The only authority this resource serves: authenticate and hand out a credential. */
+  auth: 'vcs.auth',
 } as const;
 
 export type VcsScope = (typeof VCS_SCOPES)[keyof typeof VCS_SCOPES];
 
-export const SUPPORTED_SCOPES: VcsScope[] = [
-  VCS_SCOPES.read,
-  VCS_SCOPES.write,
-  VCS_SCOPES.token,
-];
+export const SUPPORTED_SCOPES: VcsScope[] = [VCS_SCOPES.auth];
 
 /** The origin clients call; every URL in a challenge is built from it. */
 export function issuerOf(request: Request): string {
@@ -27,11 +22,8 @@ export function issuerOf(request: Request): string {
 
 /** Where tokens for this resource are issued (the IdP, not this Worker). */
 export function authorizationServerOf(): string {
-  return (
-    envConfigs.vcs_authorization_server?.replace(/\/$/, '') ||
-    envConfigs.vcs_idp_token_endpoint?.replace(/\/token$/, '') ||
-    ''
-  );
+  // The VCS owns its auth service, so there is no separate issuer to name.
+  return envConfigs.vcs_url?.replace(/\/$/, '') ?? '';
 }
 
 /**

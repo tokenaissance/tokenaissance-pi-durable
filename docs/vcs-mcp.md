@@ -8,6 +8,11 @@ cluster; this Worker never touches the repository itself.
 agent ──MCP/HTTPS──▶ Worker (/api/mcp/vcs) ──HTTPS + service token──▶ bridge ──CLI──▶ VCS
 ```
 
+## Diagrams
+
+- [Two-tool MCP and the auth-only bridge](https://app.excalidraw.com/s/9Zq6XgRe98z/Aklfx0M5OWv)
+- [auth flow: agent key → CLI login → identity token](https://app.excalidraw.com/s/9Zq6XgRe98z/7nN3cawESaK)
+
 ## Authentication and permissions
 
 The endpoint is machine-only: cookies never authorize it, and a caller must send
@@ -15,21 +20,57 @@ The endpoint is machine-only: cookies never authorize it, and a caller must send
 through the existing admin-key path, and the account's RBAC roles decide what the
 tools may do:
 
-| tool                | permission  |
-| ------------------- | ----------- |
-| `vcs_projects`      | `vcs.read`  |
-| `vcs_auth_info`     | `vcs.read`  |
-| `vcs_token`         | `vcs.token` |
-| `vcs_branch_create` | `vcs.write` |
-| `vcs_lock`          | `vcs.write` |
-| `vcs_health`        | _(none)_    |
+| tool         | permission |
+| ------------ | ---------- |
+| `vcs_auth`   | `vcs.auth` |
+| `vcs_health` | _(none)_   |
 
-`vcs_status` is deliberately absent: a working-tree status describes the
-_caller's_ checkout, which the server cannot see. The client answers it itself,
-with the scoped token it already has.
+Two tools, on purpose. This endpoint hands out a credential and answers whether
+it is alive; everything else — listing repositories, creating branches, taking
+locks, clone, commit, push — belongs to the client, which already has a working
+copy and a CLI.
 
-`vcs.write` is not implied by `vcs.read`: granting read does not let a client
-mutate a working copy. A wildcard role (`vcs.*`, or `*`) covers both.
+### Resetting a test environment
+
+`pnpm rbac:init` inserts what is missing and skips what exists — it never deletes.
+A database that still holds `vcs.read` / `vcs.write` / `vcs.token` therefore keeps
+those rows after a re-seed, and anyone granted the old code silently loses access
+because nothing checks it.
+
+Before a release there is no data worth carrying, so reset instead of migrating.
+The local database is `data/local.db` (see `DATABASE_URL` in `.env.example`):
+
+```bash
+rm -f data/local.db
+pnpm db:push                 # recreate the schema
+pnpm rbac:init               # seed the current codes
+# pnpm may refuse with ERR_PNPM_VERIFY_DEPS_BEFORE_RUN in this repo; the same
+# commands by hand are:
+#   npx drizzle-kit push --dialect=sqlite --schema=./src/config/db/schema.sqlite.ts --url=file:data/local.db --force
+#   node --import tsx scripts/init-rbac.ts
+```
+
+For D1 there is no file to delete; clear the seeded rows and re-seed:
+
+```bash
+pnpm dlx wrangler d1 execute pi-durable-db --remote \
+  --command "DELETE FROM role_permission; DELETE FROM permission; DELETE FROM role;"
+pnpm rbac:init
+```
+
+Verified on a throwaway database: seeding `vcs.token` and re-running `rbac:init`
+alone left **both** codes in place (`vcs.token`, `vcs.auth`); dropping the file
+first left only `vcs.auth` (41 permissions total).
+
+If an environment ever does hold data worth keeping, the alternative is a one-off
+`UPDATE permission SET code = 'vcs.auth' WHERE code = 'vcs.token'` plus deleting
+the two retired rows — it lived in `scripts/migrate-vcs-permissions.ts` at commit
+`e8c2d0f` before the pre-release cleanup.
+
+There is one authority, and it is named after the one tool that grants anything:
+`vcs.auth`. Earlier revisions had `vcs.read`, `vcs.write` and `vcs.token`, which
+described operations this endpoint no longer performs; granting them would hand
+out permissions nothing checks.
 
 A missing permission returns the tool result with `isError: true` rather than a
 silent empty answer, so the agent can tell "not allowed" from "nothing there".
@@ -70,8 +111,8 @@ without guessing which call it was.
 | `VCS_BRIDGE_URL`   | public origin of the bridge, e.g. `https://vcs-bridge.example.com` |
 | `VCS_BRIDGE_TOKEN` | service token the bridge accepts                                   |
 
-Unset either one and every tool returns `503 VCS bridge is not configured`,
-rather than failing somewhere inside the call.
+Unset `VCS_URL` and `vcs_auth` answers `503 vcs_auth is not configured`, rather
+than failing somewhere inside the call.
 
 ## Log correlation
 
@@ -92,20 +133,21 @@ knowing anything about accounts.
 wrong place for them; the client speaks to the VCS directly. What it needs for
 that is a credential, which `vcs_token` mints (below).
 
-## `vcs_token`: why a token exchange, and why here
+## `vcs_auth`: how the credential is obtained, and where
 
-The agent holds two different credentials in this flow, and the VCS accepts only
-one of them:
+The agent holds a credential for this application; the VCS accepts its own. The
+bridge bridges that gap with the VCS CLI, which already knows how to log in,
+cache the identity and report its expiry:
 
 ```
-agent ──Bearer A──▶ MCP Worker      A: "who I am to this application"
-agent ──Bearer B──▶ VCS :41337      B: "what I may read or write in partition X"
+agent ──Bearer A──▶ MCP Worker ──A in the body──▶ bridge ──LORE_TOKEN=A──▶ CLI
+                                                       CLI: auth login <VCS_URL>
+                                                       CLI: auth info --with-identity-token
+                   ◀── { token, user_id, expires_at, auth_url }
 ```
 
-`A` has this application as its audience, so the VCS rejects it. `B` must name
-the VCS as audience and, under Tier 2 authorisation, carry
-`resource=…/partitions/<id>`. Something has to trade one for the other, under
-control, which is what RFC 8693 defines:
+The caller's credential reaches the CLI through its **environment**, never argv,
+and the token the CLI cached is the only thing that travels back.
 
 ```
 POST https://idp.example.com/token

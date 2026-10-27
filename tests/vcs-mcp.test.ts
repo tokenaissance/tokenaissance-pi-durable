@@ -59,46 +59,27 @@ const bridge: Server = createServer(async (request, response) => {
     authorization: String(request.headers.authorization ?? ''),
   });
   response.writeHead(200, { 'content-type': 'application/json' });
+  if (body.op === 'auth.token') {
+    response.end(
+      JSON.stringify({
+        ok: true,
+        data: {
+          token: 'identity-token-from-cli',
+          token_type: 'Bearer',
+          user_id: 'writer@example.test',
+          resource: '',
+          expires_at: '2026-10-27T01:00:00.000Z',
+          auth_url: 'https://vcs.example.test',
+        },
+      })
+    );
+    return;
+  }
   response.end(
     JSON.stringify({
       ok: true,
       data: { echoed: body.op, repositories: ['wayfare', 'atlas'] },
     })
-  );
-});
-
-/** The fake IdP: only the RFC 8693 grant is accepted, and it echoes the resource. */
-interface IdpCall {
-  grantType: string;
-  subjectToken: string;
-  resource: string;
-  audience: string;
-}
-const idpCalls: IdpCall[] = [];
-const idp: Server = createServer(async (request, response) => {
-  const chunks: Buffer[] = [];
-  for await (const chunk of request) chunks.push(Buffer.from(chunk));
-  const form = new URLSearchParams(Buffer.concat(chunks).toString('utf8'));
-  idpCalls.push({
-    grantType: form.get('grant_type') ?? '',
-    subjectToken: form.get('subject_token') ?? '',
-    resource: form.get('resource') ?? '',
-    audience: form.get('audience') ?? '',
-  });
-  const ok =
-    form.get('grant_type') ===
-    'urn:ietf:params:oauth:grant-type:token-exchange';
-  response.writeHead(ok ? 200 : 400, { 'content-type': 'application/json' });
-  response.end(
-    JSON.stringify(
-      ok
-        ? {
-            access_token: `scoped:${form.get('resource')}`,
-            token_type: 'Bearer',
-            expires_in: 300,
-          }
-        : { error: 'unsupported_grant_type' }
-    )
   );
 });
 
@@ -110,13 +91,11 @@ const listen = (server: Server): Promise<number> =>
   );
 
 const bridgePort = await listen(bridge);
-const idpPort = await listen(idp);
 Object.assign(process.env, {
   VCS_BRIDGE_URL: `http://127.0.0.1:${bridgePort}`,
   VCS_BRIDGE_TOKEN: 'test-service-token',
-  VCS_IDP_TOKEN_ENDPOINT: `http://127.0.0.1:${idpPort}/token`,
-  VCS_RESOURCE_TEMPLATE: 'https://vcs.example.com/partitions/{id}',
-  VCS_AUDIENCE: 'vcs',
+  VCS_URL: 'https://vcs.example.test',
+  VCS_TOKEN_TYPE: 'lore',
 });
 
 const { db } = await import('../src/core/db');
@@ -141,11 +120,7 @@ const permission = (id: string, code: string) => ({
 before(async () => {
   await db()
     .insert(schema.permission)
-    .values([
-      permission('p-vcs-read', 'vcs.read'),
-      permission('p-vcs-write', 'vcs.write'),
-      permission('p-vcs-token', 'vcs.token'),
-    ]);
+    .values([permission('p-vcs-auth', 'vcs.auth')]);
   await db()
     .insert(schema.role)
     .values([
@@ -165,10 +140,8 @@ before(async () => {
   await db()
     .insert(schema.rolePermission)
     .values([
-      { id: 'rp-1', roleId: 'role-reader', permissionId: 'p-vcs-read' },
-      { id: 'rp-2', roleId: 'role-writer', permissionId: 'p-vcs-read' },
-      { id: 'rp-3', roleId: 'role-writer', permissionId: 'p-vcs-write' },
-      { id: 'rp-4', roleId: 'role-writer', permissionId: 'p-vcs-token' },
+      // The reader role gets nothing on purpose: health must answer anyway.
+      { id: 'rp-4', roleId: 'role-writer', permissionId: 'p-vcs-auth' },
     ]);
   // Agents are `user.type = 'api'` service accounts; their keys are
   // `apikey.type = 'admin'`, which is what authenticateAdmin accepts.
@@ -202,7 +175,6 @@ before(async () => {
 
 after(() => {
   bridge.close();
-  idp.close();
 });
 
 interface McpResult {
@@ -291,72 +263,23 @@ test('tools/list exposes the vcs surface', async () => {
   const names = (result.json.result.tools as { name: string }[]).map(
     (tool) => tool.name
   );
-  assert.deepEqual(names.sort(), [
-    'vcs_auth_info',
-    'vcs_branch_create',
-    'vcs_health',
-    'vcs_lock',
-    'vcs_projects',
-    'vcs_token',
-  ]);
+  assert.deepEqual(names.sort(), ['vcs_auth', 'vcs_health']);
 });
 
-test('a read tool reaches the bridge with a request id and the actor id', async () => {
+test('vcs_auth hands the caller credential to the bridge, which uses the CLI', async () => {
   bridgeCalls.length = 0;
-  const result = await callMcp(toolCall('vcs_projects', {}), readerKey);
+  const result = await callMcp(toolCall('vcs_auth', {}), writerKey);
   const payload = toolPayload(result);
-  assert.deepEqual(payload.repositories, ['wayfare', 'atlas']);
+  assert.equal(payload.token, 'identity-token-from-cli');
+  assert.equal(payload.user_id, 'writer@example.test');
+  assert.equal(payload.expires_at, '2026-10-27T01:00:00.000Z');
+
   const [call] = bridgeCalls;
-  assert.equal(call.op, 'repository.list');
-  assert.equal(call.authorization, 'Bearer test-service-token');
-  assert.equal(call.clientId, readerId);
-  assert.ok(call.requestId.length > 0);
-  // The request id the Worker answered with is the one the bridge logged.
-  assert.equal(result.headers.get('x-request-id'), call.requestId);
-});
-
-test('read alone does not allow a write', async () => {
-  const result = await callMcp(
-    toolCall('vcs_branch_create', { dir: 'wayfare', name: 'feature' }),
-    readerKey
-  );
-  assert.equal(result.json.result.isError, true);
-  assert.match(
-    result.json.result.content[0].text,
-    /missing permission vcs\.write/
-  );
-});
-
-test('a writer reaches the bridge for a write', async () => {
-  bridgeCalls.length = 0;
-  await callMcp(
-    toolCall('vcs_branch_create', { dir: 'wayfare', name: 'feature' }),
-    writerKey
-  );
-  assert.equal(bridgeCalls[0].op, 'branch.create');
-  assert.deepEqual(bridgeCalls[0].args, { dir: 'wayfare', name: 'feature' });
-});
-
-test('vcs_token exchanges the caller token for a scoped one', async () => {
-  idpCalls.length = 0;
-  const result = await callMcp(
-    toolCall('vcs_token', { partition: 'wayfare' }),
-    writerKey
-  );
-  const payload = toolPayload(result);
-  assert.equal(
-    payload.access_token,
-    'scoped:https://vcs.example.com/partitions/wayfare'
-  );
-  assert.equal(payload.expires_in, 300);
-  const [call] = idpCalls;
-  assert.equal(
-    call.grantType,
-    'urn:ietf:params:oauth:grant-type:token-exchange'
-  );
-  assert.equal(call.audience, 'vcs');
-  // The subject token is the caller's own key, and it only ever travels in the body.
-  assert.equal(call.subjectToken, writerKey);
+  assert.equal(call.op, 'auth.token');
+  // The caller's own credential travels in the body, not as the service token.
+  assert.equal(call.args.credential, writerKey);
+  assert.equal(call.args.tokenType, 'lore');
+  assert.ok(String(call.args.remoteUrl).startsWith('https://'));
 });
 
 test('vcs_health reports the bridge and the backend without any permission', async () => {
@@ -391,15 +314,11 @@ test('vcs_health reports an unreachable bridge instead of throwing', async () =>
   }
 });
 
-test('the protected-resource metadata names the scopes and the IdP', () => {
+test('the protected-resource metadata names the one scope and the VCS', () => {
   const metadata = protectedResourceMetadata('https://app.example.test');
   assert.equal(metadata.resource, 'https://app.example.test');
-  assert.deepEqual(metadata.scopes_supported.sort(), [
-    'vcs.read',
-    'vcs.token',
-    'vcs.write',
-  ]);
+  assert.deepEqual(metadata.scopes_supported, ['vcs.auth']);
   assert.deepEqual(metadata.authorization_servers, [
-    `http://127.0.0.1:${idpPort}`,
+    'https://vcs.example.test',
   ]);
 });
