@@ -22,8 +22,8 @@ scope for that design.
 
 ## Diagrams
 
-- [VCS auth: OAuth grants, one VCS](https://app.excalidraw.com/s/9Zq6XgRe98z/2xtvVyfiKBi)
-- [pi-durable MCP: user plane vs admin plane](https://app.excalidraw.com/s/9Zq6XgRe98z/3W7B2HXmTYX)
+- [VCS auth: OAuth grants, one VCS](https://app.excalidraw.com/s/9Zq6XgRe98z/3XFtTJmQeuH)
+- [pi-durable MCP: user OAuth plane vs admin plane](https://app.excalidraw.com/s/9Zq6XgRe98z/2HKKSdtltm)
 
 ## Authentication and permissions
 

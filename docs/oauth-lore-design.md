@@ -4,8 +4,8 @@
 > 范围：lore 控制面 + pi-durable user MCP（`/api/mcp/vcs`）。
 > 非范围：admin 平面（Agent API / `sa_admin_` agent key / admin panel automation）保持现状，本文不修改它。
 > 图（与本文逐节点对齐）：
-> - [VCS auth: OAuth grants, one VCS](https://app.excalidraw.com/s/9Zq6XgRe98z/2xtvVyfiKBi)
-> - [pi-durable MCP: user OAuth plane vs admin plane](https://app.excalidraw.com/s/9Zq6XgRe98z/3W7B2HXmTYX)
+> - [VCS auth: OAuth grants, one VCS](https://app.excalidraw.com/s/9Zq6XgRe98z/3XFtTJmQeuH)
+> - [pi-durable MCP: user OAuth plane vs admin plane](https://app.excalidraw.com/s/9Zq6XgRe98z/2HKKSdtltm)
 
 ## 1. 决策
 
@@ -49,7 +49,7 @@ token 分层（只覆盖 lore 路径）：
 
 ## 3. 架构图对齐
 
-### 3.1 Lore VCS（scene `2xtvVyfiKBi`）
+### 3.1 Lore VCS（scene `3XFtTJmQeuH`）
 
 ```
 Desktop harness ──PKCE──────────┐
@@ -72,7 +72,7 @@ CI / autonomous ─client creds───┘                                     
 
 边：`PKCE`、`device code`、`client credentials`、`access token`、`lore JWT`、`fragments`、`vcs_health`、`health_check`。
 
-### 3.2 pi-durable MCP（scene `3W7B2HXmTYX`）
+### 3.2 pi-durable MCP（scene `2HKKSdtltm`）
 
 ```
 User harness ──PKCE / device / creds──▶ OAuth AS ──user token (aud=mcp)──▶ mcp-vcs ──lore JWT──▶ Lore VCS
