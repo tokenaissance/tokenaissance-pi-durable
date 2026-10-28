@@ -14,8 +14,11 @@ agent ──MCP/HTTPS──▶ Worker (/api/mcp/vcs) ──signs RS256──▶ 
 ## Status
 
 This page documents the current B2 machine-only implementation (agent API key →
-`vcs_auth`). The target is OAuth-only, implemented directly with no agent-key
-migration: see [oauth-lore-design.md](oauth-lore-design.md).
+`vcs_auth`). The target is OAuth-only for the user MCP, implemented directly with
+no agent-key migration: see [oauth-lore-design.md](oauth-lore-design.md).
+
+The admin Agent API (agent keys, admin panel automation) is unchanged and out of
+scope for that design.
 
 ## Diagrams
 
