@@ -237,7 +237,7 @@ function PostsPage() {
             variant="ghost"
             size="icon"
             className="size-7"
-            aria-label="Edit post"
+            aria-label={m['admin.posts.edit_title']()}
             onClick={() => openEdit(p)}
           >
             <Pencil className="size-3" />
@@ -246,7 +246,7 @@ function PostsPage() {
             variant="ghost"
             size="icon"
             className="size-7"
-            aria-label="Delete post"
+            aria-label={m['admin.posts.delete_title']()}
             onClick={() => setDeletingPost(p)}
           >
             <Trash2 className="size-3" />

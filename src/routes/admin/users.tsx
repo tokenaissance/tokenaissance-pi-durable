@@ -381,7 +381,7 @@ function UsersPage() {
                 variant="ghost"
                 size="icon"
                 className="size-7"
-                aria-label="Open user actions"
+                aria-label={m['admin.users.open_actions']()}
               >
                 <MoreHorizontal className="size-4" />
               </Button>

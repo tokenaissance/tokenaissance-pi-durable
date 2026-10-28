@@ -15,15 +15,24 @@ export function Blog({ posts }: { posts: BlogPost[] }) {
   if (posts.length === 0) return null;
 
   return (
-    <section id="blog" className="px-4 py-24 sm:py-32">
+    <section id="blog" className="px-4 py-20 sm:py-28">
       <div className="mx-auto max-w-5xl">
-        <div className="mb-20 text-center">
-          <h2 className="font-serif text-4xl font-normal tracking-tight sm:text-5xl">
-            {m['landing.blog.title']()}
-          </h2>
-          <p className="text-muted-foreground mx-auto mt-5 max-w-lg">
-            {m['landing.blog.description']()}
-          </p>
+        <div className="mb-10 flex flex-col gap-4 sm:flex-row sm:items-end sm:justify-between">
+          <div className="max-w-2xl">
+            <h2 className="font-serif text-4xl font-normal tracking-tight sm:text-5xl">
+              {m['landing.blog.title']()}
+            </h2>
+            <p className="text-muted-foreground mt-4">
+              {m['landing.blog.description']()}
+            </p>
+          </div>
+          <Link
+            href="/blog"
+            className="text-muted-foreground hover:text-foreground inline-flex min-h-11 items-center gap-2 text-sm font-medium transition-colors sm:min-h-0"
+          >
+            {m['landing.blog.view_all']()}
+            <ArrowRight className="size-4" />
+          </Link>
         </div>
         <div className="grid gap-5 sm:grid-cols-2 lg:grid-cols-3">
           {posts.map((post) => (
@@ -39,15 +48,6 @@ export function Blog({ posts }: { posts: BlogPost[] }) {
               badge={post.sponsored ? m['blog.sponsored']() : undefined}
             />
           ))}
-        </div>
-        <div className="mt-10 text-center">
-          <Link
-            href="/blog"
-            className="text-muted-foreground hover:text-foreground inline-flex items-center gap-2 text-sm font-medium transition-colors"
-          >
-            {m['landing.blog.view_all']()}
-            <ArrowRight className="size-4" />
-          </Link>
         </div>
       </div>
     </section>

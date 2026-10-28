@@ -188,7 +188,7 @@ function PermissionsPage() {
             variant="ghost"
             size="icon"
             className="size-7"
-            aria-label="Edit permission"
+            aria-label={m['admin.permissions.edit_title']()}
             onClick={() => openEdit(p)}
           >
             <Pencil className="size-3" />
@@ -197,7 +197,7 @@ function PermissionsPage() {
             variant="ghost"
             size="icon"
             className="size-7"
-            aria-label="Delete permission"
+            aria-label={m['admin.permissions.delete_title']()}
             onClick={() => setDeletingPerm(p)}
           >
             <Trash2 className="size-3" />

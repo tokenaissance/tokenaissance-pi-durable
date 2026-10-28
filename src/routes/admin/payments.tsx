@@ -323,7 +323,7 @@ function PaymentsPage() {
             variant="ghost"
             size="icon"
             className="size-7"
-            aria-label="Edit order"
+            aria-label={m['admin.payments.edit']()}
             onClick={() => openEdit(o)}
           >
             <Pencil className="size-4" />

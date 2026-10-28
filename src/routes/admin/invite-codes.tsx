@@ -164,7 +164,7 @@ function InviteCodesPage() {
             variant="ghost"
             size="icon"
             className="size-6"
-            aria-label="Copy invite code"
+            aria-label={m['admin.invite_codes.copy']()}
             onClick={() => copyCode(r.code)}
           >
             <Copy className="size-3" />
@@ -216,7 +216,7 @@ function InviteCodesPage() {
           variant="ghost"
           size="icon"
           className="size-7"
-          aria-label="Delete invite code"
+          aria-label={m['admin.invite_codes.delete']()}
           onClick={() => setDeletingId(r.id)}
         >
           <Trash2 className="text-destructive size-4" />

@@ -227,7 +227,7 @@ function RolesPage() {
             variant="ghost"
             size="icon"
             className="size-7"
-            aria-label="Edit permissions"
+            aria-label={m['admin.roles.manage_permissions']()}
             onClick={() => openPermissions(r)}
           >
             <KeyRound className="size-3" />
@@ -236,7 +236,7 @@ function RolesPage() {
             variant="ghost"
             size="icon"
             className="size-7"
-            aria-label="Edit role"
+            aria-label={m['admin.roles.edit_title']()}
             onClick={() => openEdit(r)}
           >
             <Pencil className="size-3" />
@@ -245,7 +245,7 @@ function RolesPage() {
             variant="ghost"
             size="icon"
             className="size-7"
-            aria-label="Delete role"
+            aria-label={m['admin.roles.delete_title']()}
             onClick={() => setDeletingRole(r)}
           >
             <Trash2 className="size-3" />

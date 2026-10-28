@@ -279,7 +279,7 @@ function TicketsPage() {
           variant="ghost"
           size="icon"
           className="size-7"
-          aria-label="View ticket"
+          aria-label={m['settings.tickets.view']()}
           onClick={() => openDetail(r)}
         >
           <MessageSquare className="size-4" />

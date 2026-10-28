@@ -189,7 +189,7 @@ function CategoriesPage() {
             variant="ghost"
             size="icon"
             className="size-7"
-            aria-label="Edit category"
+            aria-label={m['admin.categories.edit_title']()}
             onClick={() => openEdit(c)}
           >
             <Pencil className="size-3" />
@@ -198,7 +198,7 @@ function CategoriesPage() {
             variant="ghost"
             size="icon"
             className="size-7"
-            aria-label="Delete category"
+            aria-label={m['admin.categories.delete_title']()}
             onClick={() => setDeletingCat(c)}
           >
             <Trash2 className="size-3" />

@@ -239,7 +239,7 @@ function BillingPage() {
                 variant="ghost"
                 size="icon"
                 className="size-7"
-                aria-label="Open actions"
+                aria-label={m['settings.billing.open_actions']()}
               >
                 <MoreHorizontal className="size-4" />
               </Button>
