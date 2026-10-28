@@ -17,7 +17,7 @@
  *
  * Usage: pnpm verify:sandbox   (needs Docker; ~2 min the first time, for the image build)
  */
-import { spawn } from 'node:child_process';
+import { spawn, spawnSync } from 'node:child_process';
 import { setTimeout as sleep } from 'node:timers/promises';
 
 const PORT = Number(process.env.SANDBOX_VERIFY_PORT ?? 8799);
@@ -45,6 +45,24 @@ const check = (label, condition, detail) => {
   console.log(`  FAIL ${label}${detail ? ` — ${detail}` : ''}`);
 };
 
+// A missing Docker daemon used to surface as "wrangler dev did not become ready"
+// after six minutes of waiting — the tool answered a question nobody asked. Ask
+// Docker first, and say what to do about it.
+const docker = spawnSync('docker', ['info', '--format', '{{.ServerVersion}}'], {
+  encoding: 'utf8',
+  timeout: 15_000,
+});
+if (docker.status !== 0 || !String(docker.stdout).trim()) {
+  const detail = String(docker.stderr || docker.error?.message || '').trim();
+  console.error('· no Docker daemon: the container checks need one.');
+  if (detail.split('\n')[0]) console.error(`  ${detail.split('\n')[0]}`);
+  console.error(
+    '  Start Docker Desktop or OrbStack and run this again. On CI the `Verify' +
+      ' sandbox` workflow asserts `docker info` first for the same reason.'
+  );
+  process.exit(1);
+}
+
 const child = spawn(
   'npx',
   [
@@ -65,14 +83,21 @@ const child = spawn(
     detached: true,
   }
 );
-child.stdout.on(
-  'data',
-  (chunk) => process.env.VERBOSE && process.stdout.write(chunk)
-);
-child.stderr.on(
-  'data',
-  (chunk) => process.env.VERBOSE && process.stderr.write(chunk)
-);
+// Keep the tail of wrangler's output whether or not VERBOSE is set: when boot
+// fails, its last lines are the diagnosis, and printing them beats a timeout.
+const tail = [];
+const remember = (chunk) => {
+  tail.push(String(chunk));
+  if (tail.length > 40) tail.shift();
+};
+child.stdout.on('data', (chunk) => {
+  remember(chunk);
+  if (process.env.VERBOSE) process.stdout.write(chunk);
+});
+child.stderr.on('data', (chunk) => {
+  remember(chunk);
+  if (process.env.VERBOSE) process.stderr.write(chunk);
+});
 
 const signalGroup = (signal) => {
   try {
@@ -109,7 +134,15 @@ try {
     } catch {}
     if (child.exitCode !== null) break;
   }
-  if (!ready) throw new Error('wrangler dev did not become ready');
+  if (!ready) {
+    const exited = child.exitCode;
+    const why = exited === null ? 'timed out' : `exited with ${exited}`;
+    const excerpt = tail.join('').trim().split('\n').slice(-12).join('\n');
+    throw new Error(
+      `wrangler dev did not become ready (${why})` +
+        (excerpt ? `\n--- wrangler output ---\n${excerpt}` : '')
+    );
+  }
 
   console.log('1. exec writes into /workspace');
   const write = await post('/exec', {
