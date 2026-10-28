@@ -51,14 +51,15 @@ function bearerToken(request: Request): string | null {
 }
 
 /**
- * The tool a JSON-RPC request calls, so the transport can enforce its scope
- * before the MCP layer turns every failure into a 200 JSON-RPC error. Batches
- * name at most one tool here; an unknown shape falls through to the handler.
+ * The strongest scope any JSON-RPC `tools/call` in the request needs. A batch
+ * may contain several calls; checking only the first would skip the edge gate
+ * for a later privileged tool.
  */
-async function requestedTool(request: Request): Promise<string | null> {
+async function requestedScope(request: Request): Promise<string | null> {
   try {
     const body = (await request.clone().json()) as unknown;
     const messages = Array.isArray(body) ? body : [body];
+    let required: string | null = null;
     for (const message of messages) {
       const call = message as {
         method?: string;
@@ -67,10 +68,12 @@ async function requestedTool(request: Request): Promise<string | null> {
       if (
         call?.method === 'tools/call' &&
         typeof call.params?.name === 'string'
-      )
-        return call.params.name;
+      ) {
+        const scope = TOOL_SCOPES[call.params.name] ?? null;
+        if (scope) required = scope;
+      }
     }
-    return null;
+    return required;
   } catch {
     return null;
   }
@@ -98,10 +101,10 @@ function errorResponse(error: unknown): Response {
 }
 
 /**
- * The MCP surface for version control, user plane. It is a thin edge: the
- * cluster's bridge runs the CLI, and this process authenticates the caller with
- * an OAuth access token (`aud=mcp`), checks the scope the tool needs, and gives
- * the call a request id both sides log.
+ * The MCP surface for version control, user plane. It is a thin edge: this
+ * process authenticates the caller with an OAuth access token (`aud=mcp`),
+ * checks the scope the tool needs, and gives the call a request id. The cluster
+ * bridge answers `vcs_health`.
  *
  * OAuth only: this endpoint never accepts an admin agent key. Admin automation
  * keeps authenticating the admin MCP, not this one.
@@ -133,7 +136,7 @@ export async function handleVcsMcp(request: Request): Promise<Response> {
     azp = claims.azp;
     scope = claims.scope ?? null;
 
-    requiredScope = TOOL_SCOPES[(await requestedTool(request)) ?? ''] ?? null;
+    requiredScope = await requestedScope(request);
     if (requiredScope && !hasScope(claims, requiredScope))
       throw new OAuthError(
         'insufficient_scope',
@@ -147,7 +150,7 @@ export async function handleVcsMcp(request: Request): Promise<Response> {
           { name: 'vcs', title: 'Version control', version: '1.0.0' },
           {
             instructions:
-              'Version control for this deployment. Paths are relative to the workspace the bridge owns; large transfers (clone, push) do not go through this server — ask for a scoped token with vcs_auth and use the client directly.',
+              'Version control for this deployment. Paths are relative to the workspace the VCS client owns; large transfers (clone, push) do not go through this server — ask for a scoped token with vcs_auth and use the client directly.',
           }
         );
 

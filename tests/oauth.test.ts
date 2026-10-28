@@ -464,6 +464,14 @@ test('exchangeForLore signs an aud=lore-service JWT with derived claims', async 
   );
 
   await assert.rejects(
+    exchangeForLore(deps, {
+      accessToken: tokens.access_token,
+      clientId: SECOND_DEVICE_CLIENT,
+    }),
+    { name: 'OAuthError', code: 'invalid_client' }
+  );
+
+  await assert.rejects(
     exchangeForLore(deps, { accessToken: readOnly.access_token }),
     { name: 'OAuthError', code: 'insufficient_scope' }
   );

@@ -3,12 +3,10 @@ import { envConfigs } from '@/config';
 import { VcsError } from './bridge';
 
 /**
- * The credential the VCS accepts.
+ * The VCS credential surface: issuer, JWKS and discovery.
  *
- * The Worker is the identity provider for version control: it authenticates the
- * agent (API key → RBAC), then signs a short-lived RS256 JWT that the VCS
- * verifies against the JWKS served at `/.well-known/jwks.json`. No credential
- * leaves for another process, and no service knows the agent's key.
+ * Access/lore JWT signing lives in `src/server/oauth/signing.ts`; this module
+ * only describes the issuer and publishes the keys the VCS fetches.
  */
 interface RsaJwk extends JsonWebKey {
   kid?: string;

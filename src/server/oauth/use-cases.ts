@@ -562,7 +562,13 @@ const LORE_EXCHANGE_SCOPES = new Set(['lore:read', 'lore:write', 'vcs.auth']);
 
 export async function exchangeForLore(
   deps: OAuthDeps,
-  input: { accessToken: string; scope?: string; requiredScope?: string }
+  input: {
+    accessToken: string;
+    scope?: string;
+    requiredScope?: string;
+    clientId?: string;
+    clientSecret?: string | null;
+  }
 ): Promise<{
   token: string;
   token_type: 'Bearer';
@@ -575,6 +581,19 @@ export async function exchangeForLore(
   if (!claims) throw new OAuthError('invalid_token', 401);
   if (claims.aud !== 'mcp')
     throw new OAuthError('invalid_token', 401, 'wrong audience');
+  if (input.clientId) {
+    const client = await authenticateClient(
+      deps,
+      input.clientId,
+      input.clientSecret
+    );
+    if (claims.azp !== client.clientId)
+      throw new OAuthError(
+        'invalid_client',
+        401,
+        'subject token was issued to another client'
+      );
+  }
   const subjectScopes = splitScopes(claims.scope);
   const needed =
     input.requiredScope ?? (input.scope ? undefined : 'lore:write');
@@ -592,7 +611,9 @@ export async function exchangeForLore(
         `requested scope ${scope} is not granted by the subject token`
       );
   }
-  const issued = requested.length > 0 ? requested : subjectScopes;
+  const issued = (requested.length > 0 ? requested : subjectScopes).filter(
+    (scope) => LORE_EXCHANGE_SCOPES.has(scope)
+  );
   if (issued.length === 0)
     throw new OAuthError('invalid_scope', 400, 'no scope to exchange');
   const scope = issued.join(' ');

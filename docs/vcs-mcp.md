@@ -27,11 +27,6 @@ works with ALPN `urc/0.2`; lore CLI 0.11/0.12 actually uses gRPC even for
 `lore://`. To expose the data plane, use a 443 gRPC ingress on a new host, or
 Spectrum/DNS-only for 41337.
 
-The protocol-level description below still documents the previous B2 machine-only
-flow (agent API key → `vcs_auth`); read it as the pre-OAuth reference for that
-path, not as the current user-plane contract. Design, and the files/endpoints
-that implement it: [oauth-lore-design.md](oauth-lore-design.md).
-
 **Admin Agent API: unchanged.** Agent keys (`sa_admin_…`) and better-auth admin
 sessions keep working exactly as before; admin automation stays out of scope for
 that design.
@@ -46,8 +41,10 @@ that design.
 
 ## Historical B2 reference (superseded)
 
-The following endpoint and permission description is the pre-OAuth B2 contract;
-it is kept for comparison, not as the current user-plane contract.
+The protocol-level description below still documents the previous B2 machine-only
+flow (agent API key → `vcs_auth`); read it as the pre-OAuth reference for that
+path, not as the current user-plane contract. Design, and the files/endpoints
+that implement it: [oauth-lore-design.md](oauth-lore-design.md).
 
 ### Authentication and permissions
 
@@ -120,7 +117,12 @@ caller that can do nothing else still deserves an answer to "are you there?".
 {
   "ok": true,
   "worker": "up",
-  "bridge": { "reachable": true, "backend": "up", "latencyMs": 3 },
+  "bridge": {
+    "reachable": true,
+    "configured": true,
+    "backend": "up",
+    "latencyMs": 3
+  },
   "auth_configured": true,
   "request_id": "…"
 }
@@ -271,7 +273,7 @@ The lore JWT carries the claims the VCS authorizes on:
 | `permissions`  | derived from scope (`lore:read` → read; `lore:write` → read+write) |
 | `root_domains` | `VCS_JWT_ROOT_DOMAINS`, split on commas                            |
 | `env`          | the deployment environment                                         |
-| `act`          | optional delegation, preserved from the subject token              |
+| `act`          | reserved; preserved if present; no current grant sets it           |
 
 The VCS finds the public half at `/.well-known/jwks.json` and the issuer
 document at `/.well-known/openid-configuration`. Both are public: they contain
@@ -306,7 +308,7 @@ token to a host the issuer did not name, so a token without it cannot
 authenticate a clone or push. List every host agents dial — the public one and,
 inside the cluster, the service name (`lore`).
 
-### Why the Worker signs
+### Why the Worker signs (historical B2 note)
 
 An earlier revision forwarded the caller's credential to a cluster bridge that
 ran the VCS CLI (`lore auth login`). That could not work: the admin agent key is

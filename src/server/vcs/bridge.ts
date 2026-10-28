@@ -62,7 +62,7 @@ export async function callBridge<T>(
 
 export interface BridgeHealth {
   reachable: boolean;
-  /** Whether the bridge can trade a credential at all (CLI + VCS URL). */
+  /** Whether the bridge can answer health (its VCS URL is configured). */
   configured: boolean;
   backend: string;
   latencyMs: number | null;

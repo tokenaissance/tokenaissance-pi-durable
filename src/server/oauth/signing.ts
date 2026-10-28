@@ -189,8 +189,8 @@ export async function verifyAccessToken(
       typ?: string;
       kid?: string;
     };
-    if (header.alg !== undefined && header.alg !== 'RS256') return null;
-    if (header.typ !== undefined && header.typ !== 'JWT') return null;
+    if (header.alg !== 'RS256') return null;
+    if (header.typ !== 'JWT') return null;
     const payload = JSON.parse(fromB64url(parts[1])) as TokenClaims;
     const keys = vcsOwnJwks().keys;
     const candidates = header.kid

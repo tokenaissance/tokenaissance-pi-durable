@@ -1,6 +1,6 @@
 # Lore VCS 授权：OAuth-only（user 面）；admin Agent API 保持不变
 
-> 状态：设计定稿，直接实现；只为 lore 的用户侧设计 OAuth，**不设计 agent-key 迁移期**。
+> 状态：已实现（user 面）；只为 lore 的用户侧设计 OAuth，**不设计 agent-key 迁移期**。
 > 范围：lore 控制面 + pi-durable user MCP（`/api/mcp/vcs`）。
 > 非范围：admin 平面（Agent API / `sa_admin_` agent key / admin panel automation）保持现状，本文不修改它。
 > 图（与本文逐节点对齐）：
@@ -37,7 +37,7 @@
    - 桌面 harness（DSH / Codex / Claude Code）：Authorization Code + PKCE，loopback 回调。
    - 云端 agent（有人拥有）：Device Authorization Grant（RFC 8628）。
    - CI / 自治 agent：Client Credentials（`private_key_jwt` 暂未实现）。
-4. `vcs_auth` 只做 **RFC 8693 token exchange**：`aud=mcp` 的 access token → `aud=lore-service` 的 lore JWT，保留 `sub`，可选 `act`。
+4. `vcs_auth` 只做 **RFC 8693 token exchange**：`aud=mcp` 的 access token → `aud=lore-service` 的 lore JWT，保留 `sub`；`act` 仅保留已存在的值。
 5. **user 面是 OAuth；admin 面保持现有模型**：人类管理员用 better-auth session，automation agent 用 `sa_admin_` agent key 调 admin MCP（再由它调 Admin API）。admin OAuth 不是本次改动。
 
 ### 为什么
@@ -55,13 +55,13 @@ admin 平面不需要跟着变：它本来就是机器/管理员的自动化入�
 
 ## 2. 角色、grant、token
 
-| 客户端                  | 场景                   | 凭证 / Grant              | token 的 `sub`  | `aud`                  |
-| ----------------------- | ---------------------- | ------------------------- | --------------- | ---------------------- |
-| 桌面 harness            | 交互，有浏览器         | Authorization Code + PKCE | 用户            | `mcp` → `lore-service` |
-| 云端 agent（delegated） | 非交互，用户可批准一次 | Device Code               | 用户（+ `act`） | `mcp` → `lore-service` |
-| CI / 自治 agent         | 无人值守               | Client Credentials        | 服务账号        | `mcp` → `lore-service` |
-| admin 人类              | 管理面板               | better-auth session       | 管理员          | —（不经过 lore）       |
-| admin automation        | 管理面板自动化         | `sa_admin_` agent key     | agent 账号      | —（不经过 lore）       |
+| 客户端                  | 场景                   | 凭证 / Grant              | token 的 `sub` | `aud`                  |
+| ----------------------- | ---------------------- | ------------------------- | -------------- | ---------------------- |
+| 桌面 harness            | 交互，有浏览器         | Authorization Code + PKCE | 用户           | `mcp` → `lore-service` |
+| 云端 agent（delegated） | 非交互，用户可批准一次 | Device Code               | 用户           | `mcp` → `lore-service` |
+| CI / 自治 agent         | 无人值守               | Client Credentials        | 服务账号       | `mcp` → `lore-service` |
+| admin 人类              | 管理面板               | better-auth session       | 管理员         | —（不经过 lore）       |
+| admin automation        | 管理面板自动化         | `sa_admin_` agent key     | agent 账号     | —（不经过 lore）       |
 
 token 分层（只覆盖 lore 路径）：
 
@@ -146,7 +146,7 @@ adapters (HTTP / MCP / CLI) ──▶ use-cases ──▶ entities
 
 ### 4.3 代码落位（stack mapping）
 
-| 层            | 路径（现状 → 目标）                                                        |
+| 层            | 路径（实现位置）                                                           |
 | ------------- | -------------------------------------------------------------------------- |
 | Entities      | `src/server/oauth/domain.ts`                                               |
 | Use Cases     | `src/server/oauth/use-cases.ts`                                            |
@@ -273,7 +273,7 @@ export async function issueAccessToken(
 
 1. 校验签名、`aud`、`scope`、`exp`。
 2. RFC 8693 `token-exchange`：`subject_token` + 请求 scope；服务端按 subject ∩ requested 降权，audience 固定 `lore-service`。
-3. 返回 lore JWT：保留 `sub`，`permissions` 由 scope 映射（`lore:read` → `read`，`lore:write` → `read` + `write`），写 `root_domains`、`env`，可选 `act`。
+3. 返回 lore JWT：保留 `sub`，`permissions` 由 scope 映射（`lore:read` → `read`，`lore:write` → `read` + `write`），写 `root_domains`、`env`；`act` 仅保留已存在的值。
 4. 客户端拿 lore JWT 直连 lore；lore 用 JWKS 验签。公共数据面当前被 Cloudflare 的 41337 路由挡住，见 §0 caveat；集群内通过，外部需 443 gRPC 或 Spectrum/DNS-only。
 
 ### 7.5 Admin（保持现状）
@@ -284,20 +284,20 @@ export async function issueAccessToken(
 
 ## 8. Token claims
 
-| claim          | user token (`aud=mcp`) | lore JWT (`aud=lore-service`)      |
-| -------------- | ---------------------- | ---------------------------------- |
-| `iss`          | Worker origin          | 同                                 |
-| `aud`          | `mcp`                  | `lore-service`                     |
-| `sub`          | user / service account | 保留                               |
-| `azp`          | client_id              | 保留                               |
-| `act`          | 可选（委托的 agent）   | 可选                               |
-| `scope`        | `lore:read lore:write` | copied from access token           |
-| `permissions`  | —                      | `["read","write"]`                 |
-| `root_domains` | —                      | `["lore","vcs.tokenaissance.com"]` |
-| `env`          | dev/prod               | 同                                 |
-| `iat`          | issued at              | issued at                          |
-| `exp`          | 300s                   | 300s                               |
-| `jti`          | random replay id       | random replay id                   |
+| claim          | user token (`aud=mcp`)  | lore JWT (`aud=lore-service`)      |
+| -------------- | ----------------------- | ---------------------------------- |
+| `iss`          | Worker origin           | 同                                 |
+| `aud`          | `mcp`                   | `lore-service`                     |
+| `sub`          | user / service account  | 保留                               |
+| `azp`          | client_id               | 保留                               |
+| `act`          | 保留；当前无 grant 设置 | 保留；当前无 grant 设置            |
+| `scope`        | `lore:read lore:write`  | copied from access token           |
+| `permissions`  | —                       | `["read","write"]`                 |
+| `root_domains` | —                       | `["lore","vcs.tokenaissance.com"]` |
+| `env`          | dev/prod                | 同                                 |
+| `iat`          | issued at               | issued at                          |
+| `exp`          | 300s                    | 300s                               |
+| `jti`          | random replay id        | random replay id                   |
 
 图：[JWT claims (OAuth implemented)](https://app.excalidraw.com/s/9Zq6XgRe98z/AvCuGxXPn1P) —— 上图是 11 个 box（exp·iat 合并），jti 见底部 note；下面 12 个 claim 与检查方对应。
 
@@ -306,9 +306,9 @@ admin 平面不使用 OAuth token；agent key / session 由既有机制校验。
 ## 9. 安全
 
 - PKCE S256，`redirect_uri` 精确匹配，`state` 原样透传给客户端校验；code 一次性、短 TTL。
-- device code 按 5s interval 限速并返回 `slow_down`、`user_code` 一次性/过期；`verification_uri` 生产必须 HTTPS。
+- device code 按 5s interval 限速并返回 `slow_down`、`user_code` 一次性/过期；`verification_uri` 的 HTTPS 是部署要求，代码不强制 scheme。
 - refresh token 哈希存储、轮换、可撤销；重放检测。
-- confidential client 用 secret；`private_key_jwt` 字段保留但尚未实现。public client 只允许 PKCE。
+- confidential client 用 secret；`private_key_jwt` 字段保留但尚未实现。public client 无 secret：authorization_code 用 PKCE，device_code 用 device flow。
 - audience 隔离：`mcp` / `lore-service` 互不通用；admin 凭证不进入 lore。
 - scope 最小化；consent 页面展示 client 与 scope。
 - token 不进日志/argv；`LORE_IDENTITY_TOKEN` 只走环境变量。
@@ -341,7 +341,7 @@ admin 平面不使用 OAuth token；agent key / session 由既有机制校验。
 
 | 层级 | 文档                                                                             | 责任             |
 | ---- | -------------------------------------------------------------------------------- | ---------------- |
-| L1   | 本文 + 两张 Excalidraw                                                           | 架构、边界、决策 |
+| L1   | 本文 + 三张 Excalidraw                                                           | 架构、边界、决策 |
 | L2   | `docs/vcs-mcp.md`（user adapter）、`docs/admin-agent.md`（admin 平面，保持现状） | 端点/工具/字段   |
 | L3   | 代码 JSDoc、schema migration 名、ADR 注释                                        | 实现细节         |
 

@@ -197,6 +197,8 @@ export async function handleOAuthToken(request: Request): Promise<Response> {
         );
       const exchanged = await exchangeForLore(deps, {
         accessToken: subjectToken,
+        clientId: required(params, 'client_id'),
+        clientSecret: params.client_secret || null,
         scope: params.scope || undefined,
       });
       const expiresIn = Math.max(
