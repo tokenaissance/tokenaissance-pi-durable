@@ -103,8 +103,8 @@ function errorResponse(error: unknown): Response {
 /**
  * The MCP surface for version control, user plane. It is a thin edge: this
  * process authenticates the caller with an OAuth access token (`aud=mcp`),
- * checks the scope the tool needs, and gives the call a request id. The cluster
- * bridge answers `vcs_health`.
+ * checks the scope the tool needs, and gives the call a request id. The
+ * cluster `vcs-authz` edge answers `vcs_health`.
  *
  * OAuth only: this endpoint never accepts an admin agent key. Admin automation
  * keeps authenticating the admin MCP, not this one.
@@ -195,7 +195,7 @@ export async function handleVcsMcp(request: Request): Promise<Response> {
 
         register(
           'vcs_health',
-          'Report whether this endpoint, the bridge and the VCS are alive. Cheap: no repository access, no scope needed.',
+          'Report whether this endpoint, vcs-authz and the VCS are alive. Cheap: no repository access, no scope needed.',
           {},
           async () => {
             const authz = await authzHealth();
@@ -245,7 +245,7 @@ export async function handleVcsMcp(request: Request): Promise<Response> {
     response.headers.set('x-request-id', requestId);
     return response;
   } finally {
-    // One JSON line per call, with the id the bridge logs too.
+    // One JSON line per call, with the id the Worker logs too.
     console.log(
       JSON.stringify({
         svc: 'edge',
