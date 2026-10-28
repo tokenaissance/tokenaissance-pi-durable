@@ -28,7 +28,7 @@ subdomain. Ordinary Cloudflare proxying does not forward 41337.
 4. Add the host to the Worker:
 
    ```bash
-   printf 'lore,vcs.tokenaissance.com,vcs-grpc.tokenaissance.com' \
+   printf 'vcs-grpc.tokenaissance.com' \
      | npx wrangler secret put VCS_JWT_ROOT_DOMAINS --name tokenaissance-pi-durable-dev
    ```
 
