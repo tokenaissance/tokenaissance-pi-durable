@@ -4,8 +4,8 @@
 > 范围：lore 控制面 + pi-durable user MCP（`/api/mcp/vcs`）。
 > 非范围：admin 平面（Agent API / `sa_admin_` agent key / admin panel automation）保持现状，本文不修改它。
 > 图（与本文逐节点对齐）：
-> - [VCS auth: OAuth grants, one VCS](https://app.excalidraw.com/s/9Zq6XgRe98z/3XFtTJmQeuH)
-> - [pi-durable MCP: user OAuth plane vs admin plane](https://app.excalidraw.com/s/9Zq6XgRe98z/2HKKSdtltm)
+> - [VCS auth (target): OAuth grants, one VCS](https://app.excalidraw.com/s/9Zq6XgRe98z/3XFtTJmQeuH)
+> - [pi-durable MCP (target user / current admin)](https://app.excalidraw.com/s/9Zq6XgRe98z/2HKKSdtltm)
 > - [JWT claims (OAuth target): user token + lore JWT](https://app.excalidraw.com/s/9Zq6XgRe98z/AvCuGxXPn1P)
 
 ## 1. 决策
