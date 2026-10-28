@@ -59,6 +59,29 @@ def call(method, path, body=None, timeout=90):
             return error.code, raw
 
 
+def fetch_raw(path, timeout=90):
+    """GET a response as bytes plus headers, for the file routes.
+
+    `call` decodes JSON and drops the headers; a preview and a download are
+    judged on content-type, content-disposition and the byte count.
+    """
+    req = urllib.request.Request(f"{BASE}{path}", method="GET")
+    req.add_header(
+        "user-agent",
+        "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 "
+        "(KHTML, like Gecko) Chrome/126.0 Safari/537.36",
+    )
+    if COOKIE:
+        req.add_header("cookie", "; ".join(f"{k}={v}" for k, v in COOKIE.items()))
+    try:
+        with urllib.request.urlopen(req, timeout=timeout) as res:
+            # `HTTPMessage` keys keep the server's casing; lower-case them so the
+            # assertions can say `content-type` and not guess.
+            return res.status, {k.lower(): v for k, v in res.headers.items()}, res.read()
+    except urllib.error.HTTPError as error:
+        return error.code, {k.lower(): v for k, v in error.headers.items()}, error.read()
+
+
 def step(name, ok, evidence):
     results.append((name, ok, evidence))
     print(f"{'PASS' if ok else 'FAIL'}  {name}  |  {evidence}")
@@ -110,11 +133,6 @@ status, body = call("POST", f"/api/agent/sessions/{session_id}/messages",
 step("submit accepted", status == 202 and body.get("data", {}).get("accepted") is True,
      f"{status} {json.dumps((body or {}).get('data') if isinstance(body, dict) else body)[:80]}")
 
-# 5. quota: a second submit within the window is refused by the object
-status, body = call("POST", f"/api/agent/sessions/{session_id}/messages",
-                    {"text": "again", "operationId": f"e2e-b-{STAMP}"})
-step("quota refuses a burst", status == 429, f"{status} {json.dumps(body)[:70]}")
-
 # 6. answer arrives
 entries, assistant, _ = wait_for_answer(session_id)
 text = (assistant or {}).get("text") or (assistant or {}).get("error")
@@ -124,11 +142,52 @@ step("answer", bool(assistant) and "e2e-ok" in (text or "").lower(), repr((text 
 time.sleep(3)
 known = len([e for e in fetch_entries(session_id) if e.get("kind") == "assistant"])
 status, body = call("POST", f"/api/agent/sessions/{session_id}/messages",
-                    {"text": "Use the write tool to create e2e.txt containing hello. Then reply done.",
+                    {"text": "Run exactly this one bash command, then reply done:\n"
+                             "printf '\\211PNG\\r\\n\\032\\n' > e2e.png && printf 'hello' > e2e.txt",
                      "operationId": f"e2e-c-{STAMP}"})
 entries, assistant, tools = wait_for_answer(session_id, timeout=180, known_assistants=known)
 step("tool runs in the sandbox", bool(tools),
      f"tool-results={len(tools)} first={(tools[0]['result'][:48] if tools else None)!r}")
+
+# 7b. the file routes carry the same bytes the container holds
+status, headers, body = fetch_raw(
+    f"/api/agent/sessions/{session_id}/files?path=e2e.png")
+step("preview returns the image bytes",
+     status == 200 and headers.get("content-type") == "image/png" and len(body) == 8,
+     f"{status} type={headers.get('content-type')} bytes={len(body)}")
+
+status, headers, body = fetch_raw(
+    f"/api/agent/sessions/{session_id}/files?path=e2e.png&download=1")
+step("download is an attachment of the same bytes",
+     status == 200
+     and str(headers.get("content-disposition", "")).startswith("attachment;")
+     and headers.get("content-type") == "application/octet-stream"
+     and len(body) == 8,
+     f"{status} disposition={headers.get('content-disposition')!r} bytes={len(body)}")
+
+status, headers, body = fetch_raw(
+    f"/api/agent/sessions/{session_id}/files?path=e2e.txt&download=1")
+step("a text file downloads byte for byte",
+     status == 200 and body == b"hello",
+     f"{status} bytes={len(body)} body={body!r}")
+
+# 7c. quota refuses a burst — measured warm, because a cold submit takes seconds
+# (the object restores the workspace before it accepts the prompt), and a bucket
+# that compares "now" with the *claim* time would look broken if the first call
+# held the request open for longer than the interval.
+status, body = call("POST", f"/api/agent/sessions/{session_id}/messages",
+                    {"text": "Reply e2e-ok", "operationId": f"e2e-b-{STAMP}"})
+step("a warm submit is accepted", status == 202, f"{status}")
+status, body = call("POST", f"/api/agent/sessions/{session_id}/messages",
+                    {"text": "again", "operationId": f"e2e-c2-{STAMP}"})
+step("quota refuses the next one", status == 429,
+     f"{status} {json.dumps(body)[:70]}")
+
+# the bucket is a minimum interval, not a ban: waiting it out is accepted
+time.sleep(3)
+status, body = call("POST", f"/api/agent/sessions/{session_id}/messages",
+                    {"text": "Reply e2e-ok", "operationId": f"e2e-c3-{STAMP}"})
+step("the quota recovers after the interval", status == 202, f"{status}")
 
 # 8. abort stops a run
 time.sleep(3)
