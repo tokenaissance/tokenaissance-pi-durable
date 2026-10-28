@@ -71,25 +71,21 @@ jobs:
       - name: Agent tests
         run: pnpm test:agent
 
-      - name: Wire the shared VCS bridge and token claims
+      - name: Wire the shared VCS authz and token claims
         # Production signs with its own key; its JWKS also publishes dev's public
         # half, so the shared VCS can verify both issuers from one endpoint.
         run: |
-          printf '%s' "$VCS_BRIDGE_URL" | npx wrangler secret put VCS_BRIDGE_URL --name tokenaissance-pi-durable
-          printf '%s' "$VCS_BRIDGE_TOKEN" | npx wrangler secret put VCS_BRIDGE_TOKEN --name tokenaissance-pi-durable
+          printf '%s' 'https://vcs.tokenaissance.com' | npx wrangler secret put VCS_AUTHZ_URL --name tokenaissance-pi-durable
           printf '%s' "$VCS_JWT_PRIVATE_JWK" | npx wrangler secret put VCS_JWT_PRIVATE_JWK --name tokenaissance-pi-durable
           printf '%s' "$VCS_JWT_EXTRA_JWKS" | npx wrangler secret put VCS_JWT_EXTRA_JWKS --name tokenaissance-pi-durable
-          printf '%s' "$VCS_JWT_ROOT_DOMAINS" | npx wrangler secret put VCS_JWT_ROOT_DOMAINS --name tokenaissance-pi-durable
+          printf '%s' 'vcs-grpc.tokenaissance.com' | npx wrangler secret put VCS_JWT_ROOT_DOMAINS --name tokenaissance-pi-durable
           printf '%s' "$VCS_JWT_ENV" | npx wrangler secret put VCS_JWT_ENV --name tokenaissance-pi-durable
           printf '%s' "$VCS_JWT_ISSUER" | npx wrangler secret put VCS_JWT_ISSUER --name tokenaissance-pi-durable
         env:
           CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
           CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
-          VCS_BRIDGE_URL: ${{ secrets.VCS_BRIDGE_URL }}
-          VCS_BRIDGE_TOKEN: ${{ secrets.VCS_BRIDGE_TOKEN }}
           VCS_JWT_PRIVATE_JWK: ${{ secrets.VCS_JWT_PRIVATE_JWK_PROD }}
           VCS_JWT_EXTRA_JWKS: ${{ secrets.VCS_JWT_EXTRA_JWKS_PROD }}
-          VCS_JWT_ROOT_DOMAINS: ${{ secrets.VCS_JWT_ROOT_DOMAINS }}
           VCS_JWT_ENV: production
           VCS_JWT_ISSUER: https://new.tokenaissance.com
 
