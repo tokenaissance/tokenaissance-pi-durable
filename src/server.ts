@@ -9,6 +9,7 @@ import {
   sanitizeUtm,
 } from './lib/cookie';
 import { paraglideMiddleware } from './paraglide/server.js';
+import { oauthAuthorizationServerMetadata } from './server/oauth/http';
 import { vcsDiscovery, vcsJwks } from './server/vcs/auth';
 import { issuerOf, protectedResourceMetadata } from './server/vcs/policy';
 
@@ -128,6 +129,11 @@ async function handleRequest(req: Request): Promise<Response> {
     if (pathname === '/.well-known/openid-configuration') {
       // Lore fetches this at startup when auth is on; it needs issuer + jwks_uri.
       return Response.json(vcsDiscovery(issuerOf(req)), {
+        headers: { 'cache-control': 'public, max-age=300' },
+      });
+    }
+    if (pathname === '/.well-known/oauth-authorization-server') {
+      return Response.json(oauthAuthorizationServerMetadata(issuerOf(req)), {
         headers: { 'cache-control': 'public, max-age=300' },
       });
     }

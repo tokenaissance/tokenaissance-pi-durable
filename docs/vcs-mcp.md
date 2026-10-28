@@ -13,12 +13,19 @@ agent ──MCP/HTTPS──▶ Worker (/api/mcp/vcs) ──signs RS256──▶ 
 
 ## Status
 
-This page documents the current B2 machine-only implementation (agent API key →
-`vcs_auth`). The target is OAuth-only for the user MCP, implemented directly with
-no agent-key migration: see [oauth-lore-design.md](oauth-lore-design.md).
+**User MCP: OAuth-only (implemented).** `/api/mcp/vcs` accepts an OAuth 2.1 access
+token with `aud=mcp` — Authorization Code + PKCE, Device Code, or Client
+Credentials — and `vcs_auth` performs an RFC 8693 token exchange for a short-lived
+lore JWT (`aud=lore-service`). It no longer accepts an admin agent key.
 
-The admin Agent API (agent keys, admin panel automation) is unchanged and out of
-scope for that design.
+The protocol-level description below still documents the previous B2 machine-only
+flow (agent API key → `vcs_auth`); read it as the pre-OAuth reference for that
+path, not as the current user-plane contract. Design, and the files/endpoints
+that implement it: [oauth-lore-design.md](oauth-lore-design.md).
+
+**Admin Agent API: unchanged.** Agent keys (`sa_admin_…`) and better-auth admin
+sessions keep working exactly as before; admin automation stays out of scope for
+that design.
 
 ## Diagrams
 

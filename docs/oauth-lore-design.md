@@ -4,9 +4,28 @@
 > 范围：lore 控制面 + pi-durable user MCP（`/api/mcp/vcs`）。
 > 非范围：admin 平面（Agent API / `sa_admin_` agent key / admin panel automation）保持现状，本文不修改它。
 > 图（与本文逐节点对齐）：
+>
 > - [VCS auth (target): OAuth grants, one VCS](https://app.excalidraw.com/s/9Zq6XgRe98z/3XFtTJmQeuH)
 > - [pi-durable MCP (target user / current admin)](https://app.excalidraw.com/s/9Zq6XgRe98z/2HKKSdtltm)
 > - [JWT claims (OAuth target): user token + lore JWT](https://app.excalidraw.com/s/9Zq6XgRe98z/AvCuGxXPn1P)
+
+## 0. 实现状态
+
+**状态：implemented（user 面），admin 不变。** 以下按仓库中的代码核对；测试结果见本节末尾。
+
+已落位（user 面）：
+
+- **OAuth AS 模块**：`src/server/oauth/domain.ts`、`ports.ts`、`repository.ts`、`use-cases.ts`、`signing.ts`、`secrets.ts`、`deps.ts`、`http.ts`
+- **token 端点**：`POST /api/oauth/token`（`src/routes/api/oauth/token.ts`），支持 `authorization_code`、`refresh_token`、`client_credentials`、`urn:ietf:params:oauth:grant-type:device_code`、`urn:ietf:params:oauth:grant-type:token-exchange`
+- **设备码端点**：`POST /api/oauth/device_authorization`（`src/routes/api/oauth/device_authorization.ts`）；撤销 `POST /api/oauth/revoke`（`src/routes/api/oauth/revoke.ts`）
+- **交互页**：`/oauth/authorize`（登录 + consent）、`/oauth/device`（设备码批准），TanStack file routes 在 `src/routes/oauth/`；`src/server.ts` 只保留 discovery/JWKS
+- **元数据**：`GET /.well-known/oauth-authorization-server`；`/.well-known/oauth-protected-resource` 带 `authorization_servers`
+- **MCP vcs OAuth**：`src/server/vcs/mcp.ts` 只接受 `aud=mcp` 的 OAuth access token，`vcs_auth` 走 `exchangeForLore()`（RFC 8693）换 `aud=lore-service` 的 lore JWT；不再接受 `sa_admin_` agent key
+- **表**：`oauth_client`、`oauth_consent`、`oauth_code`、`oauth_refresh_token`、`oauth_device_code`（SQLite 定义在 `src/config/db/schema.sqlite.ts`；Postgres / MySQL 方言同步在 `schema.postgres.ts` / `schema.mysql.ts`）
+
+未改动（admin 面）：admin MCP 仍走 `authenticateAdmin` 的 agent key，Admin API 仍接受 better-auth session / agent key；`src/server/admin/*` 与 admin 路由未改。
+
+验证：`tests/oauth.test.ts` 11/11、`tests/vcs-mcp.test.ts` 15/15、`npx tsc --noEmit` 0 errors、`pnpm cf:build` 通过。§13 的切片与仓库的实际代码一致。
 
 ## 1. 决策
 
@@ -34,13 +53,13 @@ admin 平面不需要跟着变：它本来就是机器/管理员的自动化入�
 
 ## 2. 角色、grant、token
 
-| 客户端 | 场景 | 凭证 / Grant | token 的 `sub` | `aud` |
-| --- | --- | --- | --- | --- |
-| 桌面 harness | 交互，有浏览器 | Authorization Code + PKCE | 用户 | `mcp` → `lore-service` |
-| 云端 agent（delegated） | 非交互，用户可批准一次 | Device Code | 用户（+ `act`） | `mcp` → `lore-service` |
-| CI / 自治 agent | 无人值守 | Client Credentials | 服务账号 | `mcp` → `lore-service` |
-| admin 人类 | 管理面板 | better-auth session | 管理员 | —（不经过 lore） |
-| admin automation | 管理面板自动化 | `sa_admin_` agent key | agent 账号 | —（不经过 lore） |
+| 客户端                  | 场景                   | 凭证 / Grant              | token 的 `sub`  | `aud`                  |
+| ----------------------- | ---------------------- | ------------------------- | --------------- | ---------------------- |
+| 桌面 harness            | 交互，有浏览器         | Authorization Code + PKCE | 用户            | `mcp` → `lore-service` |
+| 云端 agent（delegated） | 非交互，用户可批准一次 | Device Code               | 用户（+ `act`） | `mcp` → `lore-service` |
+| CI / 自治 agent         | 无人值守               | Client Credentials        | 服务账号        | `mcp` → `lore-service` |
+| admin 人类              | 管理面板               | better-auth session       | 管理员          | —（不经过 lore）       |
+| admin automation        | 管理面板自动化         | `sa_admin_` agent key     | agent 账号      | —（不经过 lore）       |
 
 token 分层（只覆盖 lore 路径）：
 
@@ -60,16 +79,16 @@ CI / autonomous ─client creds───┘                                     
                                                                          └──vcs_health──▶ bridge ──health_check──▶ Lore VCS
 ```
 
-| 节点 | 含义 |
-| --- | --- |
-| Desktop harness | PKCE · loopback；DSH / Codex / Claude Code |
-| Cloud agent | Device Code（RFC 8628） |
-| CI / autonomous | Client Credentials |
-| OAuth AS (Worker) | `/authorize` · `/token`；PKCE、refresh 轮换 |
-| MCP resource server | `vcs_auth` 做 RFC 8693 exchange |
-| Lore VCS | 验 JWKS、`aud`、`scope`；41337 gRPC |
-| lore-store | 10 Gi PVC |
-| bridge | `/health` · `/readyz` |
+| 节点                | 含义                                        |
+| ------------------- | ------------------------------------------- |
+| Desktop harness     | PKCE · loopback；DSH / Codex / Claude Code  |
+| Cloud agent         | Device Code（RFC 8628）                     |
+| CI / autonomous     | Client Credentials                          |
+| OAuth AS (Worker)   | `/authorize` · `/token`；PKCE、refresh 轮换 |
+| MCP resource server | `vcs_auth` 做 RFC 8693 exchange             |
+| Lore VCS            | 验 JWKS、`aud`、`scope`；41337 gRPC         |
+| lore-store          | 10 Gi PVC                                   |
+| bridge              | `/health` · `/readyz`                       |
 
 边：`PKCE`、`device code`、`client credentials`、`access token`、`lore JWT`、`fragments`、`vcs_health`、`health_check`。
 
@@ -82,12 +101,12 @@ Admin user ──session (better-auth)──────────────
 Admin automation ──agent key (existing)──▶ admin MCP ──admin ops──▶ Admin API
 ```
 
-| 平面 | 节点 | 约束 |
-| --- | --- | --- |
-| User | User harness → OAuth AS → `mcp-vcs` → Lore VCS | 只接受 `aud=mcp`；工具仅 `vcs_auth` / `vcs_health` |
-| Admin | Admin user → Admin API（session）；Admin automation → admin MCP → Admin API（agent key） | 沿用现状；不经过 OAuth AS，不经过 lore |
-| 共享 | pi-durable Worker | user 面新增 OAuth；admin 面不改 |
-| Lore | Lore VCS | 只接受 `aud=lore-service` |
+| 平面  | 节点                                                                                     | 约束                                               |
+| ----- | ---------------------------------------------------------------------------------------- | -------------------------------------------------- |
+| User  | User harness → OAuth AS → `mcp-vcs` → Lore VCS                                           | 只接受 `aud=mcp`；工具仅 `vcs_auth` / `vcs_health` |
+| Admin | Admin user → Admin API（session）；Admin automation → admin MCP → Admin API（agent key） | 沿用现状；不经过 OAuth AS，不经过 lore             |
+| 共享  | pi-durable Worker                                                                        | user 面新增 OAuth；admin 面不改                    |
+| Lore  | Lore VCS                                                                                 | 只接受 `aud=lore-service`                          |
 
 边：`PKCE / device / creds`、`user token · aud=mcp`、`lore JWT`、`session`、`agent key (existing)`、`admin ops`。
 
@@ -97,12 +116,12 @@ Admin automation ──agent key (existing)──▶ admin MCP ──admin ops�
 
 ### 4.1 四层
 
-| 层 | 内容 |
-| --- | --- |
-| Entities | `User`、`ServiceAccount`、`OAuthClient`、`Consent`、`AuthorizationCode`、`DeviceCode`、`RefreshToken`、`Claims`、`Scope`、`Audience`、`Environment` |
-| Use Cases | `authorize`、`issueAccessToken`、`deviceAuthorize`、`pollDeviceToken`、`exchangeForLore`、`revokeToken`、`validateMcpToken` |
-| Interface Adapters | OAuth HTTP routes、`mcp-vcs` tool handlers、CLI/DSH plugin、lore 的 JWKS verifier；admin API 是既有 adapter，本次不改 |
-| Frameworks & Drivers | Cloudflare Worker、D1、better-auth（含 admin session）、WebCrypto（RS256/PKCE）、Hono |
+| 层                   | 内容                                                                                                                                                |
+| -------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------- |
+| Entities             | `User`、`ServiceAccount`、`OAuthClient`、`Consent`、`AuthorizationCode`、`DeviceCode`、`RefreshToken`、`Claims`、`Scope`、`Audience`、`Environment` |
+| Use Cases            | `authorize`、`issueAccessToken`、`deviceAuthorize`、`pollDeviceToken`、`exchangeForLore`、`revokeToken`、`validateMcpToken`                         |
+| Interface Adapters   | OAuth HTTP routes、`mcp-vcs` tool handlers、CLI/DSH plugin、lore 的 JWKS verifier；admin API 是既有 adapter，本次不改                               |
+| Frameworks & Drivers | Cloudflare Worker、D1、better-auth（含 admin session）、WebCrypto（RS256/PKCE）、Hono                                                               |
 
 ### 4.2 依赖规则
 
@@ -121,46 +140,57 @@ adapters (HTTP / MCP / CLI) ──▶ use-cases ──▶ entities
 
 ### 4.3 代码落位（stack mapping）
 
-| 层 | 路径（现状 → 目标） |
-| --- | --- |
-| Entities | `src/server/oauth/domain.ts`（新） |
-| Use Cases | `src/server/oauth/use-cases/*.ts`（新） |
-| Ports | `src/server/oauth/ports.ts`（新） |
-| HTTP adapter | `src/server/oauth/routes.ts`（新）；`src/server.ts` 只挂载 |
-| MCP adapter | `src/server/vcs/mcp.ts`（现有，改成 OAuth-only） |
-| JWKS/signing | `src/server/vcs/auth.ts`（现有，抽出 `Signer` port） |
-| D1 repos | `src/config/db/oauth/*.ts`（新） |
-| Crypto | `src/server/oauth/crypto.ts`（WebCrypto：RS256、PKCE S256） |
+| 层            | 路径（现状 → 目标）                                               |
+| ------------- | ----------------------------------------------------------------- |
+| Entities      | `src/server/oauth/domain.ts`（新）                                |
+| Use Cases     | `src/server/oauth/use-cases/*.ts`（新）                           |
+| Ports         | `src/server/oauth/ports.ts`（新）                                 |
+| HTTP adapter  | `src/server/oauth/routes.ts`（新）；`src/server.ts` 只挂载        |
+| MCP adapter   | `src/server/vcs/mcp.ts`（现有，改成 OAuth-only）                  |
+| JWKS/signing  | `src/server/vcs/auth.ts`（现有，抽出 `Signer` port）              |
+| D1 repos      | `src/config/db/oauth/*.ts`（新）                                  |
+| Crypto        | `src/server/oauth/crypto.ts`（WebCrypto：RS256、PKCE S256）       |
 | Login/session | `src/server/auth.ts`（better-auth，复用；admin session 也在这里） |
-| Admin adapter | `src/modules/admin-access/*`、`src/server/admin/*`（保持现状） |
+| Admin adapter | `src/modules/admin-access/*`、`src/server/admin/*`（保持现状）    |
 
 ### 4.4 代码示例（≤50 行）
 
 ```ts
 // src/server/oauth/use-cases/issue-token.ts
-export interface Clock { now(): number }
-export interface Signer { sign(claims: Claims): Promise<string> }
-export interface Clients { find(clientId: string): Promise<Client | null> }
-export interface Consents { has(userId: string, clientId: string, scopes: string[]): Promise<boolean> }
+export interface Clock {
+  now(): number;
+}
+export interface Signer {
+  sign(claims: Claims): Promise<string>;
+}
+export interface Clients {
+  find(clientId: string): Promise<Client | null>;
+}
+export interface Consents {
+  has(userId: string, clientId: string, scopes: string[]): Promise<boolean>;
+}
 
 export interface IssueInput {
-  clientId: string
-  userId?: string
-  scopes: string[]
-  audience: 'mcp' | 'lore-service'
-  env: 'development' | 'production'
+  clientId: string;
+  userId?: string;
+  scopes: string[];
+  audience: 'mcp' | 'lore-service';
+  env: 'development' | 'production';
 }
 
 export async function issueAccessToken(
   input: IssueInput,
-  deps: { clock: Clock; signer: Signer; clients: Clients; consents: Consents },
+  deps: { clock: Clock; signer: Signer; clients: Clients; consents: Consents }
 ) {
-  const client = await deps.clients.find(input.clientId)
-  if (!client) throw new OAuthError('invalid_client')
-  if (input.userId && !(await deps.consents.has(input.userId, client.id, input.scopes))) {
-    throw new OAuthError('invalid_grant')
+  const client = await deps.clients.find(input.clientId);
+  if (!client) throw new OAuthError('invalid_client');
+  if (
+    input.userId &&
+    !(await deps.consents.has(input.userId, client.id, input.scopes))
+  ) {
+    throw new OAuthError('invalid_grant');
   }
-  const now = deps.clock.now()
+  const now = deps.clock.now();
   const claims: Claims = {
     iss: ISSUER,
     aud: input.audience,
@@ -171,8 +201,12 @@ export async function issueAccessToken(
     iat: now,
     exp: now + 300,
     jti: crypto.randomUUID(),
-  }
-  return { access_token: await deps.signer.sign(claims), token_type: 'Bearer', expires_in: 300 }
+  };
+  return {
+    access_token: await deps.signer.sign(claims),
+    token_type: 'Bearer',
+    expires_in: 300,
+  };
 }
 ```
 
@@ -180,29 +214,29 @@ export async function issueAccessToken(
 
 只增 OAuth 相关表；**`apikey` 保留给 admin 平面**，不删。
 
-| 表 | 关键字段 |
-| --- | --- |
-| `oauth_clients` | `client_id`、`name`、`redirect_uris`、`grant_types`、`scopes`、`public`、`client_secret_hash`、`private_key_jwk`、`service_account_id`、`created_by` |
-| `oauth_consents` | `user_id`、`client_id`、`scopes`、`created_at`、`revoked_at` |
-| `oauth_codes` | `code_hash`、`client_id`、`user_id`、`redirect_uri`、`code_challenge`、`code_challenge_method`、`scope`、`expires_at`、`used_at` |
-| `oauth_tokens` | `refresh_hash`、`client_id`、`user_id`、`scope`、`audience`、`env`、`expires_at`、`rotated_from`、`revoked_at` |
-| `device_codes` | `device_code_hash`、`user_code`、`client_id`、`user_id`、`scope`、`audience`、`expires_at`、`approved_at`、`denied_at` |
+| 表               | 关键字段                                                                                                                                             |
+| ---------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `oauth_clients`  | `client_id`、`name`、`redirect_uris`、`grant_types`、`scopes`、`public`、`client_secret_hash`、`private_key_jwk`、`service_account_id`、`created_by` |
+| `oauth_consents` | `user_id`、`client_id`、`scopes`、`created_at`、`revoked_at`                                                                                         |
+| `oauth_codes`    | `code_hash`、`client_id`、`user_id`、`redirect_uri`、`code_challenge`、`code_challenge_method`、`scope`、`expires_at`、`used_at`                     |
+| `oauth_tokens`   | `refresh_hash`、`client_id`、`user_id`、`scope`、`audience`、`env`、`expires_at`、`rotated_from`、`revoked_at`                                       |
+| `device_codes`   | `device_code_hash`、`user_code`、`client_id`、`user_id`、`scope`、`audience`、`expires_at`、`approved_at`、`denied_at`                               |
 
 复用 `user`、`user_role`、`role`。`apikey` / `user.type='api'` 继续服务 admin 平面。
 
 ## 6. 接口
 
-| 方法/路径 | 用途 |
-| --- | --- |
-| `GET /oauth/authorize` | PKCE 授权码；登录 + consent |
-| `POST /oauth/token` | `authorization_code`、`refresh_token`、`device_code`、`client_credentials`、`token-exchange` |
-| `POST /oauth/device_authorization` | 设备码 + `user_code` |
-| `POST /oauth/revoke` | 撤销 refresh/access |
-| `GET /.well-known/oauth-authorization-server` | AS metadata（RFC 8414） |
-| `GET /.well-known/oauth-protected-resource` | MCP/lore resource metadata（RFC 9728） |
-| `GET /.well-known/jwks.json` | 现有 JWKS |
-| `POST /api/mcp/vcs` | user 平面：`vcs_auth`、`vcs_health` |
-| admin 端点 | **保持现状**（session → Admin API；agent key → admin MCP → Admin API）；不新增 `aud=admin` OAuth |
+| 方法/路径                                     | 用途                                                                                             |
+| --------------------------------------------- | ------------------------------------------------------------------------------------------------ |
+| `GET /oauth/authorize`                        | PKCE 授权码；登录 + consent                                                                      |
+| `POST /api/oauth/token`                       | `authorization_code`、`refresh_token`、`device_code`、`client_credentials`、`token-exchange`     |
+| `POST /api/oauth/device_authorization`        | 设备码 + `user_code`（当前仅 public client）                                                     |
+| `POST /api/oauth/revoke`                      | 撤销 refresh/access                                                                              |
+| `GET /.well-known/oauth-authorization-server` | AS metadata（RFC 8414）                                                                          |
+| `GET /.well-known/oauth-protected-resource`   | MCP/lore resource metadata（RFC 9728）                                                           |
+| `GET /.well-known/jwks.json`                  | 现有 JWKS                                                                                        |
+| `POST /api/mcp/vcs`                           | user 平面：`vcs_auth`、`vcs_health`                                                              |
+| admin 端点                                    | **保持现状**（session → Admin API；agent key → admin MCP → Admin API）；不新增 `aud=admin` OAuth |
 
 `resource` 参数（RFC 8707）绑定 audience；`token-exchange` 用 RFC 8693。
 
@@ -244,18 +278,18 @@ export async function issueAccessToken(
 
 ## 8. Token claims
 
-| claim | user token (`aud=mcp`) | lore JWT (`aud=lore-service`) |
-| --- | --- | --- |
-| `iss` | Worker origin | 同 |
-| `aud` | `mcp` | `lore-service` |
-| `sub` | user / service account | 保留 |
-| `azp` | client_id | 保留 |
-| `act` | 可选（委托的 agent） | 可选 |
-| `scope` | `lore:read lore:write` | — |
-| `permissions` | — | `["read","write"]` |
-| `root_domains` | — | `["lore","vcs.tokenaissance.com"]` |
-| `env` | dev/prod | 同 |
-| `exp` | 300s | 300s |
+| claim          | user token (`aud=mcp`) | lore JWT (`aud=lore-service`)      |
+| -------------- | ---------------------- | ---------------------------------- |
+| `iss`          | Worker origin          | 同                                 |
+| `aud`          | `mcp`                  | `lore-service`                     |
+| `sub`          | user / service account | 保留                               |
+| `azp`          | client_id              | 保留                               |
+| `act`          | 可选（委托的 agent）   | 可选                               |
+| `scope`        | `lore:read lore:write` | —                                  |
+| `permissions`  | —                      | `["read","write"]`                 |
+| `root_domains` | —                      | `["lore","vcs.tokenaissance.com"]` |
+| `env`          | dev/prod               | 同                                 |
+| `exp`          | 300s                   | 300s                               |
 
 图：[JWT claims (OAuth target)](https://app.excalidraw.com/s/9Zq6XgRe98z/AvCuGxXPn1P) —— 上面 11 个 claim 与检查方的对应关系。
 
@@ -275,13 +309,13 @@ admin 平面不使用 OAuth token；agent key / session 由既有机制校验。
 
 ## 10. 反过度设计（Musk 五步）
 
-| 步骤 | 结论 |
-| --- | --- |
-| Question | 需要 AS 吗？需要，因为桌面/云端/CI 三种 grant 不能靠一把 key 统一。 |
-| Delete | 删除 **user MCP 的** agent-key 分支、lore 迁移期、独立 auth 服务、双路径分支；**不删 admin agent key**。 |
-| Simplify | 一个 Worker、一个 D1、一个 JWKS、一个 `/oauth/token`、三种 grant + exchange；admin 面不动。 |
-| Accelerate | 复用 better-auth 的登录/session；复用现有 RS256 签名。 |
-| Automate | CI client 注册、token 测试、consent 测试；其余先手工。 |
+| 步骤       | 结论                                                                                                     |
+| ---------- | -------------------------------------------------------------------------------------------------------- |
+| Question   | 需要 AS 吗？需要，因为桌面/云端/CI 三种 grant 不能靠一把 key 统一。                                      |
+| Delete     | 删除 **user MCP 的** agent-key 分支、lore 迁移期、独立 auth 服务、双路径分支；**不删 admin agent key**。 |
+| Simplify   | 一个 Worker、一个 D1、一个 JWKS、一个 `/oauth/token`、三种 grant + exchange；admin 面不动。              |
+| Accelerate | 复用 better-auth 的登录/session；复用现有 RS256 签名。                                                   |
+| Automate   | CI client 注册、token 测试、consent 测试；其余先手工。                                                   |
 
 不做：微服务、Kafka、SAML/SCIM/CIBA、独立 IdP、自建密码体系、admin OAuth 迁移。
 只有在出现第二个 D1/第二个 signer 实现时才抽 repository 泛化。
@@ -297,18 +331,18 @@ admin 平面不使用 OAuth token；agent key / session 由既有机制校验。
 
 ## 12. 文档同构
 
-| 层级 | 文档 | 责任 |
-| --- | --- | --- |
-| L1 | 本文 + 两张 Excalidraw | 架构、边界、决策 |
-| L2 | `docs/vcs-mcp.md`（user adapter）、`docs/admin-agent.md`（admin 平面，保持现状）、`src/server/oauth/README.md` | 端点/工具/字段 |
-| L3 | 代码 JSDoc、schema migration 名、ADR 注释 | 实现细节 |
+| 层级 | 文档                                                                                                           | 责任             |
+| ---- | -------------------------------------------------------------------------------------------------------------- | ---------------- |
+| L1   | 本文 + 两张 Excalidraw                                                                                         | 架构、边界、决策 |
+| L2   | `docs/vcs-mcp.md`（user adapter）、`docs/admin-agent.md`（admin 平面，保持现状）、`src/server/oauth/README.md` | 端点/工具/字段   |
+| L3   | 代码 JSDoc、schema migration 名、ADR 注释                                                                      | 实现细节         |
 
 对齐规则：改图中的节点/边，必须在同一个变更里改本文的 3.1/3.2 表格；改 audience/scope，必须同步第 8 节与 9 节。图与文不一致视为未完成。
 
 ## 13. 实现切片（无迁移）
 
 1. 表 + ports + D1 repos + WebCrypto signer/PKCE。
-2. `/oauth/authorize` + `/oauth/token`（PKCE）+ JWKS；桌面闭环。
+2. `/oauth/authorize` + `/api/oauth/token`（PKCE）+ JWKS；桌面闭环。
 3. `/oauth/device_authorization` + 轮询；云端闭环。
 4. client credentials；CI 闭环。
 5. `vcs_auth` 改为 exchange；lore 接受 lore JWT；删掉 **user MCP 的** agent-key 分支。
