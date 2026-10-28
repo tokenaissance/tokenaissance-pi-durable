@@ -118,7 +118,7 @@ caller that can do nothing else still deserves an answer to "are you there?".
 {
   "ok": true,
   "worker": "up",
-  "bridge": {
+  "authz": {
     "reachable": true,
     "configured": true,
     "backend": "up",
@@ -131,71 +131,38 @@ caller that can do nothing else still deserves an answer to "are you there?".
 
 It distinguishes three states that a single HTTP status cannot:
 
-| State                                       | What it means                                           |
-| ------------------------------------------- | ------------------------------------------------------- |
-| `worker: "up"`, `bridge.reachable: false`   | the edge answers, the cluster path does not             |
-| `bridge.reachable: true`, `backend: "down"` | the bridge answers and reports the VCS is not answering |
-| `ok: true`                                  | all three are alive                                     |
+| State                                      | What it means                                         |
+| ------------------------------------------ | ----------------------------------------------------- |
+| `worker: "up"`, `authz.reachable: false`   | the Worker answers, the cluster path does not         |
+| `authz.reachable: true`, `backend: "down"` | `vcs-authz` answers and reports lore is not answering |
+| `ok: true`                                 | all three are alive                                   |
 
 A refused connection is reported (`reachable: false`), never raised, so the tool
 still returns a body when everything downstream is dead.
 
-`request_id` is the same id the bridge logs, so a health complaint can be traced
+`request_id` is the same id the Worker logs, so a health complaint can be traced
 without guessing which call it was.
 
 ## Configuration
 
-Each side keeps only what it can see. The Worker talks to the bridge; the bridge
-talks to the VCS.
+The Worker reads only the authz health URL; `vcs-authz` reads the JWKS and
+lore health URL. The bridge is no longer on this path.
 
 | var                    | who reads it   | meaning                                                                   |
 | ---------------------- | -------------- | ------------------------------------------------------------------------- |
-| `VCS_BRIDGE_URL`       | **the Worker** | origin of the bridge, e.g. `https://vcs-bridge.example.com`               |
-| `VCS_BRIDGE_TOKEN`     | **the Worker** | service token the bridge accepts                                          |
+| `VCS_AUTHZ_URL`        | **the Worker** | origin of `vcs-authz` health, e.g. `https://vcs.tokenaissance.com`        |
 | `VCS_JWT_PRIVATE_JWK`  | **the Worker** | private RSA JWK (RS256) the token is signed with; never leaves the Worker |
 | `VCS_JWT_ISSUER`       | **the Worker** | `iss` the VCS trusts; defaults to the public URL                          |
 | `VCS_JWT_AUDIENCE`     | **the Worker** | `aud` the VCS requires (default `lore-service`)                           |
 | `VCS_JWT_TTL_SECONDS`  | **the Worker** | token lifetime (default 300)                                              |
 | `VCS_JWT_ROOT_DOMAINS` | **the Worker** | domains the token may be sent to; the client refuses one that names none  |
 | `VCS_JWT_EXTRA_JWKS`   | **the Worker** | public keys of other deployments that sign for the same VCS (JSON array)  |
-| `VCS_URL`              | **the bridge** | the VCS server, only used by the retired CLI login path                   |
-| `VCS_TOKEN_TYPE`       | **the bridge** | `--token-type` for that retired path (default `lore`)                     |
 
-The Worker does **not** carry `VCS_URL`. It used to forward it, which meant two
-places had to agree on where the backend lives — and a dev Worker could point a
-prod bridge somewhere it did not belong. Now the address is configured once, in
-the environment of the component that uses it:
-
-```bash
-# on the bridge, next to the VCS
-lore auth login "$VCS_URL" --token-type "$VCS_TOKEN_TYPE"
-```
-
-`VCS_URL` is not an HTTP URL. The CLI picks the transport from the scheme
-(`lore-transport/src/connection.rs`), and only these are registered:
-
-| scheme                | transport                                     | port  |
-| --------------------- | --------------------------------------------- | ----- |
-| `lore://`, `lores://` | QUIC (UDP) in server; CLI 0.11/0.12 uses gRPC | 41337 |
-| `urc://`, `urcs://`   | QUIC, legacy                                  | 41337 |
-| `grpc://`, `grpcs://` | gRPC (TCP)                                    | 41337 |
-| _(no scheme)_         | `lores://`                                    | 41337 |
-
-The CLI observation matters: 0.11/0.12 map both `lore://` and `lores://` to
-gRPC over HTTP/HTTPS. The server's QUIC listener was verified separately with
-`openssl s_client -quic -alpn urc/0.2`. Public Cloudflare does not route 41337,
-so neither path works externally until the data plane is exposed.
-
-So `lores://lore:41337` or `grpcs://vcs.example.com` are valid when the data plane is reachable, while
-`https://vcs.example.com` and `http://lore:41337` are rejected as
-"remote … is invalid" — 41339 is the content port and never appears here.
-gRPC defaults to `verify_client_certs = true`, so `grpcs://` needs the CLI to
-present a client certificate.
-
-The bridge reports the consequence in `/health` as `configured`; the Worker
-passes it through as `auth_configured` and never needs to know why it is false.
-With no `VCS_URL` the bridge answers `503 auth.token is not configured`, and
-`vcs_auth` relays that instead of failing somewhere inside the call.
+`vcs-authz` serves `GET /authz` (JWT allow/deny) and `GET /health`
+(`configured` + lore backend). The Worker calls only the health endpoint. The
+data plane is gRPC through `vcs-grpc.tokenaissance.com`; public 41337/QUIC is
+not exposed. The old bridge `/rpc auth.token` path is historical and has no
+Worker caller.
 
 ### `resource` is the public URL
 
@@ -341,5 +308,5 @@ That token is the data-plane credential: it goes straight to the VCS over
 Spectrum/DNS-only endpoint. When it expires the client calls `vcs_auth` again —
 there is no refresh endpoint, and nothing is persisted between calls.
 
-The bridge remains only for `vcs_health` (it is the process next to the VCS, so
-it can report whether the VCS answers). It plays no part in issuing credentials.
+`vcs-authz` remains on the path as the ingress `auth-url` decision point and the
+health source (`/authz`, `/health`). It plays no part in issuing credentials.

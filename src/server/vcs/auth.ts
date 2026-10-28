@@ -1,6 +1,6 @@
 import { envConfigs } from '@/config';
 
-import { VcsError } from './bridge';
+import { VcsError } from './authz';
 
 /**
  * The VCS credential surface: issuer, JWKS and discovery.

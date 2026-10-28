@@ -37,12 +37,8 @@ export const envConfigs: Record<string, string> = {
   auth_secret: procEnv.AUTH_SECRET ?? '',
   auth_cookie_prefix: procEnv.AUTH_COOKIE_PREFIX ?? '',
 
-  // The VCS address lives on the bridge, which is the component that talks to
-  // it. This Worker only needs to know where the bridge is.
-
-  // VCS bridge (server-only): the cluster-side process that owns the working copies
-  vcs_bridge_url: procEnv.VCS_BRIDGE_URL ?? '',
-  vcs_bridge_token: procEnv.VCS_BRIDGE_TOKEN ?? '',
+  // vcs-authz edge (server-only): JWT auth-url + health for the VCS.
+  vcs_authz_url: procEnv.VCS_AUTHZ_URL ?? '',
 
   // VCS token signing: this Worker is the identity provider the VCS trusts.
   // An RSA private JWK (RS256); the public half is served at

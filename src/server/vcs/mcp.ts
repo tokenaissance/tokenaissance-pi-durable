@@ -6,7 +6,7 @@ import { envConfigs } from '@/config';
 import { oauthDeps } from '../oauth/deps';
 import { OAuthError, splitScopes, type TokenClaims } from '../oauth/domain';
 import { exchangeForLore, verifyMcpToken } from '../oauth/use-cases';
-import { bridgeHealth, VcsError } from './bridge';
+import { authzHealth, VcsError } from './authz';
 import {
   challengeInsufficientScope,
   challengeMissingToken,
@@ -198,12 +198,12 @@ export async function handleVcsMcp(request: Request): Promise<Response> {
           'Report whether this endpoint, the bridge and the VCS are alive. Cheap: no repository access, no scope needed.',
           {},
           async () => {
-            const bridge = await bridgeHealth();
+            const authz = await authzHealth();
             return {
-              ok: bridge.reachable && bridge.backend === 'up',
+              ok: authz.reachable && authz.backend === 'up',
               worker: 'up',
-              bridge,
-              auth_configured: bridge.configured,
+              authz,
+              auth_configured: authz.configured,
               request_id: requestId,
             };
           }

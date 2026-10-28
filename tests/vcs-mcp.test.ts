@@ -97,8 +97,7 @@ const listen = (server: Server): Promise<number> =>
 
 const bridgePort = await listen(bridge);
 Object.assign(process.env, {
-  VCS_BRIDGE_URL: `http://127.0.0.1:${bridgePort}`,
-  VCS_BRIDGE_TOKEN: 'test-service-token',
+  VCS_AUTHZ_URL: `http://127.0.0.1:${bridgePort}`,
 });
 
 const { db } = await import('../src/core/db');
@@ -404,14 +403,14 @@ test('vcs_health answers with a valid token and no scope at all', async () => {
   assert.equal(result.json.result.isError, undefined);
   assert.equal(payload.ok, true);
   assert.equal(payload.worker, 'up');
-  assert.equal(payload.bridge.reachable, true);
-  assert.equal(payload.bridge.backend, 'up');
+  assert.equal(payload.authz.reachable, true);
+  assert.equal(payload.authz.backend, 'up');
   assert.ok(
     typeof payload.request_id === 'string' && payload.request_id.length > 0
   );
 });
 
-test('vcs_health reports an unreachable bridge instead of throwing', async () => {
+test('vcs_health reports an unreachable authz edge instead of throwing', async () => {
   // config snapshots env at import time, so point fetch itself at a dead end:
   // the point is that a refused connection is reported, not raised.
   const originalFetch = globalThis.fetch;
@@ -425,7 +424,7 @@ test('vcs_health reports an unreachable bridge instead of throwing', async () =>
     );
     const payload = toolPayload(result);
     assert.equal(payload.ok, false);
-    assert.equal(payload.bridge.reachable, false);
+    assert.equal(payload.authz.reachable, false);
     assert.equal(payload.worker, 'up');
   } finally {
     globalThis.fetch = originalFetch;
