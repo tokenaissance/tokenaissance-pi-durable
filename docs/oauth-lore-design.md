@@ -16,7 +16,7 @@
    - 云端 agent（有人拥有）：Device Authorization Grant（RFC 8628）。
    - CI / 自治 agent：Client Credentials（或 `private_key_jwt`）。
 4. `vcs_auth` 只做 **RFC 8693 token exchange**：`aud=mcp` 的 access token → `aud=lore-service` 的 lore JWT，保留 `sub`，可选 `act`。
-5. **user 面是 OAuth；admin 面保持现有模型**：人类管理员用 better-auth session，automation agent 用 `sa_admin_` agent key 调 admin MCP / Admin API。admin OAuth 不是本次改动。
+5. **user 面是 OAuth；admin 面保持现有模型**：人类管理员用 better-auth session，automation agent 用 `sa_admin_` agent key 调 admin MCP（再由它调 Admin API）。admin OAuth 不是本次改动。
 
 ### 为什么
 
@@ -181,11 +181,11 @@ export async function issueAccessToken(
 
 | 表 | 关键字段 |
 | --- | --- |
-| `oauth_clients` | `client_id`、`name`、`redirect_uris`、`grant_types`、`scopes`、`public`、`created_by` |
+| `oauth_clients` | `client_id`、`name`、`redirect_uris`、`grant_types`、`scopes`、`public`、`client_secret_hash`、`private_key_jwk`、`service_account_id`、`created_by` |
 | `oauth_consents` | `user_id`、`client_id`、`scopes`、`created_at`、`revoked_at` |
-| `oauth_codes` | `code_hash`、`client_id`、`user_id`、`redirect_uri`、`code_challenge`、`scope`、`expires_at`、`used_at` |
+| `oauth_codes` | `code_hash`、`client_id`、`user_id`、`redirect_uri`、`code_challenge`、`code_challenge_method`、`scope`、`expires_at`、`used_at` |
 | `oauth_tokens` | `refresh_hash`、`client_id`、`user_id`、`scope`、`audience`、`env`、`expires_at`、`rotated_from`、`revoked_at` |
-| `device_codes` | `device_code_hash`、`user_code`、`client_id`、`scope`、`audience`、`expires_at`、`approved_at`、`denied_at` |
+| `device_codes` | `device_code_hash`、`user_code`、`client_id`、`user_id`、`scope`、`audience`、`expires_at`、`approved_at`、`denied_at` |
 
 复用 `user`、`user_role`、`role`。`apikey` / `user.type='api'` 继续服务 admin 平面。
 
