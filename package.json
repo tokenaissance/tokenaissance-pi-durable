@@ -38,7 +38,8 @@
     "cf:deploy:dev": "node scripts/deploy.mjs dev",
     "cf:deploy:prod": "node scripts/deploy.mjs prod",
     "test:workers": "vitest run --config vitest.config.ts",
-    "verify:sandbox": "node scripts/verify-sandbox.mjs"
+    "verify:sandbox": "node scripts/verify-sandbox.mjs",
+    "ci:local": "node scripts/ci-local.mjs"
   },
   "lint-staged": {
     "*.{ts,tsx,js,jsx,mjs,cjs}": "prettier --write",
