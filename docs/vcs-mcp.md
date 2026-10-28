@@ -38,6 +38,7 @@ that design.
 
 - [VCS auth (OAuth implemented): grants, one VCS](https://app.excalidraw.com/s/9Zq6XgRe98z/3XFtTJmQeuH)
 - [pi-durable MCP (OAuth user / unchanged admin)](https://app.excalidraw.com/s/9Zq6XgRe98z/2HKKSdtltm)
+- [Dark-mode version record](diagrams/README.md)
 
 ## Historical B2 reference (superseded)
 

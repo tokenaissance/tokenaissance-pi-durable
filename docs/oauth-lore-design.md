@@ -8,6 +8,8 @@
 > - [VCS auth (OAuth implemented): grants, one VCS](https://app.excalidraw.com/s/9Zq6XgRe98z/3XFtTJmQeuH)
 > - [pi-durable MCP (OAuth user / unchanged admin)](https://app.excalidraw.com/s/9Zq6XgRe98z/2HKKSdtltm)
 > - [JWT claims (OAuth implemented): user token + lore JWT](https://app.excalidraw.com/s/9Zq6XgRe98z/AvCuGxXPn1P)
+>
+> Dark-mode version record: [docs/diagrams/README.md](diagrams/README.md)
 
 ## 0. 实现状态
 
