@@ -164,6 +164,7 @@ function ApiKeysPage() {
               variant="ghost"
               size="icon"
               className="size-7"
+              aria-label="Copy API key"
               onClick={() => handleCopyKey(k.key!)}
             >
               <Copy className="size-3" />
@@ -173,6 +174,7 @@ function ApiKeysPage() {
             variant="ghost"
             size="icon"
             className="size-7"
+            aria-label="Delete API key"
             onClick={() => setKeyToDelete(k)}
           >
             <Trash2 className="size-3" />
@@ -186,7 +188,7 @@ function ApiKeysPage() {
     <div className="space-y-6 p-4 md:p-6">
       <div className="flex items-center justify-between">
         <div>
-          <h1 className="text-2xl font-bold">
+          <h1 className="font-serif text-3xl font-normal tracking-tight md:text-4xl">
             {m['settings.apikeys.title']()}
           </h1>
           <p className="text-muted-foreground">
@@ -265,6 +267,7 @@ function ApiKeysPage() {
               variant="outline"
               size="icon"
               className="shrink-0"
+              aria-label="Copy API key"
               onClick={handleCopyCreatedKey}
             >
               {copied ? (

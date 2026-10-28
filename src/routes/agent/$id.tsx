@@ -377,7 +377,7 @@ function AgentSessionPage() {
               ) : null}
             </MessageScrollerContent>
           </MessageScrollerViewport>
-          <MessageScrollerButton className="inset-s-auto end-3 bottom-3 min-h-11 min-w-11 translate-x-0 shadow-lg ring-1 ring-black/10 backdrop-blur sm:end-4 sm:bottom-4 sm:size-8 sm:min-h-0 sm:min-w-0" />
+          <MessageScrollerButton className="ring-border inset-s-auto end-3 bottom-3 min-h-11 min-w-11 translate-x-0 ring-1 sm:end-4 sm:bottom-4 sm:size-8 sm:min-h-0 sm:min-w-0" />
         </MessageScroller>
       </MessageScrollerProvider>
 

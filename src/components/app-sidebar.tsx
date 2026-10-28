@@ -172,12 +172,12 @@ export function AppSidebar({
                   className="size-7 shrink-0 rounded-lg object-contain"
                 />
               )}
-              <span className="flex-1 truncate font-serif text-lg leading-none italic group-data-[collapsible=icon]:hidden">
+              <span className="flex-1 truncate font-serif text-lg leading-none group-data-[collapsible=icon]:hidden">
                 {brand}
               </span>
               {/* Icon rail without a logo: the brand's first letter. */}
               {!showLogo && typeof brand === 'string' && (
-                <span className="hidden w-full text-center font-serif text-lg leading-none italic group-data-[collapsible=icon]:block">
+                <span className="hidden w-full text-center font-serif text-lg leading-none group-data-[collapsible=icon]:block">
                   {brand.charAt(0)}
                 </span>
               )}
@@ -240,15 +240,14 @@ export function AppSidebar({
                   // Plain link.
                   return (
                     <SidebarMenuItem key={item.href}>
-                      <Link href={item.href}>
-                        <SidebarMenuButton
-                          tooltip={item.label}
-                          isActive={isActiveHref(item.href)}
-                        >
-                          <Icon />
-                          <span>{item.label}</span>
-                        </SidebarMenuButton>
-                      </Link>
+                      <SidebarMenuButton
+                        render={<Link href={item.href} />}
+                        tooltip={item.label}
+                        isActive={isActiveHref(item.href)}
+                      >
+                        <Icon />
+                        <span>{item.label}</span>
+                      </SidebarMenuButton>
                     </SidebarMenuItem>
                   );
                 })}
@@ -268,25 +267,26 @@ export function AppSidebar({
                 : item.href === '/'
                   ? pathname === '/'
                   : pathname.startsWith(item.href);
-              const button = (
-                <SidebarMenuButton tooltip={item.label} isActive={isActive}>
-                  <Icon />
-                  <span>{item.label}</span>
-                </SidebarMenuButton>
-              );
               return (
                 <SidebarMenuItem key={item.href}>
-                  {item.newTab ? (
-                    <a
-                      href={localizeHref(item.href)}
-                      target="_blank"
-                      rel="noopener noreferrer"
-                    >
-                      {button}
-                    </a>
-                  ) : (
-                    <Link href={item.href}>{button}</Link>
-                  )}
+                  <SidebarMenuButton
+                    render={
+                      item.newTab ? (
+                        <a
+                          href={localizeHref(item.href)}
+                          target="_blank"
+                          rel="noopener noreferrer"
+                        />
+                      ) : (
+                        <Link href={item.href} />
+                      )
+                    }
+                    tooltip={item.label}
+                    isActive={isActive}
+                  >
+                    <Icon />
+                    <span>{item.label}</span>
+                  </SidebarMenuButton>
                 </SidebarMenuItem>
               );
             })}

@@ -61,7 +61,7 @@ function AgentListPage() {
           stack instead of fighting over one line. */}
       <div className="flex flex-col gap-3 sm:flex-row sm:items-start sm:justify-between sm:gap-4">
         <div className="min-w-0">
-          <h1 className="text-xl font-semibold sm:text-2xl">
+          <h1 className="font-serif text-3xl font-normal tracking-tight md:text-4xl">
             {m['settings.agent.title']()}
           </h1>
           <p className="text-muted-foreground text-sm">

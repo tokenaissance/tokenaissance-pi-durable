@@ -183,7 +183,7 @@ function PreviewBanner({
     );
   }
   return (
-    <div className="mx-auto mb-8 flex max-w-3xl flex-wrap items-center gap-3 rounded-xl border border-amber-300/70 bg-amber-50 px-4 py-3 text-sm text-amber-900 dark:border-amber-500/30 dark:bg-amber-500/10 dark:text-amber-200">
+    <div className="border-border bg-muted/50 text-foreground mx-auto mb-8 flex max-w-3xl flex-wrap items-center gap-3 rounded-xl border px-4 py-3 text-sm">
       <Eye className="size-4 shrink-0" />
       <span className="min-w-0 flex-1">{text}</span>
       {action}
@@ -209,7 +209,7 @@ function BlogPostPage() {
     post.source === 'local' ? loadLocalPost(post.slug, locale)?.default : null;
 
   return (
-    <div className="bg-background text-foreground flex min-h-screen flex-col">
+    <div className="bg-background text-foreground flex min-h-svh flex-col">
       <Header />
       <main className="flex-1 px-4 py-12 md:px-8 md:py-16">
         {post.preview && (
@@ -230,11 +230,11 @@ function BlogPostPage() {
 
           <header className="border-border mt-8 mb-6 border-b pb-6">
             {post.sponsored && (
-              <span className="text-muted-foreground border-border mb-3 inline-block rounded-full border px-2.5 py-0.5 text-xs font-medium tracking-wide uppercase">
+              <span className="text-muted-foreground border-border mb-3 inline-block rounded-md border px-2.5 py-0.5 text-xs font-medium tracking-wide uppercase">
                 {m['blog.sponsored']()}
               </span>
             )}
-            <h1 className="text-foreground text-3xl font-semibold tracking-tight md:text-4xl">
+            <h1 className="text-foreground font-serif text-4xl font-normal tracking-tight md:text-5xl">
               {post.title}
             </h1>
             <div className="text-muted-foreground mt-4 flex items-center gap-4 text-sm">
@@ -267,7 +267,7 @@ function BlogPostPage() {
             <img
               src={post.image}
               alt={post.title}
-              className="border-border mb-8 w-full rounded-2xl border object-cover"
+              className="border-border mb-8 w-full rounded-xl border object-cover"
             />
           )}
 

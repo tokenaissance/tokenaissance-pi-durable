@@ -9,7 +9,7 @@ export function CTA() {
   return (
     <section className="px-4 pb-24 sm:pb-24">
       <div className="mx-auto max-w-5xl">
-        <div className="rounded-3xl border border-dashed px-6 py-12 text-center sm:px-10 sm:py-16">
+        <div className="rounded-xl border px-6 py-12 text-center sm:px-10 sm:py-16">
           <h2 className="mx-auto max-w-3xl font-serif text-4xl leading-[1.1] font-medium tracking-tight sm:text-5xl lg:text-5xl">
             {m['landing.cta.headline']()}
           </h2>
@@ -21,7 +21,7 @@ export function CTA() {
               href="/settings"
               className={cn(
                 buttonVariants({ size: 'lg' }),
-                'h-12 gap-2 rounded-full px-8'
+                'min-h-11 gap-2 sm:min-h-0'
               )}
             >
               {m['landing.cta.button']()}

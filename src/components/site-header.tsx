@@ -29,40 +29,40 @@ export function SiteHeader({ navLinks }: { navLinks?: NavLink[] }) {
   const user = session?.user;
 
   return (
-    <header className="bg-background/80 sticky top-0 z-50 w-full backdrop-blur-sm">
+    <header className="bg-background border-border sticky top-0 z-50 w-full border-b">
       <div className="mx-auto flex h-16 max-w-6xl items-center justify-between px-4 sm:px-6">
-        {/* Brand */}
-        <Link href="/" className="flex items-center">
-          <span className="font-serif text-lg italic">
-            {envConfigs.app_name}
-          </span>
-        </Link>
+        <div className="flex min-w-0 items-center gap-8">
+          {/* Brand */}
+          <Link href="/" className="flex shrink-0 items-center">
+            <span className="font-serif text-lg">{envConfigs.app_name}</span>
+          </Link>
 
-        {/* Desktop nav */}
-        <nav className="hidden items-center gap-6 md:flex">
-          {navLinks?.map((link) =>
-            isExternalHref(link.href) ? (
-              <a
-                key={link.href}
-                href={link.href}
-                target="_blank"
-                rel="noopener noreferrer"
-                className="text-muted-foreground hover:text-foreground text-sm transition-colors"
-              >
-                {link.label}
-              </a>
-            ) : (
-              <Link
-                key={link.href}
-                href={link.href}
-                target={link.external ? '_blank' : undefined}
-                className="text-muted-foreground hover:text-foreground text-sm transition-colors"
-              >
-                {link.label}
-              </Link>
-            )
-          )}
-        </nav>
+          {/* Desktop nav */}
+          <nav className="hidden items-center gap-6 md:flex">
+            {navLinks?.map((link) =>
+              isExternalHref(link.href) ? (
+                <a
+                  key={link.href}
+                  href={link.href}
+                  target="_blank"
+                  rel="noopener noreferrer"
+                  className="text-muted-foreground hover:text-foreground text-sm transition-colors"
+                >
+                  {link.label}
+                </a>
+              ) : (
+                <Link
+                  key={link.href}
+                  href={link.href}
+                  target={link.external ? '_blank' : undefined}
+                  className="text-muted-foreground hover:text-foreground text-sm transition-colors"
+                >
+                  {link.label}
+                </Link>
+              )
+            )}
+          </nav>
+        </div>
 
         {/* Desktop actions */}
         <div className="hidden items-center gap-3 md:flex">
@@ -75,7 +75,10 @@ export function SiteHeader({ navLinks }: { navLinks?: NavLink[] }) {
               image={user.image}
             />
           ) : (
-            <Link href="/settings" className={cn(buttonVariants(), 'gap-1.5')}>
+            <Link
+              href="/settings"
+              className={cn(buttonVariants(), 'min-h-11 gap-1.5 sm:min-h-0')}
+            >
               {m['common.nav.get_started']()}
               <ArrowRight className="size-4" />
             </Link>
@@ -84,7 +87,7 @@ export function SiteHeader({ navLinks }: { navLinks?: NavLink[] }) {
 
         {/* Mobile toggle */}
         <button
-          className="p-2 md:hidden"
+          className="flex size-11 items-center justify-center md:hidden"
           onClick={() => setMobileOpen(!mobileOpen)}
           aria-label={mobileOpen ? 'Close menu' : 'Open menu'}
           aria-expanded={mobileOpen}
@@ -104,7 +107,7 @@ export function SiteHeader({ navLinks }: { navLinks?: NavLink[] }) {
                   href={link.href}
                   target="_blank"
                   rel="noopener noreferrer"
-                  className="text-muted-foreground hover:bg-accent hover:text-foreground rounded-md px-3 py-2 text-sm transition-colors"
+                  className="text-muted-foreground hover:bg-accent hover:text-foreground flex min-h-11 items-center rounded-md px-3 py-2 text-sm transition-colors"
                   onClick={() => setMobileOpen(false)}
                 >
                   {link.label}
@@ -114,7 +117,7 @@ export function SiteHeader({ navLinks }: { navLinks?: NavLink[] }) {
                   key={link.href}
                   href={link.href}
                   target={link.external ? '_blank' : undefined}
-                  className="text-muted-foreground hover:bg-accent hover:text-foreground rounded-md px-3 py-2 text-sm transition-colors"
+                  className="text-muted-foreground hover:bg-accent hover:text-foreground flex min-h-11 items-center rounded-md px-3 py-2 text-sm transition-colors"
                   onClick={() => setMobileOpen(false)}
                 >
                   {link.label}
@@ -135,7 +138,7 @@ export function SiteHeader({ navLinks }: { navLinks?: NavLink[] }) {
             ) : (
               <Link
                 href="/settings"
-                className={cn(buttonVariants(), 'gap-1.5')}
+                className={cn(buttonVariants(), 'min-h-11 gap-1.5 sm:min-h-0')}
                 onClick={() => setMobileOpen(false)}
               >
                 {m['common.nav.get_started']()}

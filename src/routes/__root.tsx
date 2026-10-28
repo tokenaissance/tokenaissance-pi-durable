@@ -235,7 +235,7 @@ function RootDocument({ children }: { children: ReactNode }) {
 
 function NotFound() {
   return (
-    <div className="bg-background text-foreground flex min-h-screen flex-col items-center justify-center gap-4">
+    <div className="bg-background text-foreground flex min-h-svh flex-col items-center justify-center gap-4">
       <h1 className="text-6xl font-bold">404</h1>
       <p className="text-muted-foreground">Page not found</p>
       <a href="/" className="text-sm underline underline-offset-4">
@@ -247,7 +247,7 @@ function NotFound() {
 
 function RootError({ error, reset }: ErrorComponentProps) {
   return (
-    <div className="bg-background text-foreground flex min-h-screen flex-col items-center justify-center gap-4">
+    <div className="bg-background text-foreground flex min-h-svh flex-col items-center justify-center gap-4">
       <h1 className="text-4xl font-bold">Oops</h1>
       <p className="text-muted-foreground">
         Something went wrong. Please try again.

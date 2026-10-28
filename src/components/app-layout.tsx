@@ -130,8 +130,12 @@ export function AppLayout({
 
   if (isPending || !authorized || !session?.user) {
     return (
-      <div className="bg-background flex min-h-screen items-center justify-center">
-        <div className="flex flex-col items-center gap-3">
+      <div className="bg-background flex min-h-svh items-center justify-center">
+        <div
+          role="status"
+          aria-live="polite"
+          className="flex flex-col items-center gap-3"
+        >
           <div className="border-primary size-6 animate-spin rounded-full border-2 border-t-transparent" />
           <span className="text-muted-foreground text-sm">Loading...</span>
         </div>

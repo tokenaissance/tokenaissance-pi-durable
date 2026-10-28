@@ -209,7 +209,9 @@ function AdminSettingsPage() {
     <div className="space-y-6 p-6 lg:max-w-5xl">
       <div className="flex items-start justify-between gap-4">
         <div className="min-w-0">
-          <h1 className="text-2xl font-bold">{m['admin.settings.title']()}</h1>
+          <h1 className="font-serif text-3xl font-normal tracking-tight md:text-4xl">
+            {m['admin.settings.title']()}
+          </h1>
           <p className="text-muted-foreground">
             {m['admin.settings.description']()}
           </p>

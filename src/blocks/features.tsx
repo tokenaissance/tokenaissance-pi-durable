@@ -22,30 +22,27 @@ export function Features() {
   ];
 
   return (
-    <section id="features" className="px-4 py-24 sm:py-32">
+    <section id="features" className="px-4 py-20 sm:py-28">
       <div className="mx-auto max-w-5xl">
-        <div className="mb-20 text-center">
+        <div className="mb-12 max-w-xl">
           <h2 className="font-serif text-4xl font-normal tracking-tight sm:text-5xl">
             {m['landing.features.title']()}
           </h2>
-          <p className="text-muted-foreground mx-auto mt-5 max-w-lg">
+          <p className="text-muted-foreground mt-5 text-base leading-relaxed">
             {m['landing.features.description']()}
           </p>
         </div>
-        <div className="grid gap-5 sm:grid-cols-2 lg:grid-cols-3">
+        {/* A divided index, not six equal cards: the 3×2 feature grid is the
+            template tell. The hairline carries the rhythm instead. */}
+        <div className="grid gap-x-10 sm:grid-cols-2">
           {features.map(({ key, icon: Icon }) => (
-            <div
-              key={key}
-              className="group border-border bg-card hover:border-foreground/20 relative flex flex-col gap-4 rounded-2xl border p-6 transition-all hover:shadow-sm"
-            >
-              <div className="space-y-2">
-                {/* Icon beside the heading, not in a tile above it: the tile is
-                    the feature-card template every generator produces. */}
-                <h3 className="flex items-center gap-2.5 font-medium">
-                  <Icon
-                    className="text-muted-foreground size-4 shrink-0"
-                    strokeWidth={1.75}
-                  />
+            <div key={key} className="border-border flex gap-4 border-b py-6">
+              <Icon
+                className="text-muted-foreground mt-1 size-4 shrink-0"
+                strokeWidth={1.75}
+              />
+              <div className="min-w-0 space-y-1.5">
+                <h3 className="font-medium">
                   {tDynamic(`landing.features.${key}.title`)}
                 </h3>
                 <p className="text-muted-foreground text-sm leading-relaxed">

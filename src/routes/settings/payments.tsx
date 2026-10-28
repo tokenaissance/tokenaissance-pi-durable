@@ -199,19 +199,27 @@ function PaymentsPage() {
   return (
     <div className="space-y-6 p-4 md:p-6">
       <div>
-        <h1 className="text-2xl font-bold">{m['settings.payments.title']()}</h1>
+        <h1 className="font-serif text-3xl font-normal tracking-tight md:text-4xl">
+          {m['settings.payments.title']()}
+        </h1>
         <p className="text-muted-foreground">
           {m['settings.payments.description']()}
         </p>
       </div>
 
-      <div className="border-border flex gap-1 overflow-x-auto overflow-y-hidden border-b">
+      <div
+        role="tablist"
+        className="border-border flex gap-1 overflow-x-auto overflow-y-hidden border-b"
+      >
         {TABS.map((tb) => (
           <button
             key={tb}
+            type="button"
+            role="tab"
+            aria-selected={tab === tb}
             onClick={() => setTab(tb)}
             className={cn(
-              '-mb-px border-b-2 px-4 py-2 text-sm font-medium whitespace-nowrap transition-colors',
+              'focus-visible:ring-ring/50 -mb-px min-h-11 border-b-2 px-4 py-2 text-sm font-medium whitespace-nowrap transition-colors outline-none focus-visible:ring-3 sm:min-h-0',
               tab === tb
                 ? 'border-primary text-foreground'
                 : 'text-muted-foreground hover:text-foreground border-transparent'

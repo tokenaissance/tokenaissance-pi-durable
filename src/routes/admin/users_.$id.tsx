@@ -207,7 +207,9 @@ function UserDetailPage() {
           </AvatarFallback>
         </Avatar>
         <div className="min-w-0 flex-1">
-          <h1 className="truncate text-2xl font-bold">{user.name || '—'}</h1>
+          <h1 className="truncate font-serif text-3xl font-normal tracking-tight md:text-4xl">
+            {user.name || '—'}
+          </h1>
           <div className="text-muted-foreground flex flex-wrap items-center gap-2 text-sm">
             <span className="truncate">{user.email}</span>
             <Badge variant={user.emailVerified ? 'default' : 'secondary'}>

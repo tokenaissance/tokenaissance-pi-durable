@@ -42,10 +42,10 @@ export function SiteFooter({
   const year = new Date().getFullYear();
 
   return (
-    <footer className="bg-neutral-950 text-neutral-100">
+    <footer className="bg-night text-night-ink">
       <div className="mx-auto max-w-7xl px-6 pt-14 pb-6 sm:px-10 sm:pt-16 lg:px-16">
         {tagline && (
-          <p className="mb-12 w-full font-serif text-3xl leading-[1.15] tracking-tight text-neutral-100 italic sm:text-4xl">
+          <p className="text-night-ink mb-12 w-full font-serif text-3xl leading-[1.15] tracking-tight sm:text-4xl">
             {tagline}
           </p>
         )}
@@ -54,16 +54,18 @@ export function SiteFooter({
           <div
             className={cn(
               'grid gap-x-8 gap-y-10 sm:gap-x-12',
-              columns.length <= 3
-                ? 'grid-cols-2 sm:grid-cols-3'
-                : columns.length === 4
-                  ? 'grid-cols-2 sm:grid-cols-4'
-                  : 'grid-cols-2 sm:grid-cols-3 lg:grid-cols-5'
+              columns.length === 2
+                ? 'grid-cols-2'
+                : columns.length === 3
+                  ? 'grid-cols-2 sm:grid-cols-3'
+                  : columns.length === 4
+                    ? 'grid-cols-2 sm:grid-cols-4'
+                    : 'grid-cols-2 sm:grid-cols-3 lg:grid-cols-5'
             )}
           >
             {columns.map((col) => (
               <div key={col.title} className="space-y-5">
-                <p className="text-[13px] font-semibold tracking-wide text-neutral-100">
+                <p className="text-night-ink text-[13px] font-semibold tracking-wide">
                   {col.title}
                 </p>
                 <ul className="space-y-2">
@@ -73,7 +75,7 @@ export function SiteFooter({
                         <button
                           type="button"
                           onClick={link.onClick}
-                          className="text-sm text-neutral-400 transition-colors hover:text-neutral-100"
+                          className="text-night-ink/60 hover:text-night-ink inline-flex min-h-11 items-center text-sm transition-colors sm:min-h-0"
                         >
                           {link.label}
                         </button>
@@ -82,7 +84,7 @@ export function SiteFooter({
                           href={link.href}
                           target="_blank"
                           rel="noopener noreferrer"
-                          className="text-sm text-neutral-400 transition-colors hover:text-neutral-100"
+                          className="text-night-ink/60 hover:text-night-ink inline-flex min-h-11 items-center text-sm transition-colors sm:min-h-0"
                         >
                           {link.label}
                         </a>
@@ -90,7 +92,7 @@ export function SiteFooter({
                         <Link
                           href={link.href}
                           target={link.external ? '_blank' : undefined}
-                          className="text-sm text-neutral-400 transition-colors hover:text-neutral-100"
+                          className="text-night-ink/60 hover:text-night-ink inline-flex min-h-11 items-center text-sm transition-colors sm:min-h-0"
                         >
                           {link.label}
                         </Link>
@@ -114,7 +116,7 @@ export function SiteFooter({
                   aria-label={s.label}
                   target="_blank"
                   rel="noopener noreferrer"
-                  className="text-neutral-300 transition-colors hover:text-neutral-100"
+                  className="text-night-ink/70 hover:text-night-ink flex size-11 items-center justify-center transition-colors sm:size-auto"
                 >
                   <s.icon className="size-[18px]" />
                 </a>
@@ -125,13 +127,13 @@ export function SiteFooter({
           )}
           <LocaleSelector
             variant="pill"
-            className="border-neutral-700 text-neutral-200 hover:bg-white/5 hover:text-neutral-50"
+            className="border-night-ink/25 text-night-ink/80 hover:bg-night-ink/5 hover:text-night-ink"
           />
         </div>
 
         {/* Bottom bar */}
-        <div className="mt-6 flex flex-col gap-3 border-t border-neutral-800 pt-5 sm:flex-row sm:items-center sm:justify-between">
-          <span className="text-sm text-neutral-400">
+        <div className="border-night-ink/15 mt-6 flex flex-col gap-3 border-t pt-5 sm:flex-row sm:items-center sm:justify-between">
+          <span className="text-night-ink/60 text-sm">
             {copyright ||
               `© ${year} ${envConfigs.app_name}. All rights reserved.`}
           </span>

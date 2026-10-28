@@ -14,7 +14,6 @@ import {
   CardContent,
   CardDescription,
   CardHeader,
-  CardTitle,
 } from '@/components/ui/card';
 import {
   Field,
@@ -119,7 +118,7 @@ function DevicePage() {
   };
 
   return (
-    <div className="bg-muted flex min-h-svh flex-col items-center justify-center gap-6 p-6 md:p-10">
+    <div className="bg-background flex min-h-svh flex-col items-center justify-center gap-6 p-6 md:p-10">
       <div className="flex w-full max-w-md flex-col gap-6">
         <span className="text-foreground self-center font-serif text-lg">
           {envConfigs.app_name}
@@ -127,9 +126,12 @@ function DevicePage() {
         {outcome ? (
           <Card role="status" aria-live="polite">
             <CardHeader>
-              <CardTitle className="font-serif text-2xl leading-tight text-balance break-words">
+              <h1
+                data-slot="card-title"
+                className="text-xl leading-snug font-medium text-balance break-words"
+              >
                 {outcome === 'approved' ? 'Device approved' : 'Device denied'}
-              </CardTitle>
+              </h1>
               <CardDescription className="text-sm leading-relaxed break-words">
                 {outcome === 'approved'
                   ? 'You can return to your agent. It will continue on its own.'
@@ -140,9 +142,12 @@ function DevicePage() {
         ) : (
           <Card>
             <CardHeader>
-              <CardTitle className="font-serif text-2xl leading-tight text-balance break-words">
+              <h1
+                data-slot="card-title"
+                className="text-xl leading-snug font-medium text-balance break-words"
+              >
                 Approve a device
-              </CardTitle>
+              </h1>
               <CardDescription className="text-sm leading-relaxed break-words">
                 An application is asking to act on your behalf. Enter the code
                 it shows to continue.

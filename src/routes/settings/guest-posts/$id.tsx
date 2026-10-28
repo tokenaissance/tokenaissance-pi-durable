@@ -222,7 +222,7 @@ function GuestPostEditorPage() {
           {m['guest_posts.back']()}
         </Link>
         <div className="flex flex-wrap items-center gap-3">
-          <h1 className="text-2xl font-bold">
+          <h1 className="font-serif text-3xl font-normal tracking-tight md:text-4xl">
             {isNew
               ? m['guest_posts.new_title']()
               : m['guest_posts.edit_title']()}

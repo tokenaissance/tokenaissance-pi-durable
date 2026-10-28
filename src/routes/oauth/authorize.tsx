@@ -12,7 +12,6 @@ import {
   CardContent,
   CardDescription,
   CardHeader,
-  CardTitle,
 } from '@/components/ui/card';
 import { FieldGroup } from '@/components/ui/field';
 
@@ -135,7 +134,7 @@ function AuthorizePage() {
         : null;
 
   return (
-    <div className="bg-muted flex min-h-svh flex-col items-center justify-center gap-6 p-6 md:p-10">
+    <div className="bg-background flex min-h-svh flex-col items-center justify-center gap-6 p-6 md:p-10">
       <div className="flex w-full max-w-md flex-col gap-6">
         <span className="text-foreground self-center font-serif text-lg">
           {envConfigs.app_name}
@@ -143,9 +142,12 @@ function AuthorizePage() {
         {view.status === 'invalid' ? (
           <Card>
             <CardHeader>
-              <CardTitle className="font-serif text-2xl leading-tight text-balance break-words">
+              <h1
+                data-slot="card-title"
+                className="text-xl leading-snug font-medium text-balance break-words"
+              >
                 Request could not be authorized
-              </CardTitle>
+              </h1>
               <CardDescription className="text-sm leading-relaxed break-words">
                 {view.message}
               </CardDescription>
@@ -159,9 +161,12 @@ function AuthorizePage() {
         ) : view.status === 'redirect' ? (
           <Card>
             <CardHeader>
-              <CardTitle className="font-serif text-2xl leading-tight text-balance break-words">
+              <h1
+                data-slot="card-title"
+                className="text-xl leading-snug font-medium text-balance break-words"
+              >
                 Returning to the application
-              </CardTitle>
+              </h1>
               <CardDescription className="text-sm leading-relaxed break-words">
                 The request could not be completed; the application was told
                 why.
@@ -171,9 +176,12 @@ function AuthorizePage() {
         ) : (
           <Card aria-busy={mutation.isPending}>
             <CardHeader>
-              <CardTitle className="font-serif text-2xl leading-tight text-balance break-words">
+              <h1
+                data-slot="card-title"
+                className="text-xl leading-snug font-medium text-balance break-words"
+              >
                 Authorize {view.client.name}
-              </CardTitle>
+              </h1>
               <CardDescription className="text-sm leading-relaxed break-words">
                 {view.client.name} is requesting access to your{' '}
                 {envConfigs.app_name} account.

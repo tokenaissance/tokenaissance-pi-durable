@@ -23,7 +23,7 @@ function HomePage() {
   const { posts } = Route.useLoaderData();
 
   return (
-    <div className="bg-background text-foreground flex min-h-screen flex-col">
+    <div className="bg-background text-foreground flex min-h-svh flex-col">
       <Header />
       <main>
         <Hero />

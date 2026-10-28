@@ -73,7 +73,7 @@ function StaticPage() {
   return (
     <article>
       <header className="border-border mb-6 border-b pb-5">
-        <h1 className="text-foreground text-3xl font-semibold tracking-tight md:text-4xl">
+        <h1 className="text-foreground font-serif text-4xl font-normal tracking-tight md:text-5xl">
           {meta.title}
         </h1>
         <p className="text-muted-foreground mt-2 text-sm">{meta.description}</p>

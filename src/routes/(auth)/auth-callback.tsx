@@ -81,9 +81,12 @@ function AuthCallbackPage() {
   }, [isPending, session?.user, configQuery.isSuccess, configQuery.data]);
 
   return (
-    <div className="bg-muted flex min-h-svh flex-col items-center justify-center gap-3 p-6">
+    <div className="bg-background flex min-h-svh flex-col items-center justify-center gap-3 p-6">
+      <h1 className="sr-only">{m['common.auth_callback.redirecting']()}</h1>
       {error ? (
-        <p className="text-destructive text-sm">{error}</p>
+        <p role="alert" className="text-destructive text-sm">
+          {error}
+        </p>
       ) : (
         <>
           <Loader2 className="text-muted-foreground size-5 animate-spin" />
