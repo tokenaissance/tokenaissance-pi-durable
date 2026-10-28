@@ -67,8 +67,8 @@ jobs:
         run: pnpm test:agent
 
       - name: Wire the shared VCS authz and token claims
-        # The bridge sits next to the VCS in production. The dev Worker reads it
-        # for vcs_health; vcs_auth signs its own tokens and does not use it.
+        # The Worker reads vcs-authz for vcs_health; vcs_auth signs its own
+        # tokens and does not use the health endpoint.
         # The signing key itself is set once, by hand: it is a private key.
         # These run before the deploy so a failed upload cannot strand them.
         run: |

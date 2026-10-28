@@ -190,16 +190,11 @@ Two ways this goes wrong:
 
 ## Log correlation
 
-Each request gets a `crypto.randomUUID()` at the edge. It is:
-
-- returned in the `x-request-id` response header,
-- sent to the bridge as `x-request-id`, and
-- written to both logs (edge: `svc: "edge"`, bridge: `svc: "bridge"`).
-
-So one client request is exactly one line in each place, joinable on
-`request_id`. The bridge also receives `x-client-id` (the actor's user id) and
-logs it, which is how "who did this" survives the hop without the bridge
-knowing anything about accounts.
+Each Worker request gets a `crypto.randomUUID()` and returns it in
+`x-request-id`; the same id is written to the Worker log. The authz and lore
+hops are separate services: they do not receive the OAuth caller identity, and
+there is no bridge hop carrying `x-client-id` anymore. Use the Worker request id
+for the control-plane side; query lore/authz logs separately for the data side.
 
 ## What does not go through here
 

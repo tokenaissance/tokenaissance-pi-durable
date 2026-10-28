@@ -79,8 +79,8 @@ token 分层（只覆盖 lore 路径）：
 Desktop harness ──PKCE──────────┐
 Cloud agent ────device code────▶ OAuth AS (Worker) ──access token──▶ MCP resource server
 CI / autonomous ─client creds───┘                                        │
-                                                                         ├──lore JWT──▶ Lore VCS ──fragments──▶ lore-store
-                                                                         └──vcs_health──▶ bridge ──health_check──▶ Lore VCS
+                                                                         ├──lore JWT──▶ ingress-nginx ──auth-url──▶ vcs-authz ──▶ Lore VCS ──fragments──▶ lore-store
+                                                                         └──vcs_health──▶ vcs-authz ──health_check──▶ Lore VCS
 ```
 
 | 节点                | 含义                                                        |
@@ -92,11 +92,11 @@ CI / autonomous ─client creds───┘                                     
 | MCP resource server | `vcs_auth` 做 RFC 8693 exchange                             |
 | Lore VCS            | 验 JWKS、`aud`、`permissions`；41337 gRPC + QUIC（集群内）  |
 | lore-store          | 10 Gi PVC                                                   |
-| bridge              | `/health` · `/readyz`                                       |
+| vcs-authz           | `/authz` · `/health` · `/readyz` · `/livez`                 |
 
 边：`PKCE`、`device code`、`client credentials`、`access token`、`lore JWT`、`fragments`、`vcs_health`、`health_check`。
 
-**Data plane boundary:** the diagram's `Lore VCS` node is the in-cluster service. The public Cloudflare hostname only serves the bridge on 443; the public 41337 data path is not routed. The CLI holds the lore JWT and must reach the VCS over 443 gRPC (proposed) or Spectrum/DNS-only 41337.
+**Data plane boundary:** the diagram's `Lore VCS` node is the in-cluster service. The public `vcs-grpc.tokenaissance.com` path goes through Cloudflare gRPC, ingress-nginx, `vcs-authz`, and then `lore:41337`; the public 41337 data path and public QUIC are not routed. The CLI holds the lore JWT and reaches the VCS only over 443 gRPC.
 
 ### 3.2 pi-durable MCP（scene `2HKKSdtltm`）
 
