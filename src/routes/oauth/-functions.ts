@@ -7,6 +7,11 @@
  * they never reach the client bundle.
  */
 import { createServerFn } from '@tanstack/react-start';
+import {
+  loadDeviceRequest,
+  USER_CODE_RE,
+  type DeviceRequestView,
+} from '@/server/oauth/device-view';
 
 import {
   authorizeContextSchema,
@@ -35,20 +40,6 @@ export type AuthorizeDecisionResult =
   | { status: 'unauthenticated' }
   | { status: 'error'; message: string };
 
-export type DeviceRequestView =
-  | { status: 'empty' }
-  | { status: 'invalid' }
-  | {
-      status: 'pending';
-      userCode: string;
-      clientName: string;
-      scopes: string[];
-    }
-  | { status: 'approved' }
-  | { status: 'denied' }
-  | { status: 'expired' }
-  | { status: 'used' };
-
 export type DeviceDecisionResult =
   | { status: 'approved' }
   | { status: 'denied' }
@@ -71,8 +62,6 @@ function callbackUrl(
   }
   return url.toString();
 }
-
-const USER_CODE_RE = /^[A-Z2-9]{4,16}$/;
 
 export const getOAuthSession = createServerFn({ method: 'GET' }).handler(
   async (): Promise<OAuthSessionUser | null> => {
@@ -284,32 +273,13 @@ export const submitAuthorizeDecision = createServerFn({ method: 'POST' })
 export const getDeviceRequest = createServerFn({ method: 'GET' })
   .inputValidator(deviceLookupSchema)
   .handler(async ({ data }): Promise<DeviceRequestView> => {
-    const code = (data.user_code ?? '').trim().toUpperCase();
-    if (!code) return { status: 'empty' };
-    if (!USER_CODE_RE.test(code)) return { status: 'invalid' };
-
     // The page guard is not a server boundary: this server function is
     // callable directly, so require a session before revealing client/scopes.
     const session = await getOAuthSession();
     if (!session) return { status: 'empty' };
 
     const { oauthDeps } = await import('@/server/oauth/deps');
-    const { splitScopes } = await import('@/server/oauth/domain');
-    const deps = oauthDeps();
-    const record = await deps.repos.devices.findByUserCode(code);
-    if (!record) return { status: 'invalid' };
-    if (record.expiresAt <= deps.clock.now()) return { status: 'expired' };
-    if (record.status === 'consumed') return { status: 'used' };
-    if (record.status === 'approved') return { status: 'approved' };
-    if (record.status === 'denied') return { status: 'denied' };
-
-    const client = await deps.repos.clients.findByClientId(record.clientId);
-    return {
-      status: 'pending',
-      userCode: code,
-      clientName: client?.name ?? 'An application',
-      scopes: splitScopes(record.scope),
-    };
+    return loadDeviceRequest(oauthDeps(), data.user_code);
   });
 
 /** Approve or deny a pending device code for the signed-in user. */

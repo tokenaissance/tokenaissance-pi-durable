@@ -60,6 +60,7 @@ const {
   revokeRefresh,
   verifyMcpToken,
 } = await import('../src/server/oauth/use-cases');
+const { loadDeviceRequest } = await import('../src/server/oauth/device-view');
 
 const deps = oauthDeps();
 const secrets = createSecrets();
@@ -274,15 +275,13 @@ test('refresh rotation revokes the old token and stores the real env', async () 
     { name: 'OAuthError', code: 'invalid_grant' }
   );
 
-  // A replay is a breach signal: the rotated token belongs to the same
-  // family and must be revoked too (RFC 9700).
-  await assert.rejects(
-    refresh(deps, {
-      refreshToken: rotated.refresh_token!,
-      clientId: PUBLIC_CLIENT,
-    }),
-    { name: 'OAuthError', code: 'invalid_grant' }
-  );
+  // A lost-response retry inside the grace window must not kill the rotated
+  // token; outside it, replay is treated as theft (covered below).
+  const again = await refresh(deps, {
+    refreshToken: rotated.refresh_token!,
+    clientId: PUBLIC_CLIENT,
+  });
+  assert.ok(again.access_token);
 
   const [stored] = await db()
     .select()
@@ -380,6 +379,41 @@ test('device flow: pending, approve, tokens, then consumed', async () => {
   );
 });
 
+test('device view is a pure, session-free lookup', async () => {
+  const start = await deviceAuthorization(deps, { clientId: DEVICE_CLIENT });
+  const view = await loadDeviceRequest(deps, start.user_code);
+  assert.deepEqual(view, {
+    status: 'pending',
+    userCode: start.user_code,
+    clientName: 'Cloud agent',
+    scopes: ['lore:read', 'lore:write'],
+  });
+  assert.equal((await loadDeviceRequest(deps, 'NOPE')).status, 'invalid');
+});
+
+test('device polls use an atomic slot and increase the backoff', async () => {
+  const start = await deviceAuthorization(deps, { clientId: DEVICE_CLIENT });
+  const results = await Promise.allSettled([
+    pollDeviceCode(deps, {
+      deviceCode: start.device_code,
+      clientId: DEVICE_CLIENT,
+    }),
+    pollDeviceCode(deps, {
+      deviceCode: start.device_code,
+      clientId: DEVICE_CLIENT,
+    }),
+  ]);
+  const codes = results.map((result) =>
+    result.status === 'rejected' ? result.reason.code : 'token'
+  );
+  assert.deepEqual(codes.sort(), ['authorization_pending', 'slow_down']);
+
+  const record = await deps.repos.devices.findByDeviceCode(
+    await secrets.sha256(start.device_code)
+  );
+  assert.equal(record?.pollInterval, 10);
+});
+
 test('device flow: denied and expired codes are terminal errors', async () => {
   const denied = await deviceAuthorization(deps, { clientId: DEVICE_CLIENT });
   await denyDevice(deps, denied.user_code);
@@ -432,6 +466,7 @@ test('exchangeForLore signs an aud=lore-service JWT with derived claims', async 
   assert.equal(claims.aud, 'lore-service');
   assert.equal(claims.sub, USER_ID);
   assert.equal(claims.azp, PUBLIC_CLIENT);
+  assert.deepEqual(claims.act, { sub: PUBLIC_CLIENT });
   assert.equal(claims.env, 'development');
   assert.deepEqual([...claims.permissions!].sort(), ['read', 'write']);
   assert.deepEqual(claims.root_domains, ['lore', 'vcs.example.test']);
@@ -501,6 +536,16 @@ test('refresh replay revokes the whole token family', async () => {
     refreshToken: first.refresh_token!,
     clientId: PUBLIC_CLIENT,
   });
+  // Age the old row beyond the grace window, then replay.
+  await db()
+    .update(schema.oauthRefreshToken)
+    .set({ revokedAt: new Date(Date.now() - 60_000) })
+    .where(
+      eq(
+        schema.oauthRefreshToken.refreshHash,
+        await secrets.sha256(first.refresh_token!)
+      )
+    );
   await assert.rejects(
     refresh(deps, {
       refreshToken: first.refresh_token!,

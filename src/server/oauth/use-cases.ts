@@ -17,6 +17,8 @@ const DEVICE_TTL = 600;
 const DEVICE_POLL_INTERVAL = 5;
 
 const REFRESH_TTL = 30 * 24 * 60 * 60;
+/** A lost-response retry inside this window keeps the family alive. */
+const REFRESH_REPLAY_GRACE_SECONDS = 30;
 
 const DEVICE_GRANT = 'urn:ietf:params:oauth:grant-type:device_code';
 
@@ -289,7 +291,16 @@ export async function refresh(
       'refresh token was issued to another client'
     );
   if (record.revokedAt !== null) {
-    await deps.repos.refresh.revokeFamily(record.userId, client.clientId, now);
+    // A client that lost the response may retry the old token seconds later.
+    // Do not nuke the whole family for that transient race; a replay outside
+    // the grace window is treated as token theft (RFC 9700).
+    if (now - record.revokedAt > REFRESH_REPLAY_GRACE_SECONDS) {
+      await deps.repos.refresh.revokeFamily(
+        record.userId,
+        client.clientId,
+        now
+      );
+    }
     throw new OAuthError(
       'invalid_grant',
       400,
@@ -494,17 +505,23 @@ export async function pollDeviceCode(
     throw new OAuthError('invalid_grant', 400, 'device_code is invalid');
   if (record.expiresAt <= now) throw new OAuthError('expired_token', 400);
 
-  // RFC 8628 §3.5: poll no faster than the advertised interval. Only pending
-  // codes are throttled; once approved the client may collect the token.
-  if (
-    record.status === 'pending' &&
-    record.lastPolledAt != null &&
-    now - record.lastPolledAt < DEVICE_POLL_INTERVAL
-  ) {
-    await deps.repos.devices.markPolled(record.id, now);
-    throw new OAuthError('slow_down', 400);
+  // RFC 8628 §3.5: poll no faster than the advertised interval. The atomic
+  // slot makes parallel polls compete; the loser gets slow_down and a larger
+  // interval. Once approved, collection is not throttled.
+  if (record.status === 'pending') {
+    const interval = record.pollInterval ?? DEVICE_POLL_INTERVAL;
+    const polled = await deps.repos.devices.markPolled(
+      record.id,
+      now,
+      interval
+    );
+    if (!polled) {
+      await deps.repos.devices.bumpPollInterval(record.id, interval);
+      throw new OAuthError('slow_down', 400);
+    }
+  } else {
+    await deps.repos.devices.markPolled(record.id, now, 0);
   }
-  await deps.repos.devices.markPolled(record.id, now);
 
   switch (record.status) {
     case 'pending':
@@ -621,7 +638,10 @@ export async function exchangeForLore(
     sub: claims.sub,
     azp: claims.azp,
     scope,
-    ...(claims.act?.sub ? { act: claims.act } : {}),
+    // The access token's client is the actor when no explicit delegation was
+    // carried on the subject token. This makes `act` present for every lore
+    // JWT instead of reserving a claim nothing populates.
+    act: claims.act ?? { sub: claims.azp },
   });
   return {
     token: lore.token,

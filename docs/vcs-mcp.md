@@ -274,7 +274,7 @@ The lore JWT carries the claims the VCS authorizes on:
 | `permissions`  | derived from scope (`lore:read` → read; `lore:write` → read+write) |
 | `root_domains` | `VCS_JWT_ROOT_DOMAINS`, split on commas                            |
 | `env`          | the deployment environment                                         |
-| `act`          | reserved; preserved if present; no current grant sets it           |
+| `act`          | `{sub: azp}` unless the subject token already carries one          |
 
 The VCS finds the public half at `/.well-known/jwks.json` and the issuer
 document at `/.well-known/openid-configuration`. Both are public: they contain

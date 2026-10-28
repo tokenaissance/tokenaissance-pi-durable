@@ -1,4 +1,4 @@
-import { and, eq, gt, isNotNull, isNull } from 'drizzle-orm';
+import { and, eq, gt, isNotNull, isNull, lte, or } from 'drizzle-orm';
 
 import { affectedRows, db } from '@/core/db';
 import {
@@ -186,21 +186,20 @@ export function createRepositories(): Repositories {
         };
       },
       async rotate(oldId, token, now) {
-        // Revoke and issue as one rotation: the conditional update makes a
-        // concurrent second use of the same refresh token lose.
-        const revoked = await db()
-          .update(oauthRefreshToken)
-          .set({ revokedAt: at(now) })
-          .where(
-            and(
-              eq(oauthRefreshToken.id, oldId),
-              isNull(oauthRefreshToken.revokedAt)
-            )
-          );
-        if (affectedRows(revoked) === 0) return false;
-        await db()
-          .insert(oauthRefreshToken)
-          .values({
+        // Revoke and issue as one rotation. SQLite/Postgres/MySQL support an
+        // interactive transaction; D1 falls back to the two-statement path.
+        const rotateWith = async (tx: any) => {
+          const revoked = await tx
+            .update(oauthRefreshToken)
+            .set({ revokedAt: at(now) })
+            .where(
+              and(
+                eq(oauthRefreshToken.id, oldId),
+                isNull(oauthRefreshToken.revokedAt)
+              )
+            );
+          if (affectedRows(revoked) === 0) return false;
+          await tx.insert(oauthRefreshToken).values({
             id: token.id,
             clientId: token.clientId,
             userId: token.userId,
@@ -211,7 +210,13 @@ export function createRepositories(): Repositories {
             expiresAt: at(token.expiresAt),
             rotatedFrom: token.rotatedFrom,
           });
-        return true;
+          return true;
+        };
+        const handle = db();
+        if (typeof (handle as any).transaction === 'function') {
+          return (handle as any).transaction(rotateWith);
+        }
+        return rotateWith(handle);
       },
       async revoke(refreshHash, now) {
         await db()
@@ -247,6 +252,7 @@ export function createRepositories(): Repositories {
             audience: device.audience,
             status: device.status,
             expiresAt: at(device.expiresAt),
+            pollInterval: device.pollInterval ?? 5,
           });
       },
       async findByDeviceCode(deviceCodeHash) {
@@ -299,10 +305,25 @@ export function createRepositories(): Repositories {
           );
         return (affectedRows(result) ?? 0) > 0;
       },
-      async markPolled(id, now) {
-        await db()
+      async markPolled(id, now, interval) {
+        const result = await db()
           .update(oauthDeviceCode)
           .set({ lastPolledAt: at(now) })
+          .where(
+            and(
+              eq(oauthDeviceCode.id, id),
+              or(
+                isNull(oauthDeviceCode.lastPolledAt),
+                lte(oauthDeviceCode.lastPolledAt, at(now - interval))
+              )
+            )
+          );
+        return (affectedRows(result) ?? 0) > 0;
+      },
+      async bumpPollInterval(id, interval) {
+        await db()
+          .update(oauthDeviceCode)
+          .set({ pollInterval: Math.min(interval + 5, 60) })
           .where(eq(oauthDeviceCode.id, id));
       },
       async markConsumed(id, now) {
@@ -334,5 +355,6 @@ function toDevice(row: any): DeviceCodeRecord {
     status: row.status,
     expiresAt: seconds(row.expiresAt),
     lastPolledAt: row.lastPolledAt ? seconds(row.lastPolledAt) : null,
+    pollInterval: row.pollInterval ?? 5,
   };
 }

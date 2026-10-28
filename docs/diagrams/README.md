@@ -12,7 +12,7 @@ scenes were removed from Excalidraw after these exports.
 | [oauth-vcs-auth-b2-historical-dark.png](oauth-vcs-auth-b2-historical-dark.png)     | B2 `2sMwQXGtFAp` (deleted)                                            | Historical: agent key → JWT           | 2026-10-28 |
 | [oauth-jwt-claims-b2-historical-dark.png](oauth-jwt-claims-b2-historical-dark.png) | B2 `3VTjEjDrOrX` (deleted)                                            | Historical: B2 claims                 | 2026-10-28 |
 
-Current diagrams reflect code at `610faf1` on `dev`. The public data plane is
+Current diagrams reflect the OAuth work on `dev`; see `git log` for the exact code commit. The public data plane is
 still in-cluster only: `vcs.tokenaissance.com:41337` is Cloudflare-proxied and
 not routed; use a 443 gRPC ingress or Spectrum/DNS-only for 41337.
 

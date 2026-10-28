@@ -910,6 +910,7 @@ export const oauthDeviceCode = table(
     approvedAt: integer('approved_at', { mode: 'timestamp_ms' }),
     deniedAt: integer('denied_at', { mode: 'timestamp_ms' }),
     lastPolledAt: integer('last_polled_at', { mode: 'timestamp_ms' }),
+    pollInterval: integer('poll_interval').notNull().default(5),
     createdAt: integer('created_at', { mode: 'timestamp_ms' })
       .default(sqliteNowMs)
       .notNull(),

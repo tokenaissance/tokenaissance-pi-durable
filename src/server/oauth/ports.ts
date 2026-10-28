@@ -109,8 +109,10 @@ export interface DeviceRepository {
   deny(userCode: string, now: number): Promise<boolean>;
   /** One-shot consume of an approved device code; false if it was already consumed. */
   markConsumed(id: string, now: number): Promise<boolean>;
-  /** Record a poll attempt, used to enforce the advertised interval. */
-  markPolled(id: string, now: number): Promise<void>;
+  /** Atomic poll slot: false when another poll already used this interval. */
+  markPolled(id: string, now: number, interval: number): Promise<boolean>;
+  /** Increase the backoff after a premature poll. */
+  bumpPollInterval(id: string, interval: number): Promise<void>;
 }
 
 export interface Repositories {

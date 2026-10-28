@@ -838,6 +838,7 @@ export const oauthDeviceCode = table(
     approvedAt: timestamp('approved_at'),
     deniedAt: timestamp('denied_at'),
     lastPolledAt: timestamp('last_polled_at'),
+    pollInterval: integer('poll_interval').notNull().default(5),
     createdAt: timestamp('created_at').defaultNow().notNull(),
   },
   (table) => [

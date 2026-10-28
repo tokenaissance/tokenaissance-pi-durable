@@ -29,7 +29,7 @@
 
 未改动（admin 面）：admin MCP 仍走 `authenticateAdmin` 的 agent key，Admin API 仍接受 better-auth session / agent key；`src/server/admin/*` 与 admin 路由未改。
 
-验证：`tests/oauth.test.ts` 12/12、`tests/vcs-mcp.test.ts` 15/15、`npx tsc --noEmit` 0 errors、`pnpm cf:build` 通过；dev 上 device flow → token → exchange → MCP `vcs_auth` 通过，lore CLI 在集群内完成 clone/branch/commit/push。§13 的切片与仓库的实际代码一致。
+验证：`tests/oauth.test.ts` 14/14、`tests/vcs-mcp.test.ts` 15/15、`npx tsc --noEmit` 0 errors、`pnpm cf:build` 通过；dev 上 device flow → token → exchange → MCP `vcs_auth` 通过，lore CLI 在集群内完成 clone/branch/commit/push。§13 的切片与仓库的实际代码一致。
 
 ## 1. 决策
 
@@ -39,7 +39,7 @@
    - 桌面 harness（DSH / Codex / Claude Code）：Authorization Code + PKCE，loopback 回调。
    - 云端 agent（有人拥有）：Device Authorization Grant（RFC 8628）。
    - CI / 自治 agent：Client Credentials（`private_key_jwt` 暂未实现）。
-4. `vcs_auth` 只做 **RFC 8693 token exchange**：`aud=mcp` 的 access token → `aud=lore-service` 的 lore JWT，保留 `sub`；`act` 仅保留已存在的值。
+4. `vcs_auth` 只做 **RFC 8693 token exchange**：`aud=mcp` 的 access token → `aud=lore-service` 的 lore JWT，保留 `sub`；`act` 在 exchange 时写为 `{sub: azp}`，若 subject token 已有 `act` 则保留。
 5. **user 面是 OAuth；admin 面保持现有模型**：人类管理员用 better-auth session，automation agent 用 `sa_admin_` agent key 调 admin MCP（再由它调 Admin API）。admin OAuth 不是本次改动。
 
 ### 为什么
@@ -275,7 +275,7 @@ export async function issueAccessToken(
 
 1. 校验签名、`aud`、`scope`、`exp`。
 2. RFC 8693 `token-exchange`：`subject_token` + 请求 scope；服务端按 subject ∩ requested 降权，audience 固定 `lore-service`。
-3. 返回 lore JWT：保留 `sub`，`permissions` 由 scope 映射（`lore:read` → `read`，`lore:write` → `read` + `write`），写 `root_domains`、`env`；`act` 仅保留已存在的值。
+3. 返回 lore JWT：保留 `sub`，`permissions` 由 scope 映射（`lore:read` → `read`，`lore:write` → `read` + `write`），写 `root_domains`、`env`；`act` 为 `{sub: azp}`，若 subject token 已有 `act` 则保留。
 4. 客户端拿 lore JWT 直连 lore；lore 用 JWKS 验签。公共数据面当前被 Cloudflare 的 41337 路由挡住，见 §0 caveat；集群内通过，外部需 443 gRPC 或 Spectrum/DNS-only。
 
 ### 7.5 Admin（保持现状）
@@ -286,20 +286,20 @@ export async function issueAccessToken(
 
 ## 8. Token claims
 
-| claim          | user token (`aud=mcp`)  | lore JWT (`aud=lore-service`)      |
-| -------------- | ----------------------- | ---------------------------------- |
-| `iss`          | Worker origin           | 同                                 |
-| `aud`          | `mcp`                   | `lore-service`                     |
-| `sub`          | user / service account  | 保留                               |
-| `azp`          | client_id               | 保留                               |
-| `act`          | 保留；当前无 grant 设置 | 保留；当前无 grant 设置            |
-| `scope`        | `lore:read lore:write`  | copied from access token           |
-| `permissions`  | —                       | `["read","write"]`                 |
-| `root_domains` | —                       | `["lore","vcs.tokenaissance.com"]` |
-| `env`          | dev/prod                | 同                                 |
-| `iat`          | issued at               | issued at                          |
-| `exp`          | 300s                    | 300s                               |
-| `jti`          | random replay id        | random replay id                   |
+| claim          | user token (`aud=mcp`) | lore JWT (`aud=lore-service`)      |
+| -------------- | ---------------------- | ---------------------------------- |
+| `iss`          | Worker origin          | 同                                 |
+| `aud`          | `mcp`                  | `lore-service`                     |
+| `sub`          | user / service account | 保留                               |
+| `azp`          | client_id              | 保留                               |
+| `act`          | —                      | `{sub: azp}`（subject 已有时保留） |
+| `scope`        | `lore:read lore:write` | copied from access token           |
+| `permissions`  | —                      | `["read","write"]`                 |
+| `root_domains` | —                      | `["lore","vcs.tokenaissance.com"]` |
+| `env`          | dev/prod               | 同                                 |
+| `iat`          | issued at              | issued at                          |
+| `exp`          | 300s                   | 300s                               |
+| `jti`          | random replay id       | random replay id                   |
 
 图：[JWT claims (OAuth implemented)](https://app.excalidraw.com/s/9Zq6XgRe98z/AvCuGxXPn1P) —— 上图是 11 个 box（exp·iat 合并），jti 见底部 note；下面 12 个 claim 与检查方对应。
 
