@@ -136,17 +136,17 @@ function AuthorizePage() {
 
   return (
     <div className="bg-muted flex min-h-svh flex-col items-center justify-center gap-6 p-6 md:p-10">
-      <div className="flex w-full max-w-sm flex-col gap-6">
-        <span className="text-muted-foreground self-center text-sm font-medium">
+      <div className="flex w-full max-w-md flex-col gap-6">
+        <span className="text-foreground self-center font-serif text-lg">
           {envConfigs.app_name}
         </span>
         {view.status === 'invalid' ? (
           <Card>
             <CardHeader>
-              <CardTitle className="text-xl text-balance break-words">
+              <CardTitle className="font-serif text-2xl leading-tight text-balance break-words">
                 Request could not be authorized
               </CardTitle>
-              <CardDescription className="break-words">
+              <CardDescription className="text-sm leading-relaxed break-words">
                 {view.message}
               </CardDescription>
             </CardHeader>
@@ -159,22 +159,22 @@ function AuthorizePage() {
         ) : view.status === 'redirect' ? (
           <Card>
             <CardHeader>
-              <CardTitle className="text-xl text-balance break-words">
+              <CardTitle className="font-serif text-2xl leading-tight text-balance break-words">
                 Returning to the application
               </CardTitle>
-              <CardDescription className="break-words">
+              <CardDescription className="text-sm leading-relaxed break-words">
                 The request could not be completed; the application was told
                 why.
               </CardDescription>
             </CardHeader>
           </Card>
         ) : (
-          <Card>
+          <Card aria-busy={mutation.isPending}>
             <CardHeader>
-              <CardTitle className="text-xl text-balance break-words">
+              <CardTitle className="font-serif text-2xl leading-tight text-balance break-words">
                 Authorize {view.client.name}
               </CardTitle>
-              <CardDescription className="break-words">
+              <CardDescription className="text-sm leading-relaxed break-words">
                 {view.client.name} is requesting access to your{' '}
                 {envConfigs.app_name} account.
               </CardDescription>
@@ -185,14 +185,11 @@ function AuthorizePage() {
                   <p id="requested-access" className="text-sm font-medium">
                     Requested access
                   </p>
-                  <ul
-                    aria-labelledby="requested-access"
-                    className="flex flex-col gap-2"
-                  >
+                  <ul aria-labelledby="requested-access" className="divide-y">
                     {view.scopes.map((scope) => (
                       <li
                         key={scope}
-                        className="flex flex-wrap items-baseline justify-between gap-x-3 gap-y-1 rounded-lg border px-3 py-2"
+                        className="flex flex-wrap items-baseline justify-between gap-x-3 gap-y-1 py-2.5"
                       >
                         <span className="text-sm">
                           {OAUTH_SCOPE_LABELS[scope] ??

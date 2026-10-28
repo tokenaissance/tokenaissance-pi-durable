@@ -120,17 +120,17 @@ function DevicePage() {
 
   return (
     <div className="bg-muted flex min-h-svh flex-col items-center justify-center gap-6 p-6 md:p-10">
-      <div className="flex w-full max-w-sm flex-col gap-6">
-        <span className="text-muted-foreground self-center text-sm font-medium">
+      <div className="flex w-full max-w-md flex-col gap-6">
+        <span className="text-foreground self-center font-serif text-lg">
           {envConfigs.app_name}
         </span>
         {outcome ? (
           <Card role="status" aria-live="polite">
             <CardHeader>
-              <CardTitle className="text-xl text-balance break-words">
+              <CardTitle className="font-serif text-2xl leading-tight text-balance break-words">
                 {outcome === 'approved' ? 'Device approved' : 'Device denied'}
               </CardTitle>
-              <CardDescription className="break-words">
+              <CardDescription className="text-sm leading-relaxed break-words">
                 {outcome === 'approved'
                   ? 'You can return to your agent. It will continue on its own.'
                   : 'The application was not authorized. You can close this window.'}
@@ -140,10 +140,10 @@ function DevicePage() {
         ) : (
           <Card>
             <CardHeader>
-              <CardTitle className="text-xl text-balance break-words">
+              <CardTitle className="font-serif text-2xl leading-tight text-balance break-words">
                 Approve a device
               </CardTitle>
-              <CardDescription className="break-words">
+              <CardDescription className="text-sm leading-relaxed break-words">
                 An application is asking to act on your behalf. Enter the code
                 it shows to continue.
               </CardDescription>
@@ -158,7 +158,7 @@ function DevicePage() {
               >
                 <FieldGroup>
                   {showLookup && lookup.status === 'pending' && (
-                    <div className="flex flex-col gap-2 rounded-lg border p-3">
+                    <div className="border-primary/40 flex flex-col gap-2 border-l-2 pl-3">
                       <p className="text-sm font-medium break-words">
                         {lookup.clientName} is requesting access
                       </p>
