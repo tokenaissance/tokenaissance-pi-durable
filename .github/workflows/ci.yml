@@ -60,5 +60,10 @@ jobs:
       - name: VCS MCP tests
         run: pnpm test:vcs
 
+      # OAuth authorization server: PKCE, refresh, client credentials, device
+      # code and the RFC 8693 exchange, on an isolated sqlite database.
+      - name: OAuth tests
+        run: pnpm test:oauth
+
       - name: Formatting
         run: pnpm format:check
