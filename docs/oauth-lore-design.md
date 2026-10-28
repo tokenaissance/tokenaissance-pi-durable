@@ -10,7 +10,7 @@
 ## 1. 决策
 
 1. **OAuth 2.1 Authorization Server 放在 pi-durable Worker**；lore 仍是 resource server，用 JWKS 验签，不存任何 token。
-2. **lore 不再接受 agent key**；也不做从 B2 到 OAuth 的迁移期。**admin Agent API 的 agent key 保留**（见 §7.5）。
+2. **user MCP 不再接受 agent key**（lore 本来就只接受 `aud=lore-service` 的 JWT）；也不做从 B2 到 OAuth 的迁移期。**admin Agent API 的 agent key 保留**（见 §7.5）。
 3. 三类用户侧客户端、三条 grant：
    - 桌面 harness（DSH / Codex / Claude Code）：Authorization Code + PKCE，loopback 回调。
    - 云端 agent（有人拥有）：Device Authorization Grant（RFC 8628）。
@@ -90,7 +90,7 @@ Admin automation ──agent key (existing)──▶ admin MCP ──admin ops�
 
 边：`PKCE / device / creds`、`user token · aud=mcp`、`lore JWT`、`session`、`agent key (existing)`、`admin ops`。
 
-**边界**：`mcp-vcs` 只接受 `aud=mcp` 的用户/服务 token；`admin MCP` / Admin API 只接受 session 或 agent key。两套凭证不互换，也不引入 `aud=admin` 的 OAuth token。
+**边界**：`mcp-vcs` 只接受 `aud=mcp` 的用户/服务 token；`admin MCP` 只接受 agent key（automation），`Admin API` 接受 session 或 agent key。两套凭证不互换，也不引入 `aud=admin` 的 OAuth token。
 
 ## 4. Clean Architecture
 
@@ -201,7 +201,7 @@ export async function issueAccessToken(
 | `GET /.well-known/oauth-protected-resource` | MCP/lore resource metadata（RFC 9728） |
 | `GET /.well-known/jwks.json` | 现有 JWKS |
 | `POST /api/mcp/vcs` | user 平面：`vcs_auth`、`vcs_health` |
-| admin 端点 | **保持现状**（session / agent key → Admin API）；不新增 `aud=admin` OAuth |
+| admin 端点 | **保持现状**（session → Admin API；agent key → admin MCP → Admin API）；不新增 `aud=admin` OAuth |
 
 `resource` 参数（RFC 8707）绑定 audience；`token-exchange` 用 RFC 8693。
 
@@ -212,18 +212,18 @@ export async function issueAccessToken(
 1. CLI 生成 `code_verifier` / `code_challenge`，打开浏览器到 `/oauth/authorize`（`client_id`、`redirect_uri=http://127.0.0.1:<port>/callback`、`scope`、`resource`、`state`）。
 2. 用户登录（better-auth）+ consent。
 3. 回调拿到 `code`；`POST /oauth/token`（`code_verifier`）→ access + refresh。
-4. access 放 `LORE_IDENTITY_TOKEN`；refresh 存 Keychain，轮换。
+4. access token（`aud=mcp`）用于调 `vcs_auth`；换回的 lore JWT 放 `LORE_IDENTITY_TOKEN`；refresh 存 Keychain，轮换。
 
 ### 7.2 云端（Device Code）
 
 1. `POST /oauth/device_authorization` → `device_code`、`user_code`、`verification_uri`、`interval`。
 2. agent 展示 `user_code`；用户在自己设备上批准。
-3. agent 轮询 `/oauth/token`（`device_code`）：`authorization_pending` / `slow_down` → 通过后拿 token。
+3. agent 轮询 `/oauth/token`（`device_code`）：`authorization_pending` / `slow_down` → 通过后拿到 `aud=mcp` 的 user token；再按 §7.4 换 lore JWT。
 
 ### 7.3 CI / 自治（Client Credentials）
 
 1. 注册 confidential client（secret 或 `private_key_jwt`）。
-2. `POST /oauth/token`（`client_credentials`、`scope`、`resource`）→ service token；无 refresh。
+2. `POST /oauth/token`（`client_credentials`、`scope`、`resource`）→ `aud=mcp` 的 service token；无 refresh。用前按 §7.4 换 lore JWT。
 3. token 的 `sub` 是 service account，不是用户。
 
 ### 7.4 Exchange 到 lore
@@ -232,13 +232,13 @@ export async function issueAccessToken(
 
 1. 校验签名、`aud`、`scope`、`exp`。
 2. RFC 8693 `token-exchange`：`subject_token` + `audience=lore-service` + `resource`。
-3. 返回 lore JWT：保留 `sub`，写 `permissions`、`root_domains`、`env`，可选 `act`。
+3. 返回 lore JWT：保留 `sub`，`permissions` 由 scope 映射（`lore:read` → `read`，`lore:write` → `write`），写 `root_domains`、`env`，可选 `act`。
 4. 客户端拿 lore JWT 直连 lore；lore 用 JWKS 验签。
 
 ### 7.5 Admin（保持现状）
 
 - 人类管理员：better-auth session + Admin API；不经过 OAuth AS。
-- automation agent：`sa_admin_` agent key → admin MCP / Admin API；继续按 RBAC 收窄。
+- automation agent：`sa_admin_` agent key → admin MCP → Admin API；继续按 RBAC 收窄。
 - 可选未来：admin automation 迁 client credentials；这是独立工作，**不在本次范围**，也不做迁移期。
 
 ## 8. Token claims
@@ -275,7 +275,7 @@ admin 平面不使用 OAuth token；agent key / session 由既有机制校验。
 | 步骤 | 结论 |
 | --- | --- |
 | Question | 需要 AS 吗？需要，因为桌面/云端/CI 三种 grant 不能靠一把 key 统一。 |
-| Delete | 删除 **lore 的** agent key 路径、lore 迁移期、独立 auth 服务、双路径分支；**不删 admin agent key**。 |
+| Delete | 删除 **user MCP 的** agent-key 分支、lore 迁移期、独立 auth 服务、双路径分支；**不删 admin agent key**。 |
 | Simplify | 一个 Worker、一个 D1、一个 JWKS、一个 `/oauth/token`、三种 grant + exchange；admin 面不动。 |
 | Accelerate | 复用 better-auth 的登录/session；复用现有 RS256 签名。 |
 | Automate | CI client 注册、token 测试、consent 测试；其余先手工。 |
@@ -286,7 +286,7 @@ admin 平面不使用 OAuth token；agent key / session 由既有机制校验。
 ## 11. ADR
 
 - **ADR-1**：OAuth AS 放 Worker，不拆独立服务。
-- **ADR-2**：lore 不再接受 agent key；只接受 `aud=lore-service` 的 JWT。
+- **ADR-2**：user MCP 不再接受 agent key；lore 只接受 `aud=lore-service` 的 JWT。
 - **ADR-3**：一个 `/oauth/token` 支持多 grant，不为每个 grant 开一个端点。
 - **ADR-4**：user 面用 OAuth；admin 面保持 session + agent key，不迁 OAuth。
 - **ADR-5**：MCP → lore 用 RFC 8693 exchange，不做 impersonation。
@@ -308,8 +308,10 @@ admin 平面不使用 OAuth token；agent key / session 由既有机制校验。
 2. `/oauth/authorize` + `/oauth/token`（PKCE）+ JWKS；桌面闭环。
 3. `/oauth/device_authorization` + 轮询；云端闭环。
 4. client credentials；CI 闭环。
-5. `vcs_auth` 改为 exchange；lore 接受 lore JWT；删掉 **lore 的** agent-key 分支。
+5. `vcs_auth` 改为 exchange；lore 接受 lore JWT；删掉 **user MCP 的** agent-key 分支。
 6. admin 平面**不动**：确认 session / agent key / admin MCP 行为不变；不新增 `aud=admin` OAuth。
 7. DSH/CLI 插件改 OAuth 客户端（PKCE / device code；Keychain 存 refresh）。
 
 每个切片带单测 + 一条 e2e（dev Worker + 测试仓库）；admin 平面回归只验证不回归，不改实现。
+
+> Cutover：同一变更里给现有 CI 自动化注册 OAuth client 并切换到 client credentials；不保留双跑窗口。admin 平面不受影响。
