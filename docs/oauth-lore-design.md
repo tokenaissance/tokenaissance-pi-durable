@@ -6,6 +6,7 @@
 > 图（与本文逐节点对齐）：
 > - [VCS auth: OAuth grants, one VCS](https://app.excalidraw.com/s/9Zq6XgRe98z/3XFtTJmQeuH)
 > - [pi-durable MCP: user OAuth plane vs admin plane](https://app.excalidraw.com/s/9Zq6XgRe98z/2HKKSdtltm)
+> - [JWT claims (OAuth target): user token + lore JWT](https://app.excalidraw.com/s/9Zq6XgRe98z/AvCuGxXPn1P)
 
 ## 1. 决策
 
@@ -255,6 +256,8 @@ export async function issueAccessToken(
 | `root_domains` | — | `["lore","vcs.tokenaissance.com"]` |
 | `env` | dev/prod | 同 |
 | `exp` | 300s | 300s |
+
+图：[JWT claims (OAuth target)](https://app.excalidraw.com/s/9Zq6XgRe98z/AvCuGxXPn1P) —— 上面 11 个 claim 与检查方的对应关系。
 
 admin 平面不使用 OAuth token；agent key / session 由既有机制校验。
 
