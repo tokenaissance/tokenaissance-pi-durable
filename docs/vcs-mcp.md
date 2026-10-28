@@ -11,11 +11,16 @@ agent ──MCP/HTTPS──▶ Worker (/api/mcp/vcs) ──signs RS256──▶ 
                           └── /.well-known/jwks.json ◀── VCS verifies locally
 ```
 
+## Status
+
+This page documents the current B2 machine-only implementation (agent API key →
+`vcs_auth`). The target is OAuth-only, implemented directly with no agent-key
+migration: see [oauth-lore-design.md](oauth-lore-design.md).
+
 ## Diagrams
 
-- [Two-tool MCP and the auth-only bridge](https://app.excalidraw.com/s/9Zq6XgRe98z/Aklfx0M5OWv)
-- [historical: agent key → CLI login → identity token](https://app.excalidraw.com/s/9Zq6XgRe98z/7nN3cawESaK)
-  (the retired bridge exchange; the Worker signs the token now)
+- [VCS auth: OAuth grants, one VCS](https://app.excalidraw.com/s/9Zq6XgRe98z/2xtvVyfiKBi)
+- [pi-durable MCP: user plane vs admin plane](https://app.excalidraw.com/s/9Zq6XgRe98z/3W7B2HXmTYX)
 
 ## Authentication and permissions
 
