@@ -517,6 +517,8 @@ function UserOrders({ userId }: { userId: string }) {
             </div>
           }
           onRefresh={() => query.refetch()}
+          error={query.isError}
+          onRetry={() => query.refetch()}
           loading={query.isFetching || query.isPending}
         />
       </CardContent>
@@ -701,6 +703,8 @@ function UserCredits({ userId }: { userId: string }) {
             </div>
           }
           onRefresh={() => query.refetch()}
+          error={query.isError}
+          onRetry={() => query.refetch()}
           loading={query.isFetching || query.isPending}
         />
       </CardContent>

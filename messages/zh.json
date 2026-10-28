@@ -1350,5 +1350,7 @@
       "confirm_action": "确认全部删除",
       "cancel": "取消"
     }
-  }
+  },
+  "common.table.error": "无法加载列表。",
+  "common.table.retry": "重试"
 }

@@ -237,6 +237,7 @@ function PostsPage() {
             variant="ghost"
             size="icon"
             className="size-7"
+            aria-label="Edit post"
             onClick={() => openEdit(p)}
           >
             <Pencil className="size-3" />
@@ -245,6 +246,7 @@ function PostsPage() {
             variant="ghost"
             size="icon"
             className="size-7"
+            aria-label="Delete post"
             onClick={() => setDeletingPost(p)}
           >
             <Trash2 className="size-3" />
@@ -368,7 +370,7 @@ function PostsPage() {
           </p>
         </div>
         <Dialog open={createOpen} onOpenChange={setCreateOpen}>
-          <DialogTrigger className="bg-primary text-primary-foreground hover:bg-primary/80 inline-flex h-8 items-center justify-center gap-1.5 rounded-lg px-2.5 text-sm font-medium transition-colors">
+          <DialogTrigger render={<Button />}>
             <Plus className="size-4" />
             {m['admin.posts.create']()}
           </DialogTrigger>
@@ -435,6 +437,8 @@ function PostsPage() {
             search={search}
             onSearchChange={setSearch}
             onRefresh={() => listQuery.refetch()}
+            error={listQuery.isError}
+            onRetry={() => listQuery.refetch()}
             loading={listQuery.isFetching || listQuery.isPending}
           />
         </CardContent>

@@ -164,6 +164,7 @@ function InviteCodesPage() {
             variant="ghost"
             size="icon"
             className="size-6"
+            aria-label="Copy invite code"
             onClick={() => copyCode(r.code)}
           >
             <Copy className="size-3" />
@@ -215,6 +216,7 @@ function InviteCodesPage() {
           variant="ghost"
           size="icon"
           className="size-7"
+          aria-label="Delete invite code"
           onClick={() => setDeletingId(r.id)}
         >
           <Trash2 className="text-destructive size-4" />
@@ -272,6 +274,8 @@ function InviteCodesPage() {
             onSearchChange={setSearch}
             searchPlaceholder={m['admin.invite_codes.search_placeholder']()}
             onRefresh={() => listQuery.refetch()}
+            error={listQuery.isError}
+            onRetry={() => listQuery.refetch()}
             loading={listQuery.isFetching || listQuery.isPending}
           />
         </CardContent>

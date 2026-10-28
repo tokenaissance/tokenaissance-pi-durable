@@ -1350,5 +1350,7 @@
       "confirm_action": "Yes, delete everything",
       "cancel": "Cancel"
     }
-  }
+  },
+  "common.table.error": "Could not load this list.",
+  "common.table.retry": "Retry"
 }

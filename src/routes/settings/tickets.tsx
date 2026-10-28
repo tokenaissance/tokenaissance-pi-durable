@@ -341,6 +341,8 @@ function TicketsPage() {
               </Select>
             }
             onRefresh={() => listQuery.refetch()}
+            error={listQuery.isError}
+            onRetry={() => listQuery.refetch()}
             loading={listQuery.isFetching || listQuery.isPending}
           />
         </CardContent>

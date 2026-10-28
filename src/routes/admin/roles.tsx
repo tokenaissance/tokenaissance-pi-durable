@@ -227,6 +227,7 @@ function RolesPage() {
             variant="ghost"
             size="icon"
             className="size-7"
+            aria-label="Edit permissions"
             onClick={() => openPermissions(r)}
           >
             <KeyRound className="size-3" />
@@ -235,6 +236,7 @@ function RolesPage() {
             variant="ghost"
             size="icon"
             className="size-7"
+            aria-label="Edit role"
             onClick={() => openEdit(r)}
           >
             <Pencil className="size-3" />
@@ -243,6 +245,7 @@ function RolesPage() {
             variant="ghost"
             size="icon"
             className="size-7"
+            aria-label="Delete role"
             onClick={() => setDeletingRole(r)}
           >
             <Trash2 className="size-3" />
@@ -264,7 +267,7 @@ function RolesPage() {
           </p>
         </div>
         <Dialog open={createOpen} onOpenChange={setCreateOpen}>
-          <DialogTrigger className="bg-primary text-primary-foreground hover:bg-primary/80 inline-flex h-8 items-center justify-center gap-1.5 rounded-lg px-2.5 text-sm font-medium transition-colors">
+          <DialogTrigger render={<Button />}>
             <Plus className="size-4" />
             {m['admin.roles.create_role']()}
           </DialogTrigger>
@@ -342,6 +345,8 @@ function RolesPage() {
             search={search}
             onSearchChange={setSearch}
             onRefresh={() => listQuery.refetch()}
+            error={listQuery.isError}
+            onRetry={() => listQuery.refetch()}
             loading={listQuery.isFetching || listQuery.isPending}
           />
         </CardContent>

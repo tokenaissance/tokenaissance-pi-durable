@@ -167,6 +167,8 @@ export function AgentLogs() {
           rowKey={(e) => e.id}
           emptyText={m['admin.agent.no_logs']()}
           onRefresh={() => query.refetch()}
+          error={query.isError}
+          onRetry={() => query.refetch()}
           loading={query.isFetching || query.isPending}
           toolbar={
             <Select

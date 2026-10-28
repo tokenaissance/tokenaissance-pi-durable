@@ -377,7 +377,12 @@ function UsersPage() {
         <DropdownMenu>
           <DropdownMenuTrigger
             render={
-              <Button variant="ghost" size="icon" className="size-7">
+              <Button
+                variant="ghost"
+                size="icon"
+                className="size-7"
+                aria-label="Open user actions"
+              >
                 <MoreHorizontal className="size-4" />
               </Button>
             }
@@ -463,6 +468,8 @@ function UsersPage() {
               </Select>
             }
             onRefresh={() => listQuery.refetch()}
+            error={listQuery.isError}
+            onRetry={() => listQuery.refetch()}
             loading={listQuery.isFetching || listQuery.isPending}
           />
         </CardContent>

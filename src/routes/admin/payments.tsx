@@ -323,6 +323,7 @@ function PaymentsPage() {
             variant="ghost"
             size="icon"
             className="size-7"
+            aria-label="Edit order"
             onClick={() => openEdit(o)}
           >
             <Pencil className="size-4" />
@@ -395,6 +396,8 @@ function PaymentsPage() {
               </Select>
             }
             onRefresh={() => query.refetch()}
+            error={query.isError}
+            onRetry={() => query.refetch()}
             loading={query.isFetching || query.isPending}
           />
         </CardContent>

@@ -314,6 +314,8 @@ function AdminTicketsPage() {
             onSearchChange={setSearch}
             searchPlaceholder={m['admin.tickets.search_placeholder']()}
             onRefresh={() => listQuery.refetch()}
+            error={listQuery.isError}
+            onRetry={() => listQuery.refetch()}
             loading={listQuery.isFetching || listQuery.isPending}
           />
         </CardContent>

@@ -176,6 +176,8 @@ function CreditsPage() {
             onSearchChange={setSearch}
             searchPlaceholder={m['admin.credits.search_placeholder']()}
             onRefresh={() => query.refetch()}
+            error={query.isError}
+            onRetry={() => query.refetch()}
             loading={query.isFetching || query.isPending}
           />
         </CardContent>

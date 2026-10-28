@@ -191,6 +191,8 @@ function SubscriptionsPage() {
             onSearchChange={setSearch}
             searchPlaceholder={m['admin.subscriptions.search_placeholder']()}
             onRefresh={() => query.refetch()}
+            error={query.isError}
+            onRetry={() => query.refetch()}
             loading={query.isFetching || query.isPending}
           />
         </CardContent>

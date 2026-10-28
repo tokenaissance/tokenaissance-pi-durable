@@ -185,6 +185,7 @@ function AdminGuestPostsPage() {
           variant="ghost"
           size="icon"
           className="size-7"
+          aria-label={m['admin.guest_posts.view']()}
           title={m['admin.guest_posts.view']()}
           onClick={() => setOpenId(r.id)}
         >
@@ -238,6 +239,8 @@ function AdminGuestPostsPage() {
             search={search}
             onSearchChange={setSearch}
             onRefresh={() => listQuery.refetch()}
+            error={listQuery.isError}
+            onRetry={() => listQuery.refetch()}
             loading={listQuery.isFetching || listQuery.isPending}
           />
         </CardContent>

@@ -47,6 +47,8 @@ interface DataTableProps<T> {
   rowKey: (row: T) => string;
   onRefresh?: () => void | Promise<unknown>;
   loading?: boolean;
+  error?: boolean;
+  onRetry?: () => void;
 }
 
 export function DataTable<T>({
@@ -64,6 +66,8 @@ export function DataTable<T>({
   rowKey,
   onRefresh,
   loading,
+  error = false,
+  onRetry,
 }: DataTableProps<T>) {
   const [refreshing, setRefreshing] = useState(false);
 
@@ -135,6 +139,20 @@ export function DataTable<T>({
               aria-label={m['common.table.refresh']()}
             >
               <RefreshCw className={cn('size-4', busy && 'animate-spin')} />
+            </Button>
+          )}
+        </div>
+      )}
+
+      {error && (
+        <div
+          role="alert"
+          className="bg-destructive/10 text-destructive flex flex-wrap items-center gap-3 rounded-lg p-3 text-sm"
+        >
+          <span className="min-w-0 flex-1">{m['common.table.error']()}</span>
+          {onRetry && (
+            <Button variant="outline" size="sm" onClick={onRetry}>
+              {m['common.table.retry']()}
             </Button>
           )}
         </div>
