@@ -28,6 +28,7 @@ const steps = [
   ['agent tests', 'pnpm', ['test:agent']],
   ['worker runtime tests', 'pnpm', ['test:workers']],
   ['vcs MCP tests', 'pnpm', ['test:vcs']],
+  ['OAuth tests', 'pnpm', ['test:oauth']],
   ['formatting', 'pnpm', ['format:check']],
   ...(containers ? [['container checks', 'pnpm', ['verify:sandbox']]] : []),
 ];
