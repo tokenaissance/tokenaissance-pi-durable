@@ -206,7 +206,7 @@ function AdminSettingsPage() {
   const tabSettings = settings.filter((s) => s.tab === activeTab);
 
   return (
-    <div className="space-y-6 p-6 lg:max-w-5xl">
+    <div className="space-y-6 p-4 md:p-6 lg:max-w-5xl">
       <div className="flex items-start justify-between gap-4">
         <div className="min-w-0">
           <h1 className="font-serif text-3xl font-normal tracking-tight md:text-4xl">

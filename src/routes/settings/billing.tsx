@@ -15,6 +15,7 @@ import { ApiError, apiGet, apiPost, type PageResult } from '@/lib/api-client';
 import { cn } from '@/lib/utils';
 import { m } from '@/paraglide/messages.js';
 import { DataTable, type Column } from '@/components/data-table';
+import { SettingsTabPanel, SettingsTabs } from '@/components/settings-tabs';
 import { Badge } from '@/components/ui/badge';
 import { Button, buttonVariants } from '@/components/ui/button';
 import { Card, CardContent, CardHeader, CardTitle } from '@/components/ui/card';
@@ -334,52 +335,39 @@ function BillingPage() {
         </CardContent>
       </Card>
 
-      <div
-        role="tablist"
-        className="border-border flex gap-1 overflow-x-auto overflow-y-hidden border-b"
-      >
-        {TABS.map((tb) => (
-          <button
-            key={tb}
-            type="button"
-            role="tab"
-            aria-selected={tab === tb}
-            onClick={() => setTab(tb)}
-            className={cn(
-              'focus-visible:ring-ring/50 -mb-px min-h-11 border-b-2 px-4 py-2 text-sm font-medium whitespace-nowrap transition-colors outline-none focus-visible:ring-3 sm:min-h-0',
-              tab === tb
-                ? 'border-primary text-foreground'
-                : 'text-muted-foreground hover:text-foreground border-transparent'
-            )}
-          >
-            {tDynamic(`settings.billing.tab_${tb}`)}
-          </button>
-        ))}
-      </div>
+      <SettingsTabs
+        tabs={TABS}
+        value={tab}
+        onChange={setTab}
+        ariaLabel={m['settings.billing.title']()}
+        getLabel={(tb) => tDynamic(`settings.billing.tab_${tb}`)}
+      />
 
-      <Card>
-        <CardContent>
-          <DataTable
-            columns={columns}
-            data={rows}
-            total={total}
-            page={page}
-            pageSize={PAGE_SIZE}
-            onPageChange={setPage}
-            rowKey={(r) => r.id}
-            emptyText={m['settings.billing.no_subscription']()}
-            search={search}
-            onSearchChange={setSearch}
-            onRefresh={async () => {
-              currentQuery.refetch();
-              await listQuery.refetch();
-            }}
-            error={listQuery.isError}
-            onRetry={() => listQuery.refetch()}
-            loading={listQuery.isFetching || listQuery.isPending}
-          />
-        </CardContent>
-      </Card>
+      <SettingsTabPanel tab={tab}>
+        <Card>
+          <CardContent>
+            <DataTable
+              columns={columns}
+              data={rows}
+              total={total}
+              page={page}
+              pageSize={PAGE_SIZE}
+              onPageChange={setPage}
+              rowKey={(r) => r.id}
+              emptyText={m['settings.billing.no_subscription']()}
+              search={search}
+              onSearchChange={setSearch}
+              onRefresh={async () => {
+                currentQuery.refetch();
+                await listQuery.refetch();
+              }}
+              error={listQuery.isError}
+              onRetry={() => listQuery.refetch()}
+              loading={listQuery.isFetching || listQuery.isPending}
+            />
+          </CardContent>
+        </Card>
+      </SettingsTabPanel>
 
       <Dialog open={!!viewing} onOpenChange={(v) => !v && setViewing(null)}>
         <DialogContent>

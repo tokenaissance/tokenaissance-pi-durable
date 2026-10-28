@@ -163,7 +163,7 @@ function UserDetailPage() {
 
   if (detailQuery.isPending) {
     return (
-      <div className="space-y-6 p-6">
+      <div className="space-y-6 p-4 md:p-6">
         <Skeleton className="h-16 w-72" />
         <div className="grid gap-4 sm:grid-cols-2 lg:grid-cols-4">
           {Array.from({ length: 4 }).map((_, i) => (
@@ -177,7 +177,7 @@ function UserDetailPage() {
 
   if (detailQuery.isError || !detailQuery.data) {
     return (
-      <div className="space-y-4 p-6">
+      <div className="space-y-4 p-4 md:p-6">
         <BackLink />
         <p className="text-muted-foreground">
           {detailQuery.error?.message || m['admin.user_detail.not_found']()}
@@ -196,7 +196,7 @@ function UserDetailPage() {
   ] as const;
 
   return (
-    <div className="space-y-6 p-6">
+    <div className="space-y-6 p-4 md:p-6">
       <BackLink />
 
       <div className="flex flex-wrap items-center gap-4">

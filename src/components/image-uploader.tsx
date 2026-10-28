@@ -532,7 +532,7 @@ export function ImageUploader({
                 className="flex h-32 w-32 flex-col items-center justify-center gap-2"
                 onClick={openFilePicker}
               >
-                <div className="border-border flex h-10 w-10 items-center justify-center rounded-full border border-dashed">
+                <div className="border-border flex h-10 w-10 items-center justify-center rounded-lg border border-dashed">
                   <Upload className="h-5 w-5" />
                 </div>
                 <span className="text-xs font-medium">Upload</span>

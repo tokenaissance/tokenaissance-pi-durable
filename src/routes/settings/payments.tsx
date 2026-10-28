@@ -9,6 +9,7 @@ import { apiGet, type PageResult } from '@/lib/api-client';
 import { cn } from '@/lib/utils';
 import { m } from '@/paraglide/messages.js';
 import { DataTable, type Column } from '@/components/data-table';
+import { SettingsTabPanel, SettingsTabs } from '@/components/settings-tabs';
 import { Badge } from '@/components/ui/badge';
 import { Card, CardContent } from '@/components/ui/card';
 import {
@@ -207,69 +208,58 @@ function PaymentsPage() {
         </p>
       </div>
 
-      <div
-        role="tablist"
-        className="border-border flex gap-1 overflow-x-auto overflow-y-hidden border-b"
-      >
-        {TABS.map((tb) => (
-          <button
-            key={tb}
-            type="button"
-            role="tab"
-            aria-selected={tab === tb}
-            onClick={() => setTab(tb)}
-            className={cn(
-              'focus-visible:ring-ring/50 -mb-px min-h-11 border-b-2 px-4 py-2 text-sm font-medium whitespace-nowrap transition-colors outline-none focus-visible:ring-3 sm:min-h-0',
-              tab === tb
-                ? 'border-primary text-foreground'
-                : 'text-muted-foreground hover:text-foreground border-transparent'
-            )}
-          >
-            {tDynamic(`settings.payments.tab_${tb.replace('-', '_')}`)}
-          </button>
-        ))}
-      </div>
+      <SettingsTabs
+        tabs={TABS}
+        value={tab}
+        onChange={setTab}
+        ariaLabel={m['settings.payments.title']()}
+        getLabel={(tb) =>
+          tDynamic(`settings.payments.tab_${tb.replace('-', '_')}`)
+        }
+      />
 
-      <Card>
-        <CardContent>
-          <DataTable
-            columns={columns}
-            data={orders}
-            total={total}
-            page={page}
-            pageSize={PAGE_SIZE}
-            onPageChange={setPage}
-            rowKey={(o) => o.id}
-            emptyText={m['settings.payments.no_payments']()}
-            search={search}
-            onSearchChange={setSearch}
-            toolbar={
-              <Select
-                value={status}
-                onValueChange={(value) => setStatus(value || 'all')}
-              >
-                <SelectTrigger className="h-9 w-[140px]">
-                  <SelectValue />
-                </SelectTrigger>
-                <SelectContent>
-                  <SelectItem value="all">
-                    {m['settings.payments.status_all']()}
-                  </SelectItem>
-                  {FILTER_STATUSES.map((st) => (
-                    <SelectItem key={st} value={st}>
-                      {statusLabel(st)}
+      <SettingsTabPanel tab={tab}>
+        <Card>
+          <CardContent>
+            <DataTable
+              columns={columns}
+              data={orders}
+              total={total}
+              page={page}
+              pageSize={PAGE_SIZE}
+              onPageChange={setPage}
+              rowKey={(o) => o.id}
+              emptyText={m['settings.payments.no_payments']()}
+              search={search}
+              onSearchChange={setSearch}
+              toolbar={
+                <Select
+                  value={status}
+                  onValueChange={(value) => setStatus(value || 'all')}
+                >
+                  <SelectTrigger className="h-9 w-[140px]">
+                    <SelectValue />
+                  </SelectTrigger>
+                  <SelectContent>
+                    <SelectItem value="all">
+                      {m['settings.payments.status_all']()}
                     </SelectItem>
-                  ))}
-                </SelectContent>
-              </Select>
-            }
-            onRefresh={() => query.refetch()}
-            error={query.isError}
-            onRetry={() => query.refetch()}
-            loading={query.isFetching || query.isPending}
-          />
-        </CardContent>
-      </Card>
+                    {FILTER_STATUSES.map((st) => (
+                      <SelectItem key={st} value={st}>
+                        {statusLabel(st)}
+                      </SelectItem>
+                    ))}
+                  </SelectContent>
+                </Select>
+              }
+              onRefresh={() => query.refetch()}
+              error={query.isError}
+              onRetry={() => query.refetch()}
+              loading={query.isFetching || query.isPending}
+            />
+          </CardContent>
+        </Card>
+      </SettingsTabPanel>
     </div>
   );
 }

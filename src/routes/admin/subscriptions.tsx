@@ -149,7 +149,7 @@ function SubscriptionsPage() {
   ];
 
   return (
-    <div className="space-y-6 p-6">
+    <div className="space-y-6 p-4 md:p-6">
       <div>
         <h1 className="font-serif text-3xl font-normal tracking-tight md:text-4xl">
           {m['admin.subscriptions.title']()}
