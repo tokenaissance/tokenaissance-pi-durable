@@ -119,7 +119,7 @@ export async function handleVcsMcp(request: Request): Promise<Response> {
   try {
     // Browser cookies never authorize MCP calls.
     const origin = request.headers.get('origin');
-    if (origin && origin !== new URL(request.url).origin)
+    if (origin && origin !== issuerOf(request))
       throw new VcsError('Origin not allowed', 403);
 
     const accessToken = bearerToken(request);
@@ -226,9 +226,15 @@ export async function handleVcsMcp(request: Request): Promise<Response> {
     return response;
   } catch (error) {
     const response = errorResponse(error);
-    if (response.status === 401)
-      response.headers.set('WWW-Authenticate', challengeMissingToken(issuer));
-    else if (response.status === 403 && requiredScope)
+    if (response.status === 401) {
+      const supplied = (request.headers.get('authorization') ?? '').trim();
+      response.headers.set(
+        'WWW-Authenticate',
+        /^Bearer\s+/i.test(supplied)
+          ? `Bearer error="invalid_token", resource_metadata="${issuer}/.well-known/oauth-protected-resource"`
+          : challengeMissingToken(issuer)
+      );
+    } else if (response.status === 403 && requiredScope)
       response.headers.set(
         'WWW-Authenticate',
         challengeInsufficientScope(issuer, requiredScope)

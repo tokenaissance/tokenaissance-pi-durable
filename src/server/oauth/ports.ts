@@ -92,6 +92,8 @@ export interface RefreshRepository {
     now: number
   ): Promise<boolean>;
   revoke(refreshHash: string, now: number): Promise<void>;
+  /** Replay containment: revoke every live refresh token for this user/client. */
+  revokeFamily(userId: string, clientId: string, now: number): Promise<void>;
 }
 
 export interface DeviceRepository {
@@ -107,6 +109,8 @@ export interface DeviceRepository {
   deny(userCode: string, now: number): Promise<boolean>;
   /** One-shot consume of an approved device code; false if it was already consumed. */
   markConsumed(id: string, now: number): Promise<boolean>;
+  /** Record a poll attempt, used to enforce the advertised interval. */
+  markPolled(id: string, now: number): Promise<void>;
 }
 
 export interface Repositories {

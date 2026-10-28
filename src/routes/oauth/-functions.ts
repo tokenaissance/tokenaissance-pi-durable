@@ -223,7 +223,9 @@ export const submitAuthorizeDecision = createServerFn({ method: 'POST' })
       };
     if (
       (data.code_challenge_method || 'S256') !== 'S256' ||
-      !data.code_challenge
+      !data.code_challenge ||
+      data.code_challenge.length < 43 ||
+      data.code_challenge.length > 128
     )
       return {
         status: 'error',
@@ -285,6 +287,11 @@ export const getDeviceRequest = createServerFn({ method: 'GET' })
     const code = (data.user_code ?? '').trim().toUpperCase();
     if (!code) return { status: 'empty' };
     if (!USER_CODE_RE.test(code)) return { status: 'invalid' };
+
+    // The page guard is not a server boundary: this server function is
+    // callable directly, so require a session before revealing client/scopes.
+    const session = await getOAuthSession();
+    if (!session) return { status: 'empty' };
 
     const { oauthDeps } = await import('@/server/oauth/deps');
     const { splitScopes } = await import('@/server/oauth/domain');

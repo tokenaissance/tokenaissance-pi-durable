@@ -274,11 +274,15 @@ test('refresh rotation revokes the old token and stores the real env', async () 
     { name: 'OAuthError', code: 'invalid_grant' }
   );
 
-  const again = await refresh(deps, {
-    refreshToken: rotated.refresh_token!,
-    clientId: PUBLIC_CLIENT,
-  });
-  assert.ok(again.access_token);
+  // A replay is a breach signal: the rotated token belongs to the same
+  // family and must be revoked too (RFC 9700).
+  await assert.rejects(
+    refresh(deps, {
+      refreshToken: rotated.refresh_token!,
+      clientId: PUBLIC_CLIENT,
+    }),
+    { name: 'OAuthError', code: 'invalid_grant' }
+  );
 
   const [stored] = await db()
     .select()
@@ -338,6 +342,14 @@ test('device flow: pending, approve, tokens, then consumed', async () => {
       clientId: DEVICE_CLIENT,
     }),
     { name: 'OAuthError', code: 'authorization_pending' }
+  );
+  // RFC 8628: a second poll inside the advertised interval is throttled.
+  await assert.rejects(
+    pollDeviceCode(deps, {
+      deviceCode: start.device_code,
+      clientId: DEVICE_CLIENT,
+    }),
+    { name: 'OAuthError', code: 'slow_down' }
   );
   // A different client cannot claim this device code.
   await assert.rejects(
@@ -434,6 +446,23 @@ test('exchangeForLore signs an aud=lore-service JWT with derived claims', async 
   assert.ok(readClaims);
   assert.deepEqual(readClaims.permissions, ['read']);
 
+  const downscoped = await exchangeForLore(deps, {
+    accessToken: tokens.access_token,
+    scope: 'lore:read',
+  });
+  assert.equal(downscoped.scope, 'lore:read');
+  const downClaims = await deps.signer.verify(downscoped.token);
+  assert.ok(downClaims);
+  assert.deepEqual(downClaims.permissions, ['read']);
+
+  await assert.rejects(
+    exchangeForLore(deps, {
+      accessToken: tokens.access_token,
+      scope: 'lore:admin',
+    }),
+    { name: 'OAuthError', code: 'invalid_scope' }
+  );
+
   await assert.rejects(
     exchangeForLore(deps, { accessToken: readOnly.access_token }),
     { name: 'OAuthError', code: 'insufficient_scope' }
@@ -452,6 +481,29 @@ test('revokeRefresh invalidates a refresh token', async () => {
   await assert.rejects(
     refresh(deps, {
       refreshToken: tokens.refresh_token!,
+      clientId: PUBLIC_CLIENT,
+    }),
+    { name: 'OAuthError', code: 'invalid_grant' }
+  );
+});
+
+test('refresh replay revokes the whole token family', async () => {
+  const first = await tokensFor('lore:read');
+  const second = await refresh(deps, {
+    refreshToken: first.refresh_token!,
+    clientId: PUBLIC_CLIENT,
+  });
+  await assert.rejects(
+    refresh(deps, {
+      refreshToken: first.refresh_token!,
+      clientId: PUBLIC_CLIENT,
+    }),
+    { name: 'OAuthError', code: 'invalid_grant' }
+  );
+  // The replayed token family is contained: the rotated token is dead too.
+  await assert.rejects(
+    refresh(deps, {
+      refreshToken: second.refresh_token!,
       clientId: PUBLIC_CLIENT,
     }),
     { name: 'OAuthError', code: 'invalid_grant' }

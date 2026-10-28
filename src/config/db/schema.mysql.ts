@@ -708,12 +708,12 @@ export const oauthCode = table(
     codeHash: varchar191('code_hash').notNull().unique(),
     clientId: varchar191('client_id').notNull(),
     userId: varchar191('user_id').notNull(),
-    redirectUri: varchar('redirect_uri', { length: 500 }).notNull(),
+    redirectUri: varchar('redirect_uri', { length: 2048 }).notNull(),
     codeChallenge: varchar('code_challenge', { length: 128 }).notNull(),
     codeChallengeMethod: varchar('code_challenge_method', { length: 20 })
       .notNull()
       .default('S256'),
-    scope: varchar('scope', { length: 255 }).notNull(),
+    scope: varchar('scope', { length: 500 }).notNull(),
     audience: varchar('audience', { length: 20 }).notNull().default('mcp'),
     expiresAt: timestamp('expires_at').notNull(),
     usedAt: timestamp('used_at'),
@@ -729,7 +729,7 @@ export const oauthRefreshToken = table(
     clientId: varchar191('client_id').notNull(),
     userId: varchar191('user_id').notNull(),
     refreshHash: varchar191('refresh_hash').notNull().unique(),
-    scope: varchar('scope', { length: 255 }).notNull(),
+    scope: varchar('scope', { length: 500 }).notNull(),
     audience: varchar('audience', { length: 20 }).notNull(),
     env: varchar('env', { length: 20 }).notNull(),
     expiresAt: timestamp('expires_at').notNull(),
@@ -751,7 +751,7 @@ export const oauthDeviceCode = table(
     userCode: varchar('user_code', { length: 32 }).notNull().unique(),
     clientId: varchar191('client_id').notNull(),
     userId: varchar191('user_id'),
-    scope: varchar('scope', { length: 255 }).notNull(),
+    scope: varchar('scope', { length: 500 }).notNull(),
     audience: varchar('audience', { length: 20 }).notNull().default('mcp'),
     status: varchar('status', { length: 50 }).notNull().default('pending'), // pending | approved | denied | consumed
     expiresAt: timestamp('expires_at').notNull(),

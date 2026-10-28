@@ -15,7 +15,7 @@ const CODE_TTL = 600;
 /** RFC 8628 recommends the device code stay valid for a few minutes. */
 const DEVICE_TTL = 600;
 const DEVICE_POLL_INTERVAL = 5;
-/** Refresh tokens rotate; each generation lives 30 days. */
+
 const REFRESH_TTL = 30 * 24 * 60 * 60;
 
 const DEVICE_GRANT = 'urn:ietf:params:oauth:grant-type:device_code';
@@ -288,6 +288,14 @@ export async function refresh(
       400,
       'refresh token was issued to another client'
     );
+  if (record.revokedAt !== null) {
+    await deps.repos.refresh.revokeFamily(record.userId, client.clientId, now);
+    throw new OAuthError(
+      'invalid_grant',
+      400,
+      'refresh token was already used'
+    );
+  }
 
   const access = await deps.signer.signAccess({
     sub: record.userId,
@@ -313,12 +321,16 @@ export async function refresh(
     },
     now
   );
-  if (!rotated)
+  if (!rotated) {
+    // RFC 9700: a replayed rotation is a breach signal. Revoke the family so
+    // the thief and the legitimate holder must both re-authenticate.
+    await deps.repos.refresh.revokeFamily(record.userId, client.clientId, now);
     throw new OAuthError(
       'invalid_grant',
       400,
       'refresh token was already used'
     );
+  }
   return {
     access_token: access.token,
     token_type: 'Bearer',
@@ -482,6 +494,18 @@ export async function pollDeviceCode(
     throw new OAuthError('invalid_grant', 400, 'device_code is invalid');
   if (record.expiresAt <= now) throw new OAuthError('expired_token', 400);
 
+  // RFC 8628 §3.5: poll no faster than the advertised interval. Only pending
+  // codes are throttled; once approved the client may collect the token.
+  if (
+    record.status === 'pending' &&
+    record.lastPolledAt != null &&
+    now - record.lastPolledAt < DEVICE_POLL_INTERVAL
+  ) {
+    await deps.repos.devices.markPolled(record.id, now);
+    throw new OAuthError('slow_down', 400);
+  }
+  await deps.repos.devices.markPolled(record.id, now);
+
   switch (record.status) {
     case 'pending':
       throw new OAuthError('authorization_pending', 400);
@@ -534,9 +558,11 @@ export async function pollDeviceCode(
  * `azp` and `act` are preserved; permissions, `root_domains`, `env` and the
  * TTL come from the signer's configuration.
  */
+const LORE_EXCHANGE_SCOPES = new Set(['lore:read', 'lore:write', 'vcs.auth']);
+
 export async function exchangeForLore(
   deps: OAuthDeps,
-  input: { accessToken: string; requiredScope?: string }
+  input: { accessToken: string; scope?: string; requiredScope?: string }
 ): Promise<{
   token: string;
   token_type: 'Bearer';
@@ -549,11 +575,27 @@ export async function exchangeForLore(
   if (!claims) throw new OAuthError('invalid_token', 401);
   if (claims.aud !== 'mcp')
     throw new OAuthError('invalid_token', 401, 'wrong audience');
-  const scopes = splitScopes(claims.scope);
-  const needed = input.requiredScope ?? 'lore:write';
-  if (!scopeSatisfies(scopes, needed))
+  const subjectScopes = splitScopes(claims.scope);
+  const needed =
+    input.requiredScope ?? (input.scope ? undefined : 'lore:write');
+  if (needed && !scopeSatisfies(subjectScopes, needed))
     throw new OAuthError('insufficient_scope', 403, `missing scope ${needed}`);
-  const scope = claims.scope ?? needed;
+
+  const requested = splitScopes(input.scope);
+  for (const scope of requested) {
+    if (!LORE_EXCHANGE_SCOPES.has(scope))
+      throw new OAuthError('invalid_scope', 400, `unsupported scope ${scope}`);
+    if (!scopeSatisfies(subjectScopes, scope))
+      throw new OAuthError(
+        'invalid_scope',
+        400,
+        `requested scope ${scope} is not granted by the subject token`
+      );
+  }
+  const issued = requested.length > 0 ? requested : subjectScopes;
+  if (issued.length === 0)
+    throw new OAuthError('invalid_scope', 400, 'no scope to exchange');
+  const scope = issued.join(' ');
   const lore = await deps.signer.signLore({
     sub: claims.sub,
     azp: claims.azp,

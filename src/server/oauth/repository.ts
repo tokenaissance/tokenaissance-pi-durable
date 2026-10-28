@@ -171,12 +171,7 @@ export function createRepositories(): Repositories {
         const [row] = await db()
           .select()
           .from(oauthRefreshToken)
-          .where(
-            and(
-              eq(oauthRefreshToken.refreshHash, refreshHash),
-              isNull(oauthRefreshToken.revokedAt)
-            )
-          )
+          .where(eq(oauthRefreshToken.refreshHash, refreshHash))
           .limit(1);
         if (!row) return null;
         return {
@@ -223,6 +218,18 @@ export function createRepositories(): Repositories {
           .update(oauthRefreshToken)
           .set({ revokedAt: at(now) })
           .where(eq(oauthRefreshToken.refreshHash, refreshHash));
+      },
+      async revokeFamily(userId, clientId, now) {
+        await db()
+          .update(oauthRefreshToken)
+          .set({ revokedAt: at(now) })
+          .where(
+            and(
+              eq(oauthRefreshToken.userId, userId),
+              eq(oauthRefreshToken.clientId, clientId),
+              isNull(oauthRefreshToken.revokedAt)
+            )
+          );
       },
     },
 
@@ -292,6 +299,12 @@ export function createRepositories(): Repositories {
           );
         return (affectedRows(result) ?? 0) > 0;
       },
+      async markPolled(id, now) {
+        await db()
+          .update(oauthDeviceCode)
+          .set({ lastPolledAt: at(now) })
+          .where(eq(oauthDeviceCode.id, id));
+      },
       async markConsumed(id, now) {
         // Only an approved code with a bound user can be consumed, exactly once.
         const result = await db()
@@ -320,5 +333,6 @@ function toDevice(row: any): DeviceCodeRecord {
     audience: row.audience as DeviceCodeRecord['audience'],
     status: row.status,
     expiresAt: seconds(row.expiresAt),
+    lastPolledAt: row.lastPolledAt ? seconds(row.lastPolledAt) : null,
   };
 }

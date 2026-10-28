@@ -1,7 +1,7 @@
 import {
   vcsEnvironment,
   vcsIssuer,
-  vcsJwks,
+  vcsOwnJwks,
   vcsRootDomains,
 } from '@/server/vcs/auth';
 
@@ -184,9 +184,15 @@ export async function verifyAccessToken(
   const parts = token.split('.');
   if (parts.length !== 3) return null;
   try {
-    const header = JSON.parse(fromB64url(parts[0])) as { kid?: string };
+    const header = JSON.parse(fromB64url(parts[0])) as {
+      alg?: string;
+      typ?: string;
+      kid?: string;
+    };
+    if (header.alg !== undefined && header.alg !== 'RS256') return null;
+    if (header.typ !== undefined && header.typ !== 'JWT') return null;
     const payload = JSON.parse(fromB64url(parts[1])) as TokenClaims;
-    const keys = vcsJwks().keys;
+    const keys = vcsOwnJwks().keys;
     const candidates = header.kid
       ? keys.filter((k) => (k as RsaJwk).kid === header.kid)
       : keys;

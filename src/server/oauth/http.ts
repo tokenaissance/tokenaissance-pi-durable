@@ -11,7 +11,7 @@
 import { envConfigs } from '@/config';
 
 import { oauthDeps } from './deps';
-import { OAuthError, splitScopes } from './domain';
+import { OAuthError } from './domain';
 import {
   clientCredentials,
   deviceAuthorization,
@@ -151,17 +151,6 @@ function required(params: Record<string, string>, name: string): string {
   return value;
 }
 
-/**
- * Scope the subject token must carry for an RFC 8693 exchange. A client that
- * asks for neither scope gets the use case's default (lore:write); asking for
- * lore:read only is a request for the read-only lore JWT.
- */
-function requiredReadScope(scope: string | undefined): string | undefined {
-  const requested = splitScopes(scope);
-  if (requested.length === 0) return undefined;
-  return requested.includes('lore:write') ? 'lore:write' : 'lore:read';
-}
-
 export async function handleOAuthToken(request: Request): Promise<Response> {
   try {
     assertSameOrigin(request);
@@ -208,7 +197,7 @@ export async function handleOAuthToken(request: Request): Promise<Response> {
         );
       const exchanged = await exchangeForLore(deps, {
         accessToken: subjectToken,
-        requiredScope: requiredReadScope(params.scope),
+        scope: params.scope || undefined,
       });
       const expiresIn = Math.max(
         1,
@@ -222,7 +211,7 @@ export async function handleOAuthToken(request: Request): Promise<Response> {
           issued_token_type: ACCESS_TOKEN_TYPE,
           token_type: 'Bearer',
           expires_in: expiresIn,
-          scope: params.scope || 'lore:write',
+          scope: exchanged.scope,
         },
         { headers: NO_STORE }
       );

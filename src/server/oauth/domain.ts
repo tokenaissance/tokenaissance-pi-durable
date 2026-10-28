@@ -58,6 +58,7 @@ export interface DeviceCodeRecord {
   audience: Audience;
   status: 'pending' | 'approved' | 'denied' | 'consumed';
   expiresAt: number;
+  lastPolledAt?: number | null;
 }
 
 export interface TokenClaims {
