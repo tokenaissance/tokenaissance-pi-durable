@@ -91,6 +91,21 @@ export async function getBalance(userId: string): Promise<number> {
 
 // --- Grant ---
 
+/**
+ * One ledger row by its ledger key, or undefined.
+ *
+ * `transaction_no` is unique, so a caller that supplies a stable key makes a
+ * replay find the first write instead of granting or debiting twice.
+ */
+async function creditByTransactionNo(transactionNo: string) {
+  const [row] = await db()
+    .select()
+    .from(credit)
+    .where(eq(credit.transactionNo, transactionNo))
+    .limit(1);
+  return row;
+}
+
 export async function grant(params: {
   userId: string;
   userEmail?: string;
@@ -100,12 +115,19 @@ export async function grant(params: {
   subscriptionNo?: string;
   scene?: string;
   expiresAt?: Date | null;
-}) {
+  /** Stable ledger key; a replay returns the first row instead of granting again. */
+  transactionNo?: string;
+}): Promise<NewCredit> {
+  if (params.transactionNo) {
+    const existing = await creditByTransactionNo(params.transactionNo);
+    if (existing) return existing;
+  }
+
   const newCredit: NewCredit = {
     id: getUuid(),
     userId: params.userId,
     userEmail: params.userEmail || '',
-    transactionNo: getSnowId(),
+    transactionNo: params.transactionNo ?? getSnowId(),
     transactionType: CreditTransactionType.GRANT,
     transactionScene: params.scene || CreditTransactionScene.GIFT,
     credits: params.credits,
@@ -117,7 +139,18 @@ export async function grant(params: {
     expiresAt: params.expiresAt !== undefined ? params.expiresAt : null,
   };
 
-  await db().insert(credit).values(newCredit);
+  try {
+    await db().insert(credit).values(newCredit);
+  } catch (error) {
+    // The pre-check and the insert are two round trips: a concurrent replay can
+    // slip between them. The unique key is the real claim — the loser reads the
+    // winner's row and reports success without touching the balance twice.
+    if (params.transactionNo) {
+      const existing = await creditByTransactionNo(params.transactionNo);
+      if (existing) return existing;
+    }
+    throw error;
+  }
   return newCredit;
 }
 
@@ -155,6 +188,8 @@ export async function planConsume(params: {
   scene?: string;
   description?: string;
   metadata?: string;
+  /** Stable ledger key for the consumption row. */
+  transactionNo?: string;
 }): Promise<{
   consumedCredit: NewCredit;
   steps: (q: any) => AtomicStep[];
@@ -204,7 +239,7 @@ export async function planConsume(params: {
     id: getUuid(),
     userId,
     userEmail: userEmail || '',
-    transactionNo: getSnowId(),
+    transactionNo: params.transactionNo ?? getSnowId(),
     transactionType: CreditTransactionType.CONSUME,
     transactionScene: scene || '',
     status: CreditStatus.ACTIVE,
@@ -232,7 +267,13 @@ export async function planConsume(params: {
   };
 }
 
-/** Retries when a concurrent spend wins the race, then gives up as insufficient. */
+/**
+ * Retries when a concurrent spend wins the race, then gives up as insufficient.
+ *
+ * With a `transactionNo`, the call is idempotent: a replay finds the existing
+ * ledger row (before the write, or after the unique violation a race produces)
+ * and returns `{ success: true, duplicate: true }` without debiting again.
+ */
 export async function consume(params: {
   userId: string;
   userEmail?: string;
@@ -240,7 +281,18 @@ export async function consume(params: {
   scene?: string;
   description?: string;
   metadata?: string;
-}): Promise<{ success: boolean; consumedCredit?: NewCredit }> {
+  /** Stable ledger key; a replay debits once. */
+  transactionNo?: string;
+}): Promise<{
+  success: boolean;
+  consumedCredit?: NewCredit;
+  duplicate?: boolean;
+}> {
+  if (params.transactionNo) {
+    const existing = await creditByTransactionNo(params.transactionNo);
+    if (existing) return { success: true, duplicate: true };
+  }
+
   for (let attempt = 0; attempt < 3; attempt++) {
     const plan = await planConsume(params);
     if (!plan) return { success: false };
@@ -248,7 +300,15 @@ export async function consume(params: {
       await atomic(plan.steps);
       return { success: true, consumedCredit: plan.consumedCredit };
     } catch (error) {
-      if (!(error instanceof AtomicGuardError)) throw error;
+      if (error instanceof AtomicGuardError) continue;
+      // The insert's unique transaction_no is the claim. A concurrent replay
+      // loses here; reading the winner's row proves the debit already happened,
+      // and the failed batch wrote nothing.
+      if (params.transactionNo) {
+        const existing = await creditByTransactionNo(params.transactionNo);
+        if (existing) return { success: true, duplicate: true };
+      }
+      throw error;
     }
   }
   return { success: false };
