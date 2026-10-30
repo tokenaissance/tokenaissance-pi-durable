@@ -15,3 +15,4 @@
  */
 
 export type { SessionGateway } from './session-gateway';
+export type { SettleIntent, SettlePort } from './settle';

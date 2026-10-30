@@ -25,6 +25,11 @@
   "r2_buckets": [
     { "binding": "BACKUPS", "bucket_name": "tokenaissance-workspaces-test" },
   ],
+  // The Worker bound as a service to itself: the AgentSession object settles
+  // token spend through the Worker's own request path.
+  "services": [
+    { "binding": "SELF", "service": "tokenaissance-pi-durable-test" },
+  ],
   "vars": {
     "DATABASE_PROVIDER": "d1",
     "AUTH_SECRET": "test-secret",

@@ -32,6 +32,9 @@ async function GET() {
         browser: Boolean(env?.BROWSER),
         // Present when a conversation's workspace can be kept across a restart.
         backups: Boolean(env?.BACKUPS),
+        // Present when the object can settle token spend through the self
+        // binding; without both, prompt reservations still apply.
+        settle: Boolean(env?.SELF && env?.AGENT_SETTLE_SECRET),
       },
       agent: {
         provider: env?.AI_PROVIDER ?? 'rest',

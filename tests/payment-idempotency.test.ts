@@ -32,6 +32,8 @@ const { credit, order, subscription, user } =
   await import('../src/config/db/schema');
 const { settleCheckoutOrder, handleSubscriptionRenewal } =
   await import('../src/modules/payment/service');
+const { consume, getBalance, grant } =
+  await import('../src/modules/credits/service');
 
 after(async () => {
   await rm(directory, { recursive: true, force: true });
@@ -186,4 +188,73 @@ test('duplicate renewal deliveries for one period create one renewal order and o
     .from(order)
     .where(eq(order.paymentType, 'renew'));
   assert.equal(all.length, 2);
+});
+
+// Settlement and the prompt charge both pass a stable `transactionNo`, so the
+// ledger's unique key — not the caller's memory — is what makes a replay free.
+// This is the path a retried POST /api/agent/settle takes.
+test('a replayed consume with a transaction number debits once', async () => {
+  const key = 'agent_settle:op-replayed';
+  await grant({ userId, credits: 10, description: 'settlement seed' });
+  const before = await getBalance(userId);
+
+  const first = await consume({
+    userId,
+    credits: 4,
+    scene: 'agent_prompt',
+    description: 'Agent tokens (4000)',
+    transactionNo: key,
+  });
+  assert.equal(first.success, true);
+  assert.equal(first.duplicate, undefined);
+  assert.equal(await getBalance(userId), before - 4);
+
+  // Three replays: accepted, marked duplicate, and the balance does not move.
+  for (let i = 0; i < 3; i++) {
+    const replay = await consume({
+      userId,
+      credits: 4,
+      scene: 'agent_prompt',
+      description: 'Agent tokens (4000)',
+      transactionNo: key,
+    });
+    assert.equal(replay.success, true);
+    assert.equal(replay.duplicate, true);
+  }
+  assert.equal(await getBalance(userId), before - 4);
+
+  const rows = await db()
+    .select()
+    .from(credit)
+    .where(eq(credit.transactionNo, key));
+  assert.equal(rows.length, 1, 'one ledger row for one settlement');
+  assert.equal(rows[0].credits, -4);
+});
+
+test('a replayed grant with a transaction number credits once', async () => {
+  const key = 'agent_refund:op-replayed';
+  const before = await getBalance(userId);
+
+  const first = await grant({
+    userId,
+    credits: 4,
+    scene: 'refund',
+    description: 'Agent prompt refund',
+    transactionNo: key,
+  });
+  const replay = await grant({
+    userId,
+    credits: 4,
+    scene: 'refund',
+    description: 'Agent prompt refund',
+    transactionNo: key,
+  });
+
+  assert.equal(replay.id, first.id, 'the replay returns the original row');
+  assert.equal(await getBalance(userId), before + 4);
+  const rows = await db()
+    .select()
+    .from(credit)
+    .where(eq(credit.transactionNo, key));
+  assert.equal(rows.length, 1, 'one ledger row for one refund');
 });

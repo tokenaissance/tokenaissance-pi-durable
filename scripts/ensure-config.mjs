@@ -16,8 +16,11 @@
  */
 import { readFileSync, writeFileSync } from 'node:fs';
 
-/** Bindings with no values to configure; missing or stale, they are replaced. */
-const REQUIRED = {
+/**
+ * Bindings with no values to configure; missing or stale, they are replaced.
+ * `name` is the Worker's own name (`config.name`), which the SELF service needs.
+ */
+const REQUIRED = (name) => ({
   // Worker build id, so a Durable Object can report which script it is running.
   version_metadata: { binding: 'CF_VERSION_METADATA' },
   // Browser Rendering, used by the fetch_url tool.
@@ -26,6 +29,10 @@ const REQUIRED = {
   ai: { binding: 'AI' },
   // Workspace backups: one bucket, one prefix per conversation.
   r2_buckets: [{ binding: 'BACKUPS', bucket_name: 'tokenaissance-workspaces' }],
+  // The Worker itself, bound as a service: a Durable Object cannot write the
+  // credit tables, so settlement calls this Worker's request path back over
+  // `SELF`. A secret is a snapshot, so the binding is applied here, not carried.
+  services: [{ binding: 'SELF', service: name }],
   // The structure of this Worker: the two Durable Object classes, their migration and
   // the container. Identical in every environment, and losing them deploys a Worker
   // that answers "The SESSION Durable Object binding is missing".
@@ -43,7 +50,7 @@ const REQUIRED = {
       images: { sandbox: { dockerfile: '../../sandbox/Dockerfile' } },
     },
   ],
-};
+});
 
 /** Comments out of a JSONC string, leaving string contents untouched. */
 function stripComments(text) {
@@ -112,7 +119,7 @@ try {
 
 const added = [];
 const replaced = [];
-for (const [key, value] of Object.entries(REQUIRED)) {
+for (const [key, value] of Object.entries(REQUIRED(config.name))) {
   const current = config[key];
   if (current === undefined) {
     config[key] = value;

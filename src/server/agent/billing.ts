@@ -8,9 +8,10 @@
  * Credits). An administrator can raise the price, and setting it to `0` makes the
  * agent free — the latter is an explicit choice, not the fallback.
  *
- * Deliberately not token-based: settlement would need to wait for the run to
- * finish, and the DO cannot write the credit tables (modules own them). Charging a
- * fixed amount per prompt is honest about that limit; see docs/UPSTREAM.md.
+ * What the prompt buys: the first credit is the reservation, taken before the
+ * work is queued. When the run ends, the object settles what the tokens actually
+ * cost against that reservation (POST /api/agent/settle). A retried submit sends
+ * the same `operationId`, so the ledger's unique `transaction_no` bills it once.
  */
 import { logAgent } from '@/server/agent/telemetry';
 
@@ -21,6 +22,11 @@ export interface ChargeResult {
   ok: boolean;
   /** Credits taken (0 when billing is off). */
   credits: number;
+  /**
+   * Credits this run may count against settlement: what the prompt charged
+   * (0 when billing is off or the balance was short).
+   */
+  reserved: number;
   balance?: number;
 }
 
@@ -48,7 +54,7 @@ export async function chargeAgentPrompt(input: {
   operationId: string;
 }): Promise<ChargeResult> {
   const perPrompt = await creditsPerPrompt();
-  if (perPrompt === 0) return { ok: true, credits: 0 };
+  if (perPrompt === 0) return { ok: true, credits: 0, reserved: 0 };
 
   const result = await consume({
     userId: input.userId,
@@ -57,6 +63,7 @@ export async function chargeAgentPrompt(input: {
     scene: 'agent_prompt',
     description: 'Agent prompt',
     // The operation id makes a retried submit bill once.
+    transactionNo: `agent_prompt:${input.operationId}`,
     metadata: JSON.stringify({ operationId: input.operationId }),
   });
 
@@ -66,12 +73,13 @@ export async function chargeAgentPrompt(input: {
       credits: perPrompt,
       balance: await getBalance(input.userId).catch(() => -1),
     });
-    return { ok: false, credits: perPrompt };
+    return { ok: false, credits: perPrompt, reserved: 0 };
   }
 
   logAgent('billing.charged', {
     userId: input.userId,
     credits: perPrompt,
+    duplicate: result.duplicate === true,
   });
-  return { ok: true, credits: perPrompt };
+  return { ok: true, credits: perPrompt, reserved: perPrompt };
 }

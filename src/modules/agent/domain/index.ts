@@ -11,6 +11,12 @@ export type {
   ToolCall,
   Usage,
   StreamFrame,
+  StreamEndReason,
+  SnapshotData,
+  ToolSlot,
+  CompactionStatus,
+  InboxItem,
+  AgentSettings,
   SubmissionStatus,
   OperationId,
 } from './session';
@@ -21,6 +27,12 @@ export {
   applyFrame,
   applyFrames,
   emptyView,
+  nextBackoff,
+  shouldReconnect,
+  toSnapshotFrame,
   toTranscriptEntry,
   type AgentView,
+  type SnapshotSource,
 } from './frames';
+
+export { planSettlement, settleKey, type SettlementPlan } from './settlement';

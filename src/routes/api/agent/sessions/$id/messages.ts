@@ -1,5 +1,5 @@
 import { createFileRoute } from '@tanstack/react-router';
-import { chargeAgentPrompt } from '@/server/agent/billing';
+import { chargeAgentPrompt, type ChargeResult } from '@/server/agent/billing';
 import {
   AGENT_QUOTA,
   claimUserQuota,
@@ -9,8 +9,10 @@ import {
 import { sessionGatewayFor } from '@/server/agent/session-gateway';
 import { logAgentError } from '@/server/agent/telemetry';
 
+import { ArchivedConversationError } from '@/core/agent-runtime/agent-session';
 import { WorkspaceFullError } from '@/core/agent-runtime/workspace-backup';
 import { getAuth } from '@/core/auth';
+import { grant } from '@/modules/credits/service';
 import { recordEvent } from '@/modules/events/service';
 import { respData, respErr, respJson } from '@/lib/resp';
 
@@ -81,48 +83,79 @@ async function POST({
     if (!text) return respErr('text is required');
     if (!operationId) return respErr('operationId is required');
 
-    // Billing: free unless an admin sets `agent_credits_per_prompt`.
-    const charge = await chargeAgentPrompt({
-      userId: session.user.id,
-      userEmail: session.user.email,
-      operationId,
-    });
-    if (!charge.ok) {
-      // `data.reason` is what the UI acts on: it must not parse the message to
-      // decide whether to offer the purchase route.
-      return respJson(
-        -1,
-        'Insufficient credits. Purchase more credits to keep using the agent.',
-        { reason: 'insufficient_credits', credits: charge.credits },
-        { status: 402 }
-      );
+    // Billing: free unless an admin sets `agent_credits_per_prompt`. The charge
+    // is the run's reservation, settled against real tokens when it ends.
+    let charge: ChargeResult | undefined;
+    try {
+      charge = await chargeAgentPrompt({
+        userId: session.user.id,
+        userEmail: session.user.email,
+        operationId,
+      });
+      if (!charge.ok) {
+        // `data.reason` is what the UI acts on: it must not parse the message to
+        // decide whether to offer the purchase route.
+        return respJson(
+          -1,
+          'Insufficient credits. Purchase more credits to keep using the agent.',
+          { reason: 'insufficient_credits', credits: charge.credits },
+          { status: 402 }
+        );
+      }
+
+      const receipt = await sessionGatewayFor(session.user.id).submit({
+        sessionId: params.id,
+        text,
+        operationId,
+        whenBusy: body.whenBusy,
+        reserved: charge.credits,
+      });
+      // Audit: the submission is what spends model tokens.
+      await recordEvent({
+        userId: session.user.id,
+        kind: 'agent_prompt_submitted',
+        detail: { sessionId: params.id, chars: text.length },
+      });
+
+      // 202: the submission is durable, the answer is not. The drawing asks for
+      // exactly this (202 {receipt, accepted}) so a client can tell "accepted" from
+      // "already answered" without inspecting the body.
+      const envelope = respData(receipt);
+      return new Response(envelope.body, {
+        status: 202,
+        headers: envelope.headers,
+      });
+    } catch (error) {
+      // The credits were taken but the prompt was not accepted: put them back.
+      // Keyed by the operation so a retried request cannot refund twice.
+      if (charge?.ok && charge.reserved > 0) {
+        await grant({
+          userId: session.user.id,
+          userEmail: session.user.email,
+          credits: charge.reserved,
+          scene: 'refund',
+          description: `Agent prompt refund (${operationId})`,
+          transactionNo: `agent_refund:${operationId}`,
+        }).catch((refundError: unknown) => {
+          logAgentError('billing.refund_failed', refundError, { operationId });
+        });
+      }
+      throw error;
     }
-
-    const receipt = await sessionGatewayFor(session.user.id).submit({
-      sessionId: params.id,
-      text,
-      operationId,
-      whenBusy: body.whenBusy,
-    });
-    // Audit: the submission is what spends model tokens.
-    await recordEvent({
-      userId: session.user.id,
-      kind: 'agent_prompt_submitted',
-      detail: { sessionId: params.id, chars: text.length },
-    });
-
-    // 202: the submission is durable, the answer is not. The drawing asks for
-    // exactly this (202 {receipt, accepted}) so a client can tell "accepted" from
-    // "already answered" without inspecting the body.
-    const envelope = respData(receipt);
-    return new Response(envelope.body, {
-      status: 202,
-      headers: envelope.headers,
-    });
   } catch (error) {
     logAgentError('submit.failed', error, { sessionId: params.id });
     // A full workspace is a state the user can fix by deleting files, so it answers with a
     // reason the UI can act on (like insufficient credits), not a generic failure.
+    // A conversation the user removed answers 410: the request was understood and
+    // will never succeed, unlike the generic 500 the outer catch would produce.
+    if (error instanceof ArchivedConversationError) {
+      return respJson(
+        -1,
+        error.message,
+        { reason: 'archived' },
+        { status: 410 }
+      );
+    }
     if (error instanceof WorkspaceFullError) {
       return respJson(
         -1,

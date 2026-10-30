@@ -234,7 +234,27 @@ function AgentSessionPage() {
         <MessageScroller className="min-h-0 flex-1">
           <MessageScrollerViewport>
             <MessageScrollerContent className="mx-auto w-full max-w-3xl px-4 pb-24 sm:pb-16 md:px-6">
-              {view.entries.length === 0 && !view.live ? (
+              {view.streamError ? (
+                // The stream ended for good. Say why and offer a way back; an
+                // endless spinner reads as "still working" when nothing is.
+                <div
+                  role="alert"
+                  className="border-destructive/40 bg-destructive/10 text-destructive mb-4 flex flex-wrap items-center gap-2 rounded-lg border px-3 py-2 text-sm"
+                >
+                  <TriangleAlert className="size-4 shrink-0" aria-hidden />
+                  <span className="min-w-0 flex-1">{view.streamError}</span>
+                  <Button
+                    variant="outline"
+                    size="sm"
+                    className="min-h-9"
+                    onClick={() => window.location.reload()}
+                  >
+                    {m['common.error.retry']()}
+                  </Button>
+                </div>
+              ) : null}
+
+              {view.entries.length === 0 && !view.live && !view.streamError ? (
                 <p className="text-muted-foreground py-16 text-center text-sm">
                   {m['settings.agent.placeholder']()}
                 </p>

@@ -29,6 +29,7 @@ import { Lifecycle } from 'agents/lifecycle';
 import { DurableObject } from 'cloudflare:workers';
 
 import {
+  toSnapshotFrame,
   toTranscriptEntry,
   type SessionSummary,
   type StreamFrame,
@@ -37,13 +38,19 @@ import {
 } from '@/modules/agent/domain';
 import { checkConversationCap } from '@/modules/agent/domain/limits';
 import { deriveTitle } from '@/modules/agent/domain/title';
-import type { SessionGateway } from '@/modules/agent/ports';
+import type {
+  SessionGateway,
+  SettleIntent,
+  SettlePort,
+} from '@/modules/agent/ports';
 
 import { sandboxName } from './addressing';
 import type { Env } from './env';
 import { createWorkerModels, defaultModel } from './models';
 import { performRemoval, removalRefusal } from './removal';
 import { ContainerExecutionEnv, type SandboxStub } from './sandbox-env';
+import { SettleDrainer } from './settle-drainer';
+import { createSettlePort } from './settle-port';
 import { createFetchUrlTool } from './tools/fetch-url';
 import { createReadImageTool } from './tools/read-image';
 import { isWorkspaceFull, WorkspaceFullError } from './workspace-backup';
@@ -51,7 +58,19 @@ import { isWorkspaceFull, WorkspaceFullError } from './workspace-backup';
 export class AgentSession extends DurableObject<Env> {
   readonly harness: PiHarness;
 
+  /**
+   * How a finished run's intent leaves the object. Public and mutable so a test
+   * can substitute a counting port; the constructor picks the binding-backed one.
+   */
+  public settlePort: SettlePort;
+
   private lifecycle?: Lifecycle<Env>;
+  private readonly settleDrainer: SettleDrainer;
+  /**
+   * One tail promise per conversation, so `remove` cannot run between
+   * `submit`'s archived check and its restore.
+   */
+  private readonly conversationChains = new Map<string, Promise<unknown>>();
 
   /** The conversation's container handle, for the paths that outlive a run. */
   private readonly sandboxFor: (sessionId: string) => SandboxStub;
@@ -120,9 +139,21 @@ export class AgentSession extends DurableObject<Env> {
       defaults: { model: defaultModel(env) },
     });
 
+    // Settlement rides the same Lifecycle alarm as the harness: a failed charge
+    // survives eviction instead of disappearing with a `waitUntil`.
+    this.settlePort = createSettlePort(this.env);
+    this.settleDrainer = new SettleDrainer({
+      flush: (operationId) => this.flushSettleIntent(operationId),
+      list: () => this.listSettleIntents(),
+      drop: (operationId) => this.dropSettleIntent(operationId),
+    });
+
     // `install` owns fetch/alarm/WebSocket dispatch for this object, which is
-    // how an evicted object is woken to resume its own tasks.
-    this.lifecycle = Lifecycle.install(this).use(this.harness);
+    // how an evicted object is woken to resume its own tasks and retry a
+    // settlement the request path did not accept.
+    this.lifecycle = Lifecycle.install(this)
+      .use(this.harness)
+      .use(this.settleDrainer);
   }
 
   // ── SessionGateway ───────────────────────────────────────────────────────
@@ -214,25 +245,69 @@ export class AgentSession extends DurableObject<Env> {
   }
 
   async remove(sessionId: string): Promise<boolean> {
-    // The decision is a pure function so it can be tested without a Durable Object.
-    if (
-      removalRefusal(await this.harness.sessions.list(), sessionId) === 'busy'
-    ) {
-      return false;
-    }
+    // Serialized with `submit`: a restore must not interleave with the teardown
+    // that deletes the very backup it is reading.
+    return this.withConversation(sessionId, async () => {
+      // The decision is a pure function so it can be tested without a Durable Object.
+      if (
+        removalRefusal(await this.harness.sessions.list(), sessionId) === 'busy'
+      ) {
+        return false;
+      }
 
-    const sandbox = this.sandboxFor(sessionId);
-    await performRemoval(
-      sessionId,
-      {
-        markDeleted: () =>
-          this.ctx.storage.put(`deleted:${sessionId}`, Date.now()),
-        removeBackup: () => sandbox.removeBackup(this.workspaceName(sessionId)),
-        dispose: () => sandbox.dispose(),
-      },
-      (event, data) => logAgent(event, data)
+      const sandbox = this.sandboxFor(sessionId);
+      await performRemoval(
+        sessionId,
+        {
+          markDeleted: () =>
+            this.ctx.storage.put(`deleted:${sessionId}`, Date.now()),
+          removeBackup: () =>
+            sandbox.removeBackup(this.workspaceName(sessionId)),
+          dispose: () => sandbox.dispose(),
+        },
+        (event, data) => logAgent(event, data)
+      );
+      return true;
+    });
+  }
+
+  /**
+   * Whether `remove` has archived this conversation.
+   *
+   * The marker is written first, so it is the authoritative answer even when the
+   * backup or the container teardown failed.
+   */
+  private async isArchived(sessionId: string): Promise<boolean> {
+    return (
+      (await this.ctx.storage.get<number>(`deleted:${sessionId}`)) !== undefined
     );
-    return true;
+  }
+
+  /**
+   * Run one conversation's mutating work in order.
+   *
+   * A Durable Object serves one request at a time but yields at every `await`,
+   * so `remove` could otherwise mark a conversation deleted between `submit`'s
+   * archived check and its restore. The map holds one tail per conversation; a
+   * later call waits for it, and a failed call does not poison the chain.
+   */
+  private withConversation<T>(
+    sessionId: string,
+    fn: () => Promise<T>
+  ): Promise<T> {
+    const previous = this.conversationChains.get(sessionId);
+    const run = previous ? previous.then(fn) : fn();
+    const tail = run.then(
+      () => undefined,
+      () => undefined
+    );
+    this.conversationChains.set(sessionId, tail);
+    void tail.then(() => {
+      if (this.conversationChains.get(sessionId) === tail) {
+        this.conversationChains.delete(sessionId);
+      }
+    });
+    return run;
   }
 
   /**
@@ -366,45 +441,67 @@ export class AgentSession extends DurableObject<Env> {
     text: string;
     operationId: string;
     whenBusy?: 'followUp' | 'steer';
+    reserved?: number;
   }): Promise<{ accepted: boolean; operationId: string }> {
-    // The container's disk does not survive a sleep, so the previous run's files are
-    // copied back before this one starts. It is a no-op when the workspace still has
-    // files (a warm container) or when this conversation has never written anything.
-    await this.sandboxFor(input.sessionId)
-      .syncDown(this.workspaceName(input.sessionId))
-      .catch((error: unknown) => {
-        logAgent('session.backup_restore_failed', {
-          sessionId: input.sessionId,
-          reason: error instanceof Error ? error.message : String(error),
+    return this.withConversation(input.sessionId, async () => {
+      // `remove` archives a conversation; a prompt that arrives afterwards must
+      // not restore its workspace or start a run against deleted data. The read
+      // happens inside the chain, so `remove` cannot mark it in between this
+      // check and the restore below.
+      if (await this.isArchived(input.sessionId)) {
+        throw new ArchivedConversationError(input.sessionId);
+      }
+
+      // The container's disk does not survive a sleep, so the previous run's files are
+      // copied back before this one starts. It is a no-op when the workspace still has
+      // files (a warm container) or when this conversation has never written anything.
+      await this.sandboxFor(input.sessionId)
+        .syncDown(this.workspaceName(input.sessionId))
+        .catch((error: unknown) => {
+          logAgent('session.backup_restore_failed', {
+            sessionId: input.sessionId,
+            reason: error instanceof Error ? error.message : String(error),
+          });
         });
-      });
+      // Re-read after the restore: the answer that matters is the one on disk
+      // now, not the one this call saw before doing I/O.
+      if (await this.isArchived(input.sessionId)) {
+        throw new ArchivedConversationError(input.sessionId);
+      }
 
-    // A workspace that has filled the disk cannot run anything useful, and the failure would
-    // surface as a random command error. Refuse the prompt with the number instead.
-    const bytes = await this.sandboxFor(input.sessionId)
-      .workspaceBytes(this.workspaceName(input.sessionId))
-      .catch(() => 0);
-    await this.ctx.storage.put(`workspace-bytes:${input.sessionId}`, bytes);
-    if (isWorkspaceFull(bytes)) {
-      logAgent('session.workspace_full', {
-        sessionId: input.sessionId,
-        bytes,
-      });
-      throw new WorkspaceFullError(bytes);
-    }
+      // A workspace that has filled the disk cannot run anything useful, and the failure would
+      // surface as a random command error. Refuse the prompt with the number instead.
+      const bytes = await this.sandboxFor(input.sessionId)
+        .workspaceBytes(this.workspaceName(input.sessionId))
+        .catch(() => 0);
+      await this.ctx.storage.put(`workspace-bytes:${input.sessionId}`, bytes);
+      if (isWorkspaceFull(bytes)) {
+        logAgent('session.workspace_full', {
+          sessionId: input.sessionId,
+          bytes,
+        });
+        throw new WorkspaceFullError(bytes);
+      }
 
-    const receipt = await this.harness.submit(input.text, {
-      session: input.sessionId,
-      operationId: input.operationId,
-      whenBusy: input.whenBusy,
+      const receipt = await this.harness.submit(input.text, {
+        session: input.sessionId,
+        operationId: input.operationId,
+        whenBusy: input.whenBusy,
+      });
+      // Settle when *this run* ends, not when a spectator happens to be watching:
+      // the earlier hook lived in `watch()`, so a prompt submitted through the API
+      // (or with the tab closed) was never charged.
+      (
+        this.ctx as unknown as { waitUntil(p: Promise<unknown>): void }
+      ).waitUntil(
+        this.settleWhenDone(
+          input.sessionId,
+          receipt.operationId,
+          input.reserved ?? 0
+        )
+      );
+      return { accepted: receipt.accepted, operationId: receipt.operationId };
     });
-    // Settle when *this run* ends, not when a spectator happens to be watching:
-    // the earlier hook lived in `watch()`, so a prompt submitted through the API
-    // (or with the tab closed) was never charged.
-    (this.ctx as unknown as { waitUntil(p: Promise<unknown>): void }).waitUntil(
-      this.settleWhenDone(input.sessionId, receipt.operationId)
-    );
-    return { accepted: receipt.accepted, operationId: receipt.operationId };
   }
 
   async steer(input: {
@@ -425,23 +522,13 @@ export class AgentSession extends DurableObject<Env> {
     sessionId: string;
     operationId?: string;
   }): Promise<boolean> {
-    const aborted = await this.harness.abort({
+    // C owns cancellation: the execution env passes the run's abort signal to the
+    // command it started, so stopping the run kills exactly that process. Killing
+    // every command here would also kill a sibling run's work.
+    return this.harness.abort({
       session: input.sessionId,
       operationId: input.operationId,
     });
-    // pi's abort stops the model, and its `ExecutionEnv` gives a running command no
-    // signal to observe (a timeout, not a cancellation), so a `bash` already in the
-    // container would keep going until its own 30 s expires. Stopping the run has to
-    // stop the command, or the user is told "stopped" while `npm build` still runs.
-    await this.sandboxFor(input.sessionId)
-      .killAll(this.workspaceName(input.sessionId))
-      .catch((error: unknown) => {
-        logAgent('session.abort_kill_failed', {
-          sessionId: input.sessionId,
-          reason: error instanceof Error ? error.message : String(error),
-        });
-      });
-    return aborted;
   }
 
   async messages(sessionId: string): Promise<TranscriptEntry[]> {
@@ -485,24 +572,63 @@ export class AgentSession extends DurableObject<Env> {
    */
   private async settleWhenDone(
     sessionId: string,
-    operationId: string
+    operationId: string,
+    reserved: number
   ): Promise<void> {
     try {
       await this.harness.session(sessionId).wait(operationId);
     } catch {
       // A failed run still spent tokens; settle on what the transcript shows.
     }
-    await this.settleRun(sessionId);
+
+    const records = await this.harness.messages({ session: sessionId });
+    const total = usageOfEntries(records.map(toTranscriptEntry)).totalTokens;
+    const watermarkKey = `settled:${sessionId}`;
+    const settled = (await this.ctx.storage.get<number>(watermarkKey)) ?? 0;
+    const delta = total - settled;
+    if (delta > 0) {
+      const intent: SettleIntent = {
+        userId: this.userId,
+        sessionId,
+        operationId,
+        tokens: delta,
+        watermark: total,
+        reserved: Math.max(0, reserved),
+      };
+      // One write: the intent and the watermark advance together, so a crash
+      // leaves the charge pending — never missing, and never scheduled twice.
+      // The watermark is the conversation's total, so a replay finds a zero
+      // delta even after the intent is delivered. The runtime's multi-key
+      // `put` is atomic; the local runtime shim only declares the single-key
+      // overload (like `deleteAll`/`waitUntil` above).
+      await (
+        this.ctx.storage as unknown as {
+          put(entries: Record<string, SettleIntent | number>): Promise<void>;
+        }
+      ).put({
+        [`settle-intent:${operationId}`]: intent,
+        [watermarkKey]: total,
+      });
+      // The drainer owns retries on the alarm; the immediate flush only makes
+      // the common case (the Worker is up) settle without waiting for one.
+      await this.settleDrainer.enqueue(operationId);
+      await this.flushSettleIntent(operationId);
+    }
+
     // The run is over and the conversation is quiet: this is the cheapest moment to copy
     // the workspace out, and the only one where the files cannot change mid-walk.
-    const bytes = await this.sandboxFor(sessionId)
+    // A conversation `remove` archived has no workspace to keep.
+    const sandbox = this.sandboxFor(sessionId);
+    if (await this.isArchived(sessionId)) return;
+    const bytes = await sandbox
       .workspaceBytes(this.workspaceName(sessionId))
       .catch(() => null);
     if (bytes !== null) {
       await this.ctx.storage.put(`workspace-bytes:${sessionId}`, bytes);
       logAgent('session.workspace_size', { sessionId, bytes });
     }
-    await this.sandboxFor(sessionId)
+    if (await this.isArchived(sessionId)) return;
+    await sandbox
       .syncUp(this.workspaceName(sessionId))
       .then((result) => {
         // A backup that copied nothing is a fact worth having: `no-binding`,
@@ -523,48 +649,44 @@ export class AgentSession extends DurableObject<Env> {
           reason: error instanceof Error ? error.message : String(error),
         });
       });
-    await this.ctx.storage.put(`settled-op:${operationId}`, Date.now());
+    // A `remove` that landed while the copy was in flight deleted the prefix and
+    // `syncUp` wrote it again; honour the deletion instead of leaving a removed
+    // conversation's files in R2.
+    if (await this.isArchived(sessionId)) {
+      await sandbox
+        .removeBackup(this.workspaceName(sessionId))
+        .catch((error: unknown) => {
+          logAgent('session.backup_remove_failed', {
+            sessionId,
+            reason: error instanceof Error ? error.message : String(error),
+          });
+        });
+    }
   }
 
   /**
-   * Charge the tokens a finished run actually spent.
-   *
-   * Credits are reserved per prompt at submit time; the difference between the
-   * reservation and the real cost is settled here, when the run ends and the
-   * assistant entry with its usage is committed.
-   *
-   * Idempotent by construction: the watermark is the conversation's total token
-   * count, so a second `run_end` (a reconnect replays events) finds a zero delta.
-   * The DO cannot write the credit tables — modules own them — so it calls the
-   * Worker back over a self service binding with a shared secret.
+   * Post one stored intent. `true` means there is nothing left to do —
+   * accepted, or already gone. A `false` leaves it for the drainer.
    */
-  private async settleRun(sessionId: string): Promise<void> {
-    const self = this.env.SELF;
-    const secret = this.env.AGENT_SETTLE_SECRET;
-    if (!self || !secret) return;
+  private async flushSettleIntent(operationId: string): Promise<boolean> {
+    const key = `settle-intent:${operationId}`;
+    const intent = await this.ctx.storage.get<SettleIntent>(key);
+    if (!intent) return true;
+    const accepted = await this.settlePort.post(intent);
+    if (accepted) await this.ctx.storage.delete(key);
+    return accepted;
+  }
 
-    const records = await this.harness.messages({ session: sessionId });
-    const total = usageOfEntries(records.map(toTranscriptEntry)).totalTokens;
-    const key = `settled:${sessionId}`;
-    const settled = (await this.ctx.storage.get<number>(key)) ?? 0;
-    const delta = total - settled;
-    if (delta <= 0) return;
-    await this.ctx.storage.put(key, total);
+  /** Delete a surrendered intent: it is never going to be charged. */
+  private async dropSettleIntent(operationId: string): Promise<void> {
+    await this.ctx.storage.delete(`settle-intent:${operationId}`);
+  }
 
-    const userId = this.ctx.id.name ?? 'default';
-    // `DurableObjectState.waitUntil` exists at runtime; the bundled type omits it.
-    (this.ctx as unknown as { waitUntil(p: Promise<unknown>): void }).waitUntil(
-      self
-        .fetch('https://settle.internal/api/agent/settle', {
-          method: 'POST',
-          headers: {
-            'content-type': 'application/json',
-            'x-agent-settle': secret,
-          },
-          body: JSON.stringify({ userId, sessionId, tokens: delta }),
-        })
-        .catch(() => {})
-    );
+  /** Ids of intents still on disk, for the drainer's startup recovery. */
+  private async listSettleIntents(): Promise<string[]> {
+    const prefix = 'settle-intent:';
+    const intents = await this.ctx.storage.list<SettleIntent>({ prefix });
+    return [...intents.keys()].map((key) => key.slice(prefix.length));
   }
 
   async watch(sessionId: string): Promise<ReadableStream<Uint8Array>> {
@@ -584,40 +706,11 @@ export class AgentSession extends DurableObject<Env> {
         };
 
         const snap = events.snapshot;
-        push({
-          kind: 'snapshot',
-          data: {
-            entries: snap.entries.map(toTranscriptEntry),
-            // Everything below is what a reconnect cannot rebuild otherwise:
-            // a client that only got `entries` cannot show that a turn is still
-            // running, which attempt it is on, or the text already streamed.
-            ...(snap.run
-              ? { run: { inputs: [...snap.run.inputs].map(String) } }
-              : {}),
-            ...(snap.generation
-              ? {
-                  generation: {
-                    attempt: snap.generation.attempt,
-                    ...(snap.generation.message
-                      ? { partial: assistantTextOf(snap.generation.message) }
-                      : {}),
-                    ...(snap.generation.retry
-                      ? { retry: snap.generation.retry }
-                      : {}),
-                    ...(snap.generation.deferred
-                      ? { deferred: snap.generation.deferred }
-                      : {}),
-                  },
-                }
-              : {}),
-            usage: toUsage(snap.usage),
-          },
-        });
+        // The projection lives in the Entities layer, so the snapshot the
+        // client rebuilds from and the one the reducer understands cannot drift.
+        push(toSnapshotFrame(snap));
 
         void events.start(async (batch) => {
-          if (batch.some((event) => event.type === 'run_end')) {
-            void this.settleRun(sessionId);
-          }
           push({
             kind: 'batch',
             data: batch.map((event) => ({
@@ -645,20 +738,6 @@ export class AgentSession extends DurableObject<Env> {
 }
 
 /** pi entry → the flat transcript shape the UI renders. */
-/** Text of an in-flight assistant message (the snapshot's partial). */
-function assistantTextOf(message: unknown): string {
-  const content = (message as { content?: unknown }).content;
-  if (typeof content === 'string') return content;
-  if (!Array.isArray(content)) return '';
-  return content
-    .map((block) =>
-      block && typeof block === 'object' && 'text' in block
-        ? String((block as { text?: unknown }).text ?? '')
-        : ''
-    )
-    .join('');
-}
-
 /**
  * Sum the usage recorded on a conversation's assistant entries.
  *
@@ -679,42 +758,6 @@ function usageOfEntries(entries: TranscriptEntry[]): Usage {
     outputTokens += entry.usage.outputTokens;
     totalTokens += entry.usage.totalTokens;
     costUsd += entry.usage.costUsd ?? 0;
-  }
-  return {
-    inputTokens,
-    outputTokens,
-    totalTokens: totalTokens || inputTokens + outputTokens,
-    ...(costUsd ? { costUsd } : {}),
-  };
-}
-
-/**
- * Sum the conversation's usage.
- *
- * The stream reports `UsageState` — `{ models: {…}, tools: {…} }`, each value a
- * `Usage` with `input`/`output`/`cacheRead`/`cacheWrite`/`totalTokens`.
- * pi-durable's bare `Harness.usage(context)` returns this same structure as a
- * session-wide total, but it is not reachable through the `agents` wrapper, and
- * it would not be per conversation anyway. Reading flat `inputTokens` off the
- * nested shape silently produced zeros, so usage always displayed as 0.
- */
-function toUsage(usage: unknown) {
-  const state = (usage ?? {}) as {
-    models?: Record<string, Record<string, number>>;
-    tools?: Record<string, Record<string, number>>;
-  };
-  let inputTokens = 0;
-  let outputTokens = 0;
-  let totalTokens = 0;
-  let costUsd = 0;
-  for (const bucket of [state.models, state.tools]) {
-    for (const entry of Object.values(bucket ?? {})) {
-      inputTokens += Number(entry.input ?? 0);
-      outputTokens += Number(entry.output ?? 0);
-      totalTokens += Number(entry.totalTokens ?? 0);
-      const cost = entry.cost as { total?: number } | undefined;
-      costUsd += Number(cost?.total ?? 0);
-    }
   }
   return {
     inputTokens,
@@ -753,3 +796,18 @@ function toEndReason(
 
 /** Marker so the port and the DO agree on the surface this class implements. */
 export type AgentSessionGateway = SessionGateway;
+
+/**
+ * A prompt addressed to a conversation the user removed.
+ *
+ * Removal archives rather than deletes, so the id still exists in pi's tables;
+ * accepting the prompt would restore its workspace and write into a
+ * conversation the user took off their list. The caller can map this to 410
+ * instead of retrying: the marker is never cleared.
+ */
+export class ArchivedConversationError extends Error {
+  constructor(readonly sessionId: string) {
+    super(`Conversation ${sessionId} was removed.`);
+    this.name = 'ArchivedConversationError';
+  }
+}

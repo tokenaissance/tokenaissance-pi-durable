@@ -6,7 +6,17 @@
  * events the same way. One function means the two never drift.
  */
 
-import type { StreamFrame, ToolCall, TranscriptEntry } from './session';
+import type {
+  AgentSettings,
+  CompactionStatus,
+  InboxItem,
+  SnapshotData,
+  StreamEndReason,
+  StreamFrame,
+  ToolCall,
+  ToolSlot,
+  TranscriptEntry,
+} from './session';
 
 /** What the conversation view holds: committed entries plus in-flight text. */
 export interface AgentView {
@@ -23,6 +33,20 @@ export interface AgentView {
    * back, which made Stop vanish while the agent was still working.
    */
   running: boolean;
+  /** The current tool round, rebuilt by a snapshot. */
+  tools?: ToolSlot[];
+  /** A retry the host has scheduled, with its error. */
+  retry?: { at: number; error: string };
+  /** A provider-side deferred response the host is polling. */
+  deferred?: { pollAt: number };
+  /**
+   * Why the stream ended for good, when it did.
+   *
+   * The cached view keeps this so a remount shows the failure instead of
+   * spinning forever. A new snapshot clears it; a reconnect (`rotate`/`lag`)
+   * never sets it.
+   */
+  streamError?: string;
 }
 
 export const emptyView: AgentView = {
@@ -282,21 +306,152 @@ function messageTimestamp(messages: unknown[]): string | null {
 }
 
 /**
+ * Structural mirror of the host snapshot event.
+ *
+ * The Durable Object passes its own object: `entries`, `generation.message` and
+ * `usage` stay in the host's shape and are projected here. Declaring the shape
+ * instead of importing pi-durable keeps this file in the Entities layer.
+ */
+export interface SnapshotSource {
+  entries: ReadonlyArray<{
+    kind: string;
+    model?: unknown;
+    data?: unknown;
+  }>;
+  run?: { inputs: readonly unknown[] };
+  generation?: {
+    attempt: number;
+    message?: unknown;
+    retry?: { at: number; error: string };
+    deferred?: { pollAt: number };
+  };
+  tools?: readonly ToolSlot[];
+  compactions?: readonly CompactionStatus[];
+  inbox?: readonly InboxItem[];
+  agent?: AgentSettings;
+  usage?: unknown;
+}
+
+/** Host snapshot → the frame the client uses to rebuild its view. */
+export function toSnapshotFrame(input: SnapshotSource): StreamFrame {
+  const generation = input.generation;
+  const message = generation?.message;
+  const partial = message !== undefined ? assistantText(message) : undefined;
+  const thinking = message !== undefined ? assistantThinking([message]) : '';
+
+  const data: SnapshotData = {
+    entries: input.entries.map(toTranscriptEntry),
+    ...(input.run
+      ? { run: { inputs: [...input.run.inputs].map(String) } }
+      : {}),
+    ...(generation
+      ? {
+          generation: {
+            attempt: generation.attempt,
+            ...(partial !== undefined ? { partial } : {}),
+            ...(thinking ? { thinking } : {}),
+            ...(generation.retry ? { retry: { ...generation.retry } } : {}),
+            ...(generation.deferred
+              ? { deferred: { ...generation.deferred } }
+              : {}),
+          },
+        }
+      : {}),
+    ...(input.tools ? { tools: input.tools.map((slot) => ({ ...slot })) } : {}),
+    ...(input.compactions
+      ? {
+          compactions: input.compactions.map((status) => ({
+            ...status,
+            ...(status.retry ? { retry: { ...status.retry } } : {}),
+          })),
+        }
+      : {}),
+    ...(input.inbox ? { inbox: input.inbox.map((item) => ({ ...item })) } : {}),
+    ...(input.agent ? { agent: { ...input.agent } } : {}),
+    ...(input.usage !== undefined ? { usage: toUsage(input.usage) } : {}),
+  };
+
+  return { kind: 'snapshot', data };
+}
+
+/**
+ * `rotate` and `lag` are ours and mean "reconnect into a fresh snapshot".
+ * Every other reason is final: retrying would only replay the same failure.
+ */
+export function shouldReconnect(reason: string): boolean {
+  return reason === 'rotate' || reason === 'lag';
+}
+
+/** Bounded exponential backoff for a reconnect: 0.5s doubling to 8s. */
+export function nextBackoff(attempt: number): number {
+  const step = Math.max(0, Math.floor(attempt));
+  return Math.min(8_000, 500 * 2 ** step);
+}
+
+/** What a terminal end says to the reader; reconnect reasons never set one. */
+const TERMINAL_STREAM_ERROR: Record<StreamEndReason, string> = {
+  stop: 'The stream stopped.',
+  session_closed: 'This conversation is closed.',
+  retired: 'The stream was replaced.',
+  error: 'The stream ended unexpectedly.',
+  timeout: 'The stream timed out.',
+  rotate: '',
+  lag: '',
+};
+
+/**
+ * `UsageState` (`{models, tools}` buckets of pi Usage) → a conversation total.
+ *
+ * Mirrors the Durable Object's projection so a reconnect restores the same
+ * number the page showed before it dropped.
+ */
+function toUsage(usage: unknown) {
+  const state = (usage ?? {}) as {
+    models?: Record<string, Record<string, number>>;
+    tools?: Record<string, Record<string, number>>;
+  };
+  let inputTokens = 0;
+  let outputTokens = 0;
+  let totalTokens = 0;
+  let costUsd = 0;
+  for (const bucket of [state.models, state.tools]) {
+    for (const entry of Object.values(bucket ?? {})) {
+      inputTokens += Number(entry.input ?? 0);
+      outputTokens += Number(entry.output ?? 0);
+      totalTokens += Number(entry.totalTokens ?? 0);
+      const cost = entry.cost as { total?: number } | undefined;
+      costUsd += Number(cost?.total ?? 0);
+    }
+  }
+  return {
+    inputTokens,
+    outputTokens,
+    totalTokens: totalTokens || inputTokens + outputTokens,
+    ...(costUsd ? { costUsd } : {}),
+  };
+}
+
+/**
  * One frame applied to the view.
  *
  * `snapshot` rebuilds from scratch (that is what makes reconnect safe),
- * `batch` appends, and `end` only clears the in-flight text — the stream is
- * closed by the caller, not by this reducer.
+ * `batch` appends, and `end` records a terminal failure — the stream is closed
+ * by the caller, not by this reducer.
  */
 export function applyFrame(view: AgentView, frame: StreamFrame): AgentView {
   switch (frame.kind) {
-    case 'snapshot':
+    case 'snapshot': {
+      const generation = frame.data.generation;
       return {
         entries: frame.data.entries,
-        live: '',
-        liveThinking: '',
+        live: generation?.partial ?? '',
+        liveThinking: generation?.thinking ?? '',
         running: Boolean(frame.data.run),
+        ...(frame.data.tools ? { tools: frame.data.tools } : {}),
+        ...(generation?.retry ? { retry: generation.retry } : {}),
+        ...(generation?.deferred ? { deferred: generation.deferred } : {}),
       };
+    }
 
     case 'batch': {
       let { entries, live } = view;
@@ -384,11 +539,19 @@ export function applyFrame(view: AgentView, frame: StreamFrame): AgentView {
             break;
         }
       }
-      return { entries, live, liveThinking, running };
+      // Spread the view so stream state a batch does not touch (the snapshot's
+      // tool round, retry backoff, terminal error) survives the append.
+      return { ...view, entries, live, liveThinking, running };
     }
 
-    case 'end':
-      return view;
+    case 'end': {
+      if (shouldReconnect(frame.reason)) return view;
+      // The first terminal reason wins: a transport that fabricates `error`
+      // after forwarding the host's own end must not overwrite it.
+      if (view.streamError) return view;
+      // `running` is left alone: `end` closes the transport, not the run.
+      return { ...view, streamError: TERMINAL_STREAM_ERROR[frame.reason] };
+    }
   }
 }
 

@@ -7,14 +7,15 @@ import { useQueryClient } from '@tanstack/react-query';
 import {
   applyFrame,
   emptyView,
+  nextBackoff,
+  shouldReconnect,
   type AgentView,
   type StreamFrame,
 } from '@/modules/agent/domain';
 import { agentKeys } from '@/hooks/agent-keys';
 
-/** Backoff for a reconnect: 0.5s doubling to 8s, with jitter. */
-const BACKOFF_BASE_MS = 500;
-const BACKOFF_MAX_MS = 8_000;
+/** Give up after this many consecutive reconnects that never saw a frame. */
+const MAX_ATTEMPTS = 8;
 /** At most two streams per user; a third tab gets the UI hint instead. */
 const MAX_CONNECTIONS = 2;
 
@@ -56,21 +57,27 @@ export function useAgentStream({
 
     const scheduleReconnect = () => {
       if (cancelled) return;
-      const backoff = Math.min(BACKOFF_MAX_MS, BACKOFF_BASE_MS * 2 ** attempt);
+      if (attempt >= MAX_ATTEMPTS) {
+        // Out of retries. Write the terminal frame into the cached view so the
+        // page can say why it stopped instead of spinning forever.
+        write({ kind: 'end', reason: 'error' });
+        return;
+      }
+      const delay = nextBackoff(attempt);
       attempt += 1;
-      // Jitter keeps several tabs from reconnecting in lockstep.
-      const delay = backoff * (0.75 + Math.random() * 0.5);
       timer = setTimeout(() => void connect(), delay);
     };
 
     /** Reads the body, applies frames, and reports how the host closed it. */
     const consume = async (
-      body: ReadableStream<Uint8Array>
+      body: ReadableStream<Uint8Array>,
+      onFirstFrame: () => void
     ): Promise<string | null> => {
       const reader = body.getReader();
       const decoder = new TextDecoder();
       let buffer = '';
       let endReason: string | null = null;
+      let sawFrame = false;
 
       for (;;) {
         const { value, done } = await reader.read();
@@ -88,8 +95,24 @@ export function useAgentStream({
           if (data) {
             try {
               const frame = JSON.parse(data) as StreamFrame;
-              if (frame.kind === 'end') endReason = frame.reason;
-              write(frame);
+              if (!sawFrame) {
+                sawFrame = true;
+                // Only a stream that actually produced a frame counts as
+                // healthy; a 200 that never speaks must keep consuming the
+                // attempt budget.
+                onFirstFrame();
+              }
+              if (frame.kind === 'end') {
+                // The first end wins. The transport may append a fabricated
+                // `error` after the host's own reason; keeping the first is
+                // what stops the page blaming the network for a clean stop.
+                if (endReason === null) {
+                  endReason = frame.reason;
+                  write(frame);
+                }
+              } else {
+                write(frame);
+              }
             } catch {
               // A malformed frame is dropped rather than killing the stream.
             }
@@ -113,16 +136,33 @@ export function useAgentStream({
             signal: controller.signal,
           }
         );
-        if (!response.ok || !response.body) {
+        const contentType = response.headers.get('content-type') ?? '';
+        if (
+          !response.ok ||
+          !response.body ||
+          // A 200 `respErr` body is JSON, not SSE. Parsing it as frames would
+          // leave the page on a spinner that never resolves.
+          !contentType.toLowerCase().includes('text/event-stream')
+        ) {
           throw new Error(`Stream failed: ${response.status}`);
         }
-        attempt = 0;
-        const endReason = await consume(response.body);
-        // `rotate` (15-minute rotation) and `lag` (backlog over the limit) are
-        // our own reasons and mean "reconnect". Anything else — a stop, a
-        // closed session, a listener error — is final.
-        if (endReason === 'rotate' || endReason === 'lag') {
+        // The attempt budget resets only once this stream produces a frame;
+        // otherwise a server that returns an empty 200 would be retried forever.
+        const endReason = await consume(response.body, () => {
+          attempt = 0;
+        });
+        if (endReason === null) {
+          // The body ended without an `end` frame. Reconnect into a fresh
+          // snapshot rather than leaving the last frame as the final word.
           scheduleReconnect();
+        } else if (shouldReconnect(endReason)) {
+          scheduleReconnect();
+        } else {
+          // Terminal: the reducer kept the reason in the cached view. Refresh
+          // the session list once, so its activity and counts are not stale.
+          void queryClient.invalidateQueries({
+            queryKey: agentKeys.sessions(),
+          });
         }
       } catch (error) {
         if (cancelled || (error as Error)?.name === 'AbortError') return;

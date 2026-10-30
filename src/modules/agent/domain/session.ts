@@ -133,6 +133,107 @@ export interface Usage {
 }
 
 /**
+ * A live tool call of the current round, as the host snapshot lists it.
+ *
+ * Declared structurally — this is pi-durable's `ToolSlot` shape, but importing
+ * it here would make the Entities layer depend on the SDK.
+ */
+export interface ToolSlot {
+  callId: string;
+  name: string;
+  /** The tool task, absent for a call that has not started or has no task. */
+  taskId?: number;
+  status: 'pending' | 'running' | 'done';
+  /** Retained running output, already bounded by the host. */
+  output?: string;
+  droppedBytes?: number;
+  droppedLines?: number;
+  /** Last `details()` value published by the tool. */
+  details?: unknown;
+  diagnostics?: ReadonlyArray<{
+    severity: 'info' | 'warn' | 'error';
+    message: string;
+    code?: string;
+  }>;
+  /** Result entry id once done; absent when the task faulted or was orphaned. */
+  entry?: number;
+}
+
+/** A live compaction task: what it is for, and its next attempt when backing off. */
+export interface CompactionStatus {
+  taskId: number;
+  reason: 'manual' | 'threshold' | 'overflow';
+  /** Whether a generation waits for it. */
+  blocking: boolean;
+  attempt: number;
+  retry?: { at: number; error: string };
+}
+
+/** A queued submission waiting for a boundary. */
+export interface InboxItem {
+  id: number;
+  mode: 'steer' | 'followUp' | 'write';
+  /** User input for a steer/follow-up. */
+  content?: unknown;
+  /** Entry draft for a passive write. */
+  entry?: Record<string, unknown>;
+}
+
+/** Stored agent choices (`pi.agent`). */
+export interface AgentSettings {
+  model?: { provider: string; modelId: string };
+  thinkingLevel?: string;
+  extensions?: string[] | { add?: string[]; remove?: string[] };
+  tools?: string[] | { remove: string[] };
+  instructions?: string;
+  cwd?: string;
+}
+
+/** Everything a reconnect needs; the client throws away its view and uses this. */
+export interface SnapshotData {
+  entries: TranscriptEntry[];
+  /**
+   * The run in flight, by submission id. Empty when idle.
+   *
+   * A reconnect rebuilds everything from this frame, so anything missing here is
+   * state the client cannot recover.
+   */
+  run?: { inputs: string[] };
+  /**
+   * The in-flight generation: which attempt it is on, whether it is backing off
+   * or polling, and the text and reasoning produced so far.
+   */
+  generation?: {
+    attempt: number;
+    /** Assistant text streamed so far, before the entry is committed. */
+    partial?: string;
+    /** Reasoning streamed so far, before the entry is committed. */
+    thinking?: string;
+    retry?: { at: number; error: string };
+    deferred?: { pollAt: number };
+  };
+  /** The current tool round, in call order. */
+  tools?: ToolSlot[];
+  /** Live compactions and their retry backoff. */
+  compactions?: CompactionStatus[];
+  /** Inputs waiting for a boundary. */
+  inbox?: InboxItem[];
+  /** Stored agent choices: model, thinking level, tools, cwd. */
+  agent?: AgentSettings;
+  usage?: Usage;
+}
+
+/** Why the SSE stream closed. `rotate` and `lag` are ours and mean "reconnect". */
+export type StreamEndReason =
+  | 'stop'
+  | 'session_closed'
+  | 'retired'
+  | 'error'
+  | 'rotate'
+  | 'lag'
+  | 'timeout';
+
+/**
  * StreamFrame: What client receives via SSE
  *
  * Maps 1:1 to AgentEventStream frames (DESIGN.md §8.2):
@@ -143,29 +244,7 @@ export interface Usage {
 export type StreamFrame =
   | {
       kind: 'snapshot';
-      data: {
-        entries: TranscriptEntry[];
-        /**
-         * The run in flight, by submission id. Empty when idle.
-         *
-         * A reconnect rebuilds everything from this frame, so anything missing
-         * here is state the client cannot recover: the drawing lists
-         * `entries / run / usage / partial`, and all four are filled.
-         */
-        run?: { inputs: string[] };
-        /**
-         * The in-flight generation: which attempt it is on, whether it is
-         * backing off or polling, and the assistant text produced so far.
-         */
-        generation?: {
-          attempt: number;
-          /** Assistant text streamed so far, before the entry is committed. */
-          partial?: string;
-          retry?: { at: number; error: string };
-          deferred?: { pollAt: number };
-        };
-        usage?: Usage;
-      };
+      data: SnapshotData;
     }
   | {
       kind: 'batch';
@@ -198,14 +277,7 @@ export type StreamFrame =
        * listener_error). `rotate`, `lag` and `timeout` are ours — reasons the
        * SSE layer adds and the host never emits.
        */
-      reason:
-        | 'stop'
-        | 'session_closed'
-        | 'retired'
-        | 'error'
-        | 'rotate'
-        | 'lag'
-        | 'timeout';
+      reason: StreamEndReason;
     };
 
 /**

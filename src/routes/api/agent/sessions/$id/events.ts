@@ -87,13 +87,19 @@ async function GET({
 
   let closed = false;
   let recentChunks: number[] = [];
+  // Whether the host's own `end` frame already went downstream. A second,
+  // fabricated end after it would overwrite the real reason on the client.
+  let forwardedEnd = false;
+  const decoder = new TextDecoder();
+  let tail = '';
 
   const closeWith = (
     controller: ReadableStreamDefaultController<Uint8Array>,
-    reason: string
+    reason: string,
+    fabricate = true
   ) => {
     closed = true;
-    controller.enqueue(endFrame(reason));
+    if (fabricate) controller.enqueue(endFrame(reason));
     controller.close();
     void reader.cancel();
   };
@@ -103,7 +109,7 @@ async function GET({
       if (closed) return;
 
       if (Date.now() - startedAt >= ROTATE_MS) {
-        closeWith(controller, 'rotate');
+        closeWith(controller, 'rotate', !forwardedEnd);
         return;
       }
 
@@ -111,9 +117,10 @@ async function GET({
         const { value, done } = await reader.read();
         if (closed) return;
         if (done) {
-          // The host closed without an `end` frame, so tell the client rather
-          // than leaving it waiting on a dead stream.
-          closeWith(controller, 'error');
+          // If the host's `end` already went through, close silently: the
+          // client has the real reason. Otherwise tell it the host died rather
+          // than leaving it waiting on a stream that will never speak again.
+          closeWith(controller, 'error', !forwardedEnd);
           return;
         }
 
@@ -121,14 +128,24 @@ async function GET({
         recentChunks = recentChunks.filter((at) => now - at < LAG_WINDOW_MS);
         recentChunks.push(now);
         if (recentChunks.length > LAG_MAX_CHUNKS) {
-          closeWith(controller, 'lag');
+          closeWith(controller, 'lag', !forwardedEnd);
           return;
         }
 
+        // The DO emits one frame per chunk; the tail closes the case where a
+        // transport splits `event: end` across two reads. Match the SSE field
+        // at a frame boundary, not the bytes: a transcript may legitimately
+        // contain the text "event: end" inside its JSON.
+        const text = decoder.decode(value, { stream: true });
+        const window = tail + text;
+        tail = text.slice(-16);
         controller.enqueue(value);
+        // Only once the chunk is downstream: an enqueue that throws is a host
+        // failure, and the catch below still has to tell the client about it.
+        if (/(?:^|\n\n)event: end\r?\n/.test(window)) forwardedEnd = true;
       } catch {
         if (closed) return;
-        closeWith(controller, 'error');
+        closeWith(controller, 'error', !forwardedEnd);
       }
     },
     async cancel(reason) {

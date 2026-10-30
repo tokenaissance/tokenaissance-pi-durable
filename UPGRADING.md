@@ -46,6 +46,42 @@ exports, permission codes, and behavior that changes for end users.
 
 ---
 
+## 2026-10-31: Agent token settlement is wired (SELF binding + AGENT_SETTLE_SECRET)
+
+A prompt's one-credit reservation is now followed by a settlement for the tokens
+the run actually spent. The Durable Object cannot write the credit tables, so it
+posts the intent to the Worker's own request path over a service binding. Until
+both pieces below exist, `/api/health` reports `bindings.settle: false` and
+settlement is skipped (the reservation still applies).
+
+**Wrangler config — required.** Add the Worker's own service binding:
+
+```jsonc
+"services": [{ "binding": "SELF", "service": "<your Worker name>" }],
+```
+
+`scripts/ensure-config.mjs` applies it automatically, named after `name` in the
+config, so the CI path needs no manual edit; a hand-maintained `wrangler.jsonc`
+does.
+
+**Secret — required, per deployment.** `AGENT_SETTLE_SECRET`, any high-entropy
+value, identical nowhere else:
+
+```bash
+npx wrangler secret put AGENT_SETTLE_SECRET --name <your Worker name>
+```
+
+The object sends it as `x-agent-settle`; the route refuses requests without it.
+Rotating it is safe (the object reads the same binding), but a mismatch while
+deploying means settlements are retried by the drainer and may be surrendered
+after 24 hours.
+
+**No DDL and no migration.** Idempotency lives on the ledger's existing unique
+`transaction_no` (`agent_prompt:<operationId>`, `agent_settle:<operationId>`,
+`agent_refund:<operationId>`), so no schema change is needed.
+
+---
+
 ## 2026-10-26: Agent runtime (durable sessions, sandbox tools, AI Gateway)
 
 Adds a per-user agent: a Durable Object hosts the session, a Cloudflare container

@@ -76,12 +76,15 @@ export interface SessionGateway {
    * - text: user message
    * - operationId: retry key + tracking across reconnects
    * - whenBusy: if agent is already running, queue ('followUp') or join ('steer')
+   * - reserved: credits the prompt already took, which settlement subtracts
+   *   (optional so a rolling deploy keeps an older object callable)
    */
   submit(input: {
     sessionId: string;
     text: string;
     operationId: string;
     whenBusy?: 'followUp' | 'steer';
+    reserved?: number;
   }): Promise<{ accepted: boolean; operationId: string }>;
 
   /**

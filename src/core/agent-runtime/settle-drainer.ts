@@ -1,0 +1,137 @@
+/**
+ * Settlement drainer (Frameworks & Drivers layer).
+ *
+ * A settlement that could not be delivered is written to the object's storage
+ * as `settle-intent:{operationId}` and drained here. The drain rides the
+ * `Lifecycle` alarm — the same alarm PiHarness already uses — never
+ * `waitUntil`, so a failed POST survives eviction and a deploy.
+ *
+ * Backoff: one minute, doubling, capped at one hour. After 24 hours the intent
+ * is surrendered and logged (`agent_settle_surrendered`): the customer's run
+ * happened, and a charge no one can deliver must be visible to an operator
+ * rather than retried forever.
+ *
+ * The two closures are supplied by the composition root because the runtime
+ * owns the intent format:
+ * - `flush(operationId)` posts the stored intent, resolving true only on 2xx.
+ * - `list()` returns the ids of intents still on disk.
+ * - `drop(operationId)` deletes a surrendered intent.
+ *
+ * onStart re-queues every surviving intent instead of posting inline: startup
+ * holds `blockConcurrencyWhile` and resets the object after 30 seconds, so a
+ * slow network call there would take the whole object down.
+ */
+
+import { logAgent } from '@/server/agent/telemetry';
+import {
+  LifecycleCapability,
+  type LifecycleJobContext,
+  type LifecycleJobOutcome,
+} from 'agents/lifecycle';
+
+export interface SettleDrainerPorts {
+  /** Post one stored intent. `true` only when the Worker accepted it (2xx). */
+  flush(operationId: string): Promise<boolean>;
+  /** Ids of `settle-intent:*` records still on disk. */
+  list(): Promise<string[]>;
+  /** Remove a surrendered intent so startup recovery cannot retry it past the deadline. */
+  drop(operationId: string): Promise<void>;
+}
+
+const INITIAL_DELAY_MS = 60_000;
+const MAX_DELAY_MS = 60 * 60_000;
+const DEADLINE_MS = 24 * 60 * 60_000;
+
+/** One durable job per intent; re-pushing the id replaces its due time. */
+const JOB_FN = 'flush';
+const jobId = (operationId: string) => `settle:${operationId}`;
+const stateKey = (operationId: string) => `settle-retry:${operationId}`;
+
+interface RetryState {
+  /** When the intent first failed; the 24h deadline is measured from here. */
+  firstAt: number;
+  attempts: number;
+}
+
+export class SettleDrainer extends LifecycleCapability {
+  static readonly ID = 'agent-settle';
+
+  constructor(private readonly ports: SettleDrainerPorts) {
+    super(SettleDrainer.ID);
+  }
+
+  /** Recover intents that were on disk when the object last stopped. */
+  async onStart(): Promise<void> {
+    for (const operationId of await this.ports.list().catch(() => [])) {
+      const state = await this.state(operationId);
+      await this.schedule(operationId, state ?? this.fresh(), 0);
+    }
+  }
+
+  /** Queue a newly failed settlement; called by the composition root. */
+  async enqueue(operationId: string): Promise<void> {
+    const state = await this.state(operationId);
+    await this.schedule(operationId, state ?? this.fresh(), 0);
+  }
+
+  async onJob({ job }: LifecycleJobContext): Promise<LifecycleJobOutcome> {
+    const operationId = (job.payload as { operationId?: string } | undefined)
+      ?.operationId;
+    if (!operationId) return;
+
+    const state = (await this.state(operationId)) ?? this.fresh();
+    const accepted = await this.ports.flush(operationId).catch(() => false);
+    if (accepted) {
+      await this.lifecycle.storage.delete(stateKey(operationId));
+      return;
+    }
+
+    const attempts = state.attempts + 1;
+    const delay = Math.min(
+      MAX_DELAY_MS,
+      INITIAL_DELAY_MS * 2 ** Math.min(attempts - 1, 20)
+    );
+    const nextAt = Date.now() + delay;
+    if (nextAt - state.firstAt >= DEADLINE_MS) {
+      // Giving up is a fact an operator must see: the run was never charged.
+      // The intent goes with the retry state, otherwise `onStart` lists it again
+      // after the next eviction and retries past the deadline forever.
+      await this.ports.drop(operationId).catch(() => {});
+      await this.lifecycle.storage.delete(stateKey(operationId));
+      logAgent('agent_settle_surrendered', {
+        operationId,
+        attempts,
+        waitedMs: Date.now() - state.firstAt,
+      });
+      return;
+    }
+
+    await this.lifecycle.storage.put(stateKey(operationId), {
+      firstAt: state.firstAt,
+      attempts,
+    } satisfies RetryState);
+    return { rescheduleAt: nextAt };
+  }
+
+  private fresh(): RetryState {
+    return { firstAt: Date.now(), attempts: 0 };
+  }
+
+  private async state(operationId: string): Promise<RetryState | undefined> {
+    return this.lifecycle.storage.get<RetryState>(stateKey(operationId));
+  }
+
+  private async schedule(
+    operationId: string,
+    state: RetryState,
+    delayMs: number
+  ): Promise<void> {
+    await this.lifecycle.storage.put(stateKey(operationId), state);
+    await this.lifecycle.jobs.push({
+      id: jobId(operationId),
+      fn: JOB_FN,
+      time: Date.now() + delayMs,
+      payload: { operationId },
+    });
+  }
+}
