@@ -97,7 +97,11 @@ export const Route = createFileRoute('/api/agent/settle')({
             credits: plan.charged,
             scene: 'agent_prompt',
             description: `Agent tokens (${body.tokens})`,
-            transactionNo: settleKey(body.operationId),
+            transactionNo: settleKey(
+              body.userId,
+              body.sessionId,
+              body.operationId
+            ),
             metadata: JSON.stringify({
               operationId: body.operationId,
               sessionId: body.sessionId,

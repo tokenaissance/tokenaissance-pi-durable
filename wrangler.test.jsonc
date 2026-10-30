@@ -31,6 +31,7 @@
     { "binding": "SELF", "service": "tokenaissance-pi-durable-test" },
   ],
   "vars": {
+    "AGENT_SETTLE_SECRET": "test-settle-secret",
     "DATABASE_PROVIDER": "d1",
     "AUTH_SECRET": "test-secret",
     "AI_PROVIDER": "faux",

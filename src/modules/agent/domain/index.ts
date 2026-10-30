@@ -35,5 +35,11 @@ export {
   type SnapshotSource,
 } from './frames';
 
-export { planSettlement, settleKey, type SettlementPlan } from './settlement';
+export {
+  planSettlement,
+  refundKey,
+  reservationKey,
+  settleKey,
+  type SettlementPlan,
+} from './settlement';
 export * from './errors';

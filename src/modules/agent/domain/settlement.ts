@@ -41,7 +41,26 @@ export function planSettlement(input: {
  *
  * Stable across retries and replays: a second POST for the same operation finds
  * the existing `transaction_no` and is a no-op instead of a second debit.
+ *
+ * Scoped by user **and** session because `operationId` is client-chosen. A bare
+ * `agent_settle:<op>` lets one tenant's id collide with another's, and the unique
+ * `transaction_no` would then report the second attempt as a duplicate — a free run
+ * for whoever guessed the id.
  */
-export function settleKey(operationId: string): string {
-  return `agent_settle:${operationId}`;
+export function settleKey(
+  userId: string,
+  sessionId: string,
+  operationId: string
+): string {
+  return `agent_settle:${userId}:${sessionId}:${operationId}`;
+}
+
+/** The reservation key for one prompt: same scoping rule as `settleKey`. */
+export function reservationKey(userId: string, operationId: string): string {
+  return `agent_prompt:${userId}:${operationId}`;
+}
+
+/** The refund key for a reservation that never became a run. */
+export function refundKey(userId: string, operationId: string): string {
+  return `agent_refund:${userId}:${operationId}`;
 }

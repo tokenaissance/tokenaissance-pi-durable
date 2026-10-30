@@ -11,7 +11,7 @@ import { logAgentError } from '@/server/agent/telemetry';
 
 import { WorkspaceFullError } from '@/core/agent-runtime/workspace-backup';
 import { getAuth } from '@/core/auth';
-import { ArchivedConversationError } from '@/modules/agent/domain';
+import { ArchivedConversationError, refundKey } from '@/modules/agent/domain';
 import { grant } from '@/modules/credits/service';
 import { recordEvent } from '@/modules/events/service';
 import { respData, respErr, respJson } from '@/lib/resp';
@@ -128,14 +128,17 @@ async function POST({
     } catch (error) {
       // The credits were taken but the prompt was not accepted: put them back.
       // Keyed by the operation so a retried request cannot refund twice.
-      if (charge?.ok && charge.reserved > 0) {
+      // Only a debit this request created may be refunded: on a retry the row
+      // belongs to the earlier attempt, and returning it would credit a refund for
+      // a charge that attempt may still be running against.
+      if (charge?.ok && charge.reserved > 0 && charge.created) {
         await grant({
           userId: session.user.id,
           userEmail: session.user.email,
           credits: charge.reserved,
           scene: 'refund',
           description: `Agent prompt refund (${operationId})`,
-          transactionNo: `agent_refund:${operationId}`,
+          transactionNo: refundKey(session.user.id, operationId),
         }).catch((refundError: unknown) => {
           logAgentError('billing.refund_failed', refundError, { operationId });
         });

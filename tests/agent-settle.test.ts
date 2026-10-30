@@ -15,6 +15,8 @@ import {
 } from '../src/core/agent-runtime/settle-port';
 import {
   planSettlement,
+  refundKey,
+  reservationKey,
   settleKey,
 } from '../src/modules/agent/domain/settlement';
 
@@ -93,9 +95,9 @@ test('charged plus shortfall is always the uncovered part of the bill', () => {
 });
 
 test('the ledger key names the settlement, not the retry', () => {
-  assert.equal(settleKey('op-1'), 'agent_settle:op-1');
-  assert.equal(settleKey('op-1'), settleKey('op-1'));
-  assert.notEqual(settleKey('op-1'), settleKey('op-2'));
+  assert.equal(settleKey('u1', 's1', 'op-1'), 'agent_settle:u1:s1:op-1');
+  assert.equal(settleKey('u1', 's1', 'op-1'), settleKey('u1', 's1', 'op-1'));
+  assert.notEqual(settleKey('u1', 's1', 'op-1'), settleKey('u1', 's1', 'op-2'));
 });
 
 const intent = {
@@ -168,4 +170,20 @@ test('without both bindings the no-op port refuses instead of charging', async (
     createSettlePort({ SELF: { fetch: async () => new Response() } }) instanceof
       NoopSettle
   );
+});
+
+test('ledger keys are scoped by user and session, not just the client id', () => {
+  // `operationId` is chosen by the client. With a bare `agent_settle:<op>` key, two
+  // tenants using the same id would collide on the unique transaction_no and the
+  // second one would read as "already paid".
+  assert.notEqual(
+    settleKey('user-a', 'session-1', 'op'),
+    settleKey('user-b', 'session-1', 'op')
+  );
+  assert.notEqual(
+    settleKey('user-a', 'session-1', 'op'),
+    settleKey('user-a', 'session-2', 'op')
+  );
+  assert.equal(reservationKey('user-a', 'op'), 'agent_prompt:user-a:op');
+  assert.equal(refundKey('user-a', 'op'), 'agent_refund:user-a:op');
 });

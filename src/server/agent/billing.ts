@@ -15,6 +15,7 @@
  */
 import { logAgent } from '@/server/agent/telemetry';
 
+import { reservationKey } from '@/modules/agent/domain';
 import { getAllConfigs } from '@/modules/config/service';
 import { consume, getBalance } from '@/modules/credits/service';
 
@@ -27,6 +28,11 @@ export interface ChargeResult {
    * (0 when billing is off or the balance was short).
    */
   reserved: number;
+  /**
+   * True when this call wrote the debit. A retry finds the earlier row and
+   * reports `false`, so the route must not refund a charge it did not create.
+   */
+  created: boolean;
   balance?: number;
 }
 
@@ -54,7 +60,8 @@ export async function chargeAgentPrompt(input: {
   operationId: string;
 }): Promise<ChargeResult> {
   const perPrompt = await creditsPerPrompt();
-  if (perPrompt === 0) return { ok: true, credits: 0, reserved: 0 };
+  if (perPrompt === 0)
+    return { ok: true, credits: 0, reserved: 0, created: false };
 
   const result = await consume({
     userId: input.userId,
@@ -62,8 +69,9 @@ export async function chargeAgentPrompt(input: {
     credits: perPrompt,
     scene: 'agent_prompt',
     description: 'Agent prompt',
-    // The operation id makes a retried submit bill once.
-    transactionNo: `agent_prompt:${input.operationId}`,
+    // The operation id makes a retried submit bill once; the user scopes it so a
+    // client-chosen id cannot collide with another tenant's.
+    transactionNo: reservationKey(input.userId, input.operationId),
     metadata: JSON.stringify({ operationId: input.operationId }),
   });
 
@@ -73,7 +81,7 @@ export async function chargeAgentPrompt(input: {
       credits: perPrompt,
       balance: await getBalance(input.userId).catch(() => -1),
     });
-    return { ok: false, credits: perPrompt, reserved: 0 };
+    return { ok: false, credits: perPrompt, reserved: 0, created: false };
   }
 
   logAgent('billing.charged', {
@@ -81,5 +89,10 @@ export async function chargeAgentPrompt(input: {
     credits: perPrompt,
     duplicate: result.duplicate === true,
   });
-  return { ok: true, credits: perPrompt, reserved: perPrompt };
+  return {
+    ok: true,
+    credits: perPrompt,
+    reserved: perPrompt,
+    created: result.duplicate !== true,
+  };
 }
