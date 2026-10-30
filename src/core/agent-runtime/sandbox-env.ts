@@ -40,8 +40,8 @@ import {
 
 import { looksBinary } from './binary-sniff';
 
-/** pi passes chord's `Context`; nothing here reads it. */
-type Context = unknown;
+/** The part of chord's `Context` this adapter reads; the rest stays opaque. */
+type Context = { readonly abortSignal?: AbortSignal };
 
 /** What `Sandbox` exposes over RPC; kept narrow on purpose. */
 export interface SandboxStub {
@@ -50,10 +50,21 @@ export interface SandboxStub {
   exec(
     sessionId: string,
     argv: string[],
-    opts?: { timeoutMs?: number; env?: Record<string, string> }
+    opts?: {
+      timeoutMs?: number;
+      env?: Record<string, string>;
+      commandId?: string;
+    }
   ): Promise<{ exitCode: number; stdout: string; stderr: string }>;
   /** Kill the commands this session still has running; returns how many. */
   killAll(sessionId: string): Promise<number>;
+  /**
+   * Stop one command by the id it was started with.
+   *
+   * String in, boolean out: an `AbortSignal` cannot cross Durable Object RPC without
+   * an experimental workerd flag, so cancellation is addressed by id instead.
+   */
+  killCommand(commandId: string): Promise<boolean>;
   /**
    * Same command, streamed as newline-delimited JSON frames
    * (`{"t":"out"}` per chunk, then `{"t":"end","code":N}`).
@@ -61,7 +72,11 @@ export interface SandboxStub {
   execStream(
     sessionId: string,
     argv: string[],
-    opts?: { timeoutMs?: number; env?: Record<string, string> }
+    opts?: {
+      timeoutMs?: number;
+      env?: Record<string, string>;
+      commandId?: string;
+    }
   ): Promise<ReadableStream<Uint8Array>>;
   readFile(
     sessionId: string,
@@ -415,7 +430,7 @@ export class ContainerExecutionEnv implements ExecutionEnv {
   async exec(
     command: string | readonly string[],
     options: ShellExecOptions | undefined,
-    _context: Context
+    context: Context
   ): Promise<
     Result<
       ShellExecResult,
@@ -425,6 +440,22 @@ export class ContainerExecutionEnv implements ExecutionEnv {
     const { err: execErr } = await import('@earendil-works/pi-durable/env');
     const argv =
       typeof command === 'string' ? ['bash', '-lc', command] : [...command];
+
+    // One command, one id. The Sandbox tracks it, and a stop is an RPC by id because
+    // an AbortSignal cannot cross Durable Object RPC. The stop can reach the Sandbox
+    // before the start does; the object remembers it and applies it on registration.
+    const commandId = crypto.randomUUID();
+    const signal = context.abortSignal;
+    const stop = () => {
+      // Fire and forget: the run is already cancelled, and `cleanup` is the belt at
+      // teardown if this never lands.
+      void this.sandbox.killCommand(commandId).catch(() => false);
+    };
+    if (signal) {
+      if (signal.aborted) stop();
+      else signal.addEventListener('abort', stop, { once: true });
+    }
+
     try {
       // Stream when the host asked for progress: pi turns each `onOutput` call
       // into a `tool_execution_update` event, which is what lets a long command
@@ -433,6 +464,7 @@ export class ContainerExecutionEnv implements ExecutionEnv {
         const frames = await this.sandbox.execStream(this.sessionId, argv, {
           timeoutMs: options?.timeout,
           env: options?.env,
+          commandId,
         });
         const reader = frames.getReader();
         const decoder = new TextDecoder();
@@ -481,6 +513,7 @@ export class ContainerExecutionEnv implements ExecutionEnv {
       const result = await this.sandbox.exec(this.sessionId, argv, {
         timeoutMs: options?.timeout,
         env: options?.env,
+        commandId,
       });
       return ok({ exitCode: result.exitCode });
     } catch (error) {
@@ -488,15 +521,17 @@ export class ContainerExecutionEnv implements ExecutionEnv {
         code: 'unknown',
         message: error instanceof Error ? error.message : String(error),
       } as never);
+    } finally {
+      signal?.removeEventListener('abort', stop);
     }
   }
 
   /**
-   * Kill what this environment still has running.
+   * Kill what this environment still has running, at teardown.
    *
-   * pi offers no per-call cancellation through `ExecutionEnv`, so this is where a
-   * stopping run actually reaches the container: the Sandbox object remembers the
-   * processes it started and signals them here.
+   * A stopped request no longer waits for this: `exec` subscribes to
+   * `context.abortSignal` and sends `killCommand` for its own command id. This is the
+   * belt at the end of a run.
    */
   async cleanup(_context: Context): Promise<void> {
     await this.sandbox.killAll(this.sessionId).catch(() => 0);

@@ -54,7 +54,7 @@ test('readTextFile refuses binary with a message that names the file', async () 
   } as unknown as ConstructorParameters<typeof ContainerExecutionEnv>[0];
 
   const env = new ContainerExecutionEnv(sandbox, 'session', 'sandbox:test');
-  const result = await env.readTextFile('deck.png', undefined);
+  const result = await env.readTextFile('deck.png', {});
 
   assert.equal(result.ok, false);
   assert.match(String(result.error?.message), /binary file \(7 bytes\)/);
@@ -70,7 +70,7 @@ test('readTextFile still returns text unchanged', async () => {
   } as unknown as ConstructorParameters<typeof ContainerExecutionEnv>[0];
 
   const env = new ContainerExecutionEnv(sandbox, 'session', 'sandbox:test');
-  const result = await env.readTextFile('notes.txt', undefined);
+  const result = await env.readTextFile('notes.txt', {});
 
   assert.equal(result.ok, true);
   assert.equal(result.value, 'line one\nline two\n');

@@ -17,7 +17,8 @@
  *
  * Invariants taken from the source-verified M2 drawing:
  * - `Files` does not sandbox paths, so this object pins `/workspace` and
- *   rejects `..` / absolute escapes on every path argument.
+ *   rejects `..` / absolute escapes on every path argument, and refuses a path
+ *   that reaches one of them through a symlink.
  * - `container.exec` resolves as soon as the process starts and has no
  *   `timeout` option, so we build an `AbortController` per call.
  * - `setInactivityTimeout` is per instance and not inherited: set it after
@@ -65,6 +66,12 @@ export interface ExecResult {
   exitCode: number;
   stdout: string;
   stderr: string;
+}
+
+/** A command that can still be stopped by its caller's id. */
+interface RunningCommand {
+  process: ExecProcess;
+  controller: AbortController;
 }
 
 /** Thrown for a path that leaves the session workspace. */
@@ -171,13 +178,32 @@ export class Sandbox extends DurableObject<SandboxEnv> {
    * has none, and a timed-out process is killed explicitly.
    */
   /**
-   * Processes this object started and has not seen exit. `abort` cannot reach a
-   * running command through pi's `ExecutionEnv` (its `ShellExecOptions` has a
-   * timeout but no signal), so the object remembers them itself and kills them on
-   * demand — otherwise "stop" only stops the model, and the command keeps running
-   * with the container's full timeout.
+   * Processes this object started and has not seen exit.
+   *
+   * `killAll` needs them at teardown. A single command is stopped through
+   * `killCommand`, by the id its caller chose.
    */
   private readonly running = new Map<string, Set<ExecProcess>>();
+
+  /**
+   * Commands a caller can still stop, keyed by the id it supplied.
+   *
+   * Cancellation from pi is an RPC by id, not an `AbortSignal`: workerd serializes an
+   * AbortSignal over Durable Object RPC only with the experimental
+   * `enable_abortsignal_rpc` flag, and a string needs no flag.
+   */
+  private readonly commands = new Map<string, RunningCommand>();
+
+  /**
+   * Stops that arrived before their command registered.
+   *
+   * The caller dispatches `exec` and its abort listener in the same turn, so the stop
+   * and the start can reach this object in either order. A stop that found nothing is
+   * remembered here and applied the moment the command appears. A stop for an id that
+   * never starts stays behind — one string per cancelled call, and the caller uses a
+   * fresh UUID each time, so it cannot affect another command.
+   */
+  private readonly stopped = new Set<string>();
 
   private track(sessionId: string, process: ExecProcess): () => void {
     let set = this.running.get(sessionId);
@@ -193,10 +219,61 @@ export class Sandbox extends DurableObject<SandboxEnv> {
   }
 
   /**
+   * Stop one command by the id its caller supplied; true when it was still running.
+   *
+   * String in, boolean out: both are serializable over Durable Object RPC. The
+   * controller is aborted before the kill so `exec`/`execStream` unwind through the
+   * same path as a timeout, and the explicit kill covers a child that ignores it.
+   */
+  async killCommand(commandId: string): Promise<boolean> {
+    const command = this.commands.get(commandId);
+    if (!command) {
+      // The stop may have beaten the start; `registerCommand` applies it then.
+      this.stopped.add(commandId);
+      return false;
+    }
+    this.commands.delete(commandId);
+    command.controller.abort();
+    try {
+      command.process.kill();
+    } catch {
+      // Already gone.
+    }
+    return true;
+  }
+
+  /**
+   * Register a command for `killCommand`, honouring a stop that arrived first.
+   *
+   * The returned release must run in the caller's `finally`, so an id is never left
+   * behind for a command that has exited.
+   */
+  private registerCommand(
+    commandId: string | undefined,
+    process: ExecProcess,
+    controller: AbortController
+  ): () => void {
+    if (!commandId) return () => {};
+    this.commands.set(commandId, { process, controller });
+    if (this.stopped.delete(commandId)) {
+      controller.abort();
+      try {
+        process.kill();
+      } catch {
+        // Already gone.
+      }
+    }
+    return () => {
+      this.commands.delete(commandId);
+      this.stopped.delete(commandId);
+    };
+  }
+
+  /**
    * Kill every command this session still has running; returns how many were signalled.
    *
-   * Called when the user stops a run and from `cleanup`. Killing is best effort: a
-   * process that exited a moment ago is gone, not an error.
+   * Teardown only — `cleanup` and shutdown, never one request. Killing is best
+   * effort: a process that exited a moment ago is gone, not an error.
    */
   async killAll(sessionId: string): Promise<number> {
     const set = this.running.get(sessionId);
@@ -210,8 +287,40 @@ export class Sandbox extends DurableObject<SandboxEnv> {
         // Already gone.
       }
     }
+    // The ids go with the processes; a later `killCommand` must not abort a
+    // controller for a command this teardown just killed.
+    for (const [commandId, command] of this.commands) {
+      if (set.has(command.process)) this.commands.delete(commandId);
+    }
     this.running.delete(sessionId);
     return killed;
+  }
+
+  /**
+   * Abort `controller` when the caller's signal does.
+   *
+   * A command can end two ways: its own timeout, or the run being cancelled. Both
+   * have to reach the same controller, because that is the signal the container was
+   * started with. Returns the detach; removing it is the caller's `finally`.
+   *
+   * `opts.signal` is for callers in this isolate. An AbortSignal cannot cross Durable
+   * Object RPC without workerd's experimental `enable_abortsignal_rpc` flag, so pi's
+   * cancellation travels as a `commandId` plus `killCommand` instead; see
+   * `ContainerExecutionEnv`.
+   */
+  private linkAbort(
+    controller: AbortController,
+    signal: AbortSignal | undefined
+  ): () => void {
+    if (!signal) return () => {};
+    // `addEventListener` on an already-aborted signal never fires.
+    if (signal.aborted) {
+      controller.abort();
+      return () => {};
+    }
+    const abort = () => controller.abort();
+    signal.addEventListener('abort', abort, { once: true });
+    return () => signal.removeEventListener('abort', abort);
   }
 
   /**
@@ -230,7 +339,12 @@ export class Sandbox extends DurableObject<SandboxEnv> {
   async execStream(
     sessionId: string,
     argv: string[],
-    opts: { timeoutMs?: number; env?: Record<string, string> } = {}
+    opts: {
+      timeoutMs?: number;
+      env?: Record<string, string>;
+      signal?: AbortSignal;
+      commandId?: string;
+    } = {}
   ): Promise<ReadableStream<Uint8Array>> {
     const dir = await this.ensureWorkspace(sessionId);
     const container = this.requireContainer();
@@ -247,6 +361,7 @@ export class Sandbox extends DurableObject<SandboxEnv> {
     });
 
     const untrack = this.track(sessionId, process);
+    const release = this.registerCommand(opts.commandId, process, controller);
 
     const encoder = new TextEncoder();
     const decoder = new TextDecoder();
@@ -258,6 +373,9 @@ export class Sandbox extends DurableObject<SandboxEnv> {
     return new ReadableStream<Uint8Array>({
       start: async (stream) => {
         const timer = setTimeout(() => controller.abort(), timeoutMs);
+        // Wired here so the listener lives exactly as long as the timer above, and is
+        // removed in the same `finally`.
+        const detach = this.linkAbort(controller, opts.signal);
         try {
           const errReader = process.stderr?.getReader();
           const pumpStderr = (async () => {
@@ -317,11 +435,14 @@ export class Sandbox extends DurableObject<SandboxEnv> {
           stream.close();
         } finally {
           clearTimeout(timer);
+          detach();
           untrack();
+          release();
         }
       },
       cancel: () => {
         untrack();
+        release();
         try {
           process.kill();
         } catch {
@@ -334,16 +455,25 @@ export class Sandbox extends DurableObject<SandboxEnv> {
   async exec(
     sessionId: string,
     argv: string[],
-    opts: { timeoutMs?: number; env?: Record<string, string> } = {}
+    opts: {
+      timeoutMs?: number;
+      env?: Record<string, string>;
+      signal?: AbortSignal;
+      commandId?: string;
+    } = {}
   ): Promise<ExecResult> {
     const dir = await this.ensureWorkspace(sessionId);
     const container = this.requireContainer();
 
     const timeoutMs = opts.timeoutMs ?? DEFAULT_EXEC_TIMEOUT_MS;
     const controller = new AbortController();
+    // The timeout and the caller's signal share one controller: it is the signal the
+    // container was started with, so either one reaches the child.
+    const detach = this.linkAbort(controller, opts.signal);
     const timer = setTimeout(() => controller.abort(), timeoutMs);
     let process: ExecProcess | undefined;
     let untrack: (() => void) | undefined;
+    let release: (() => void) | undefined;
     try {
       process = await container.exec(argv, {
         cwd: dir,
@@ -351,6 +481,7 @@ export class Sandbox extends DurableObject<SandboxEnv> {
         signal: controller.signal,
       });
       untrack = this.track(sessionId, process);
+      release = this.registerCommand(opts.commandId, process, controller);
       const { exitCode, stdout, stderr } = await process.output();
       return {
         exitCode,
@@ -374,7 +505,9 @@ export class Sandbox extends DurableObject<SandboxEnv> {
       throw error;
     } finally {
       clearTimeout(timer);
+      detach();
       untrack?.();
+      release?.();
     }
   }
 
@@ -399,14 +532,27 @@ export class Sandbox extends DurableObject<SandboxEnv> {
     if (linked) throw new Error(`symlink refused: ${linked}`);
   }
 
+  /**
+   * The absolute path for a workspace-relative one, symlink-checked on the way.
+   *
+   * `workspacePath` normalises the string; only `lstat` can say whether following it
+   * would leave the workspace. Every file operation goes through this pair, so no
+   * method can honour one guard and forget the other.
+   */
+  private async resolveGuarded(
+    sessionId: string,
+    path: string
+  ): Promise<string> {
+    await this.assertNoSymlink(sessionId, path);
+    return this.workspacePath(sessionId, path);
+  }
+
   async readFile(
     sessionId: string,
     path: string
   ): Promise<{ body: Uint8Array; size: number }> {
-    await this.assertNoSymlink(sessionId, path);
-    const response = await this.files().readFile(
-      this.workspacePath(sessionId, path)
-    );
+    const target = await this.resolveGuarded(sessionId, path);
+    const response = await this.files().readFile(target);
     const body = new Uint8Array(await response.arrayBuffer());
     return { body, size: body.byteLength };
   }
@@ -416,8 +562,7 @@ export class Sandbox extends DurableObject<SandboxEnv> {
     path: string,
     content: string | Uint8Array
   ): Promise<void> {
-    await this.assertNoSymlink(sessionId, path);
-    const target = this.workspacePath(sessionId, path);
+    const target = await this.resolveGuarded(sessionId, path);
     // `Files.writeFile` requires the parent to exist; the tool path creates it itself and
     // the restore path did not, which failed on every file inside a directory.
     const parent = target.slice(0, target.lastIndexOf('/')) || WORKSPACE_ROOT;
@@ -425,7 +570,10 @@ export class Sandbox extends DurableObject<SandboxEnv> {
       .mkdir(parent, { recursive: true })
       .catch(() => {});
     // Stage then rename: a reader (the preview route, a restore) must never see a
-    // half-written file, and `Files.writeFile` is not atomic.
+    // half-written file, and `Files.writeFile` is not atomic. The staging name is a
+    // separate path and can be a pre-placed symlink of its own, which `writeFile`
+    // would follow out of the workspace — check it like any other target.
+    await this.assertNoSymlink(sessionId, `${target}.tmp`);
     await this.files().writeFile(`${target}.tmp`, content);
     await this.files().rename(`${target}.tmp`, target);
   }
@@ -434,8 +582,8 @@ export class Sandbox extends DurableObject<SandboxEnv> {
     sessionId: string,
     path: string
   ): Promise<{ type: string; size: number }> {
-    await this.assertNoSymlink(sessionId, path);
-    const info = await this.files().stat(this.workspacePath(sessionId, path));
+    const target = await this.resolveGuarded(sessionId, path);
+    const info = await this.files().stat(target);
     return { type: String(info.type), size: Number(info.size) };
   }
 
@@ -443,9 +591,8 @@ export class Sandbox extends DurableObject<SandboxEnv> {
     sessionId: string,
     path: string
   ): Promise<Array<{ name: string; type: string }>> {
-    const entries = await this.files().readDirectory(
-      this.workspacePath(sessionId, path)
-    );
+    const target = await this.resolveGuarded(sessionId, path);
+    const entries = await this.files().readDirectory(target);
     return entries.map((entry) => ({
       name: entry.name,
       type: String(entry.type),
@@ -453,15 +600,13 @@ export class Sandbox extends DurableObject<SandboxEnv> {
   }
 
   async mkdir(sessionId: string, path: string): Promise<void> {
-    await this.files().mkdir(this.workspacePath(sessionId, path), {
-      recursive: true,
-    });
+    const target = await this.resolveGuarded(sessionId, path);
+    await this.files().mkdir(target, { recursive: true });
   }
 
   async remove(sessionId: string, path: string): Promise<void> {
-    await this.files().remove(this.workspacePath(sessionId, path), {
-      recursive: true,
-    });
+    const target = await this.resolveGuarded(sessionId, path);
+    await this.files().remove(target, { recursive: true });
   }
 
   /**
@@ -469,10 +614,9 @@ export class Sandbox extends DurableObject<SandboxEnv> {
    * upstream, so callers that edit a file must stage a sibling temp file first.
    */
   async rename(sessionId: string, from: string, to: string): Promise<void> {
-    await this.files().rename(
-      this.workspacePath(sessionId, from),
-      this.workspacePath(sessionId, to)
-    );
+    const source = await this.resolveGuarded(sessionId, from);
+    const destination = await this.resolveGuarded(sessionId, to);
+    await this.files().rename(source, destination);
   }
 
   /** Stop the container; the next call restarts it from the image. */

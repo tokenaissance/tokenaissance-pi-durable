@@ -69,14 +69,21 @@ function sandboxFor(userId: string, sessionId: string): SandboxFiles | null {
 }
 
 /**
- * Refuse `..` before the object sees it.
+ * A path from the query string, or null when it cannot be one.
  *
- * This is not the boundary — `Sandbox.workspacePath` normalises and refuses an escape
- * already — it is the readable answer for the one input a browser could build by hand,
- * instead of an error about a path the user never typed.
+ * Input hygiene, not the boundary: `Sandbox.workspacePath` still normalises and
+ * refuses an escape, and the Sandbox refuses a symlink. What this rejects is what no
+ * client should send — a NUL, a backslash, a control character, an overlong value, a
+ * `..` segment — so the answer is a 400 instead of an error about a path the user
+ * never typed.
  */
-function escapesWorkspace(path: string): boolean {
-  return path.split('/').some((segment) => segment === '..');
+export function workspacePathParam(value: string): string | null {
+  if (value.length > 1024) return null;
+  // NUL terminates a C string, `\` separates on a Windows host, and a control
+  // character has no place in a header or a filename.
+  if (/[\u0000-\u001f\u007f\\]/.test(value)) return null;
+  if (value.split('/').some((segment) => segment === '..')) return null;
+  return value;
 }
 
 /** A workspace-relative path, without a trailing slash. */
@@ -144,8 +151,6 @@ async function listDirectory(
   sessionId: string,
   dir: string
 ) {
-  if (escapesWorkspace(dir)) return respErr('That path leaves the workspace');
-
   let entries: Array<{ name: string; type: string }>;
   try {
     // `.` is the workspace root: the object resolves it through `workspacePath`, so
@@ -214,7 +219,6 @@ async function readOne(
   download: boolean
 ) {
   if (!path) return respErr('Missing path');
-  if (escapesWorkspace(path)) return respErr('That path leaves the workspace');
 
   const preview = download
     ? undefined
@@ -293,12 +297,16 @@ async function GET({
   if (!sandbox) return respErr('Sandbox is not configured');
 
   if (listing) {
-    return listDirectory(sandbox, params.id, url.searchParams.get('dir') ?? '');
+    const dir = workspacePathParam(url.searchParams.get('dir') ?? '');
+    if (dir === null) return respErr('Invalid path', { status: 400 });
+    return listDirectory(sandbox, params.id, dir);
   }
+  const path = workspacePathParam(url.searchParams.get('path') ?? '');
+  if (path === null) return respErr('Invalid path', { status: 400 });
   return readOne(
     sandbox,
     params.id,
-    url.searchParams.get('path') ?? '',
+    path,
     url.searchParams.get('download') === '1'
   );
 }
