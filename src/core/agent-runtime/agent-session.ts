@@ -29,6 +29,7 @@ import { Lifecycle } from 'agents/lifecycle';
 import { DurableObject } from 'cloudflare:workers';
 
 import {
+  ArchivedConversationError,
   toSnapshotFrame,
   toTranscriptEntry,
   type SessionSummary,
@@ -805,9 +806,3 @@ export type AgentSessionGateway = SessionGateway;
  * conversation the user took off their list. The caller can map this to 410
  * instead of retrying: the marker is never cleared.
  */
-export class ArchivedConversationError extends Error {
-  constructor(readonly sessionId: string) {
-    super(`Conversation ${sessionId} was removed.`);
-    this.name = 'ArchivedConversationError';
-  }
-}

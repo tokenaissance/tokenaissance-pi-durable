@@ -9,9 +9,9 @@ import {
 import { sessionGatewayFor } from '@/server/agent/session-gateway';
 import { logAgentError } from '@/server/agent/telemetry';
 
-import { ArchivedConversationError } from '@/core/agent-runtime/agent-session';
 import { WorkspaceFullError } from '@/core/agent-runtime/workspace-backup';
 import { getAuth } from '@/core/auth';
+import { ArchivedConversationError } from '@/modules/agent/domain';
 import { grant } from '@/modules/credits/service';
 import { recordEvent } from '@/modules/events/service';
 import { respData, respErr, respJson } from '@/lib/resp';

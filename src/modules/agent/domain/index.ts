@@ -36,3 +36,4 @@ export {
 } from './frames';
 
 export { planSettlement, settleKey, type SettlementPlan } from './settlement';
+export * from './errors';
