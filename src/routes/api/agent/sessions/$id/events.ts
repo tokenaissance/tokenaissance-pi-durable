@@ -5,6 +5,7 @@ import {
   limitAgentRequest,
   quotaResponse,
 } from '@/server/agent/limits';
+import { startWatch } from '@/server/agent/session-errors';
 import { sessionGatewayFor } from '@/server/agent/session-gateway';
 
 import { getAuth } from '@/core/auth';
@@ -104,7 +105,17 @@ async function GET({
   );
   if (quotaLimited) return quotaLimited;
 
-  const frames = await sessionGatewayFor(session.user.id).watch(params.id);
+  // `watch()` throws before returning a stream for an unknown id, a subagent's
+  // child, or an archived conversation. Starting it through the helper turns
+  // those into the same 404 body every other route answers instead of letting
+  // the throw escape as an unhandled 500.
+  const started = await startWatch(
+    sessionGatewayFor(session.user.id),
+    session.user.id,
+    params.id
+  );
+  if (!started.ok) return started.response;
+  const frames = started.frames;
   const reader = frames.getReader();
   const startedAt = Date.now();
 

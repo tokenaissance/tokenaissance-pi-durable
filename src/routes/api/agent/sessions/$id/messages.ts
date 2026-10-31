@@ -7,16 +7,17 @@ import {
   limitAgentRequest,
   quotaResponse,
 } from '@/server/agent/limits';
+import {
+  isArchivedConversation,
+  isWorkspaceFullConversation,
+  sessionErrorResponse,
+  workspaceFullBytes,
+} from '@/server/agent/session-errors';
 import { sessionGatewayFor } from '@/server/agent/session-gateway';
 import { logAgentError } from '@/server/agent/telemetry';
 
-import { WorkspaceFullError } from '@/core/agent-runtime/workspace-backup';
 import { getAuth } from '@/core/auth';
-import {
-  ArchivedConversationError,
-  refundKey,
-  reservationKey,
-} from '@/modules/agent/domain';
+import { refundKey, reservationKey } from '@/modules/agent/domain';
 import { revoke } from '@/modules/credits/service';
 import { recordEvent } from '@/modules/events/service';
 import { respData, respErr, respJson } from '@/lib/resp';
@@ -46,7 +47,9 @@ async function GET({
     );
     return respData(messages);
   } catch (error) {
-    return respErr(error instanceof Error ? error.message : 'Failed to read');
+    // Unknown and child ids answer the shared 404; everything else is a 500
+    // whose body does not repeat the object's error text.
+    return sessionErrorResponse(error);
   }
 }
 
@@ -173,7 +176,9 @@ async function POST({
     // reason the UI can act on (like insufficient credits), not a generic failure.
     // A conversation the user removed answers 410: the request was understood and
     // will never succeed, unlike the generic 500 the outer catch would produce.
-    if (error instanceof ArchivedConversationError) {
+    // Both classes are matched by name: they were thrown inside the Durable Object,
+    // and RPC keeps the name while dropping the prototype.
+    if (isArchivedConversation(error)) {
       return respJson(
         -1,
         error.message,
@@ -181,17 +186,23 @@ async function POST({
         { status: 410 }
       );
     }
-    if (error instanceof WorkspaceFullError) {
+    if (isWorkspaceFullConversation(error)) {
+      const bytes = workspaceFullBytes(error);
       return respJson(
         -1,
         error.message,
-        { reason: 'workspace_full', bytes: error.bytes },
+        {
+          reason: 'workspace_full',
+          ...(bytes === undefined ? {} : { bytes }),
+        },
         {
           status: 413,
         }
       );
     }
-    return respErr(error instanceof Error ? error.message : 'Failed to submit');
+    // Unknown and child ids answer the shared 404; a real failure is a 500 with
+    // a generic body, never the object's message.
+    return sessionErrorResponse(error);
   }
 }
 

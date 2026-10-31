@@ -9,8 +9,9 @@
  * `src/server.ts` uses for D1 — see the comment there.
  */
 
+import { isUnknownConversation } from '@/server/agent/session-errors';
+
 import type { Env } from '@/core/agent-runtime/env';
-import { SubagentConversationError } from '@/modules/agent/domain';
 import type { SessionGateway } from '@/modules/agent/ports';
 
 function workerEnv(): Env | undefined {
@@ -79,11 +80,9 @@ export async function conversationIn(
   } catch (error) {
     // A subagent's conversation is real to pi but not one of the user's; it
     // answers like an unknown id so its existence is not discoverable. The
-    // class check comes first: its message is deliberately not one of pi's.
-    if (error instanceof SubagentConversationError) return false;
-    if (/Unknown pi session|Invalid pi session/i.test(String(error))) {
-      return false;
-    }
+    // check matches the error's name, not its class: this error was thrown in
+    // the Durable Object and crossed RPC, which drops the prototype.
+    if (isUnknownConversation(error)) return false;
     throw error;
   }
 }

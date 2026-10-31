@@ -1,4 +1,8 @@
 import { createFileRoute } from '@tanstack/react-router';
+import {
+  conversationNotFound,
+  sessionErrorResponse,
+} from '@/server/agent/session-errors';
 import { conversationBelongsTo } from '@/server/agent/session-gateway';
 
 import { sandboxName } from '@/core/agent-runtime/addressing';
@@ -523,22 +527,14 @@ export async function serveWorkspaceRequest(
   try {
     owned = await input.ownsConversation();
   } catch (error) {
-    return respErr(
-      error instanceof Error
-        ? error.message
-        : 'Unable to verify the conversation',
-      { status: 500 }
-    );
+    // The ownership probe rethrows anything that is not "unknown/child"; that is
+    // a real failure, and its body must not carry the object's error text.
+    return sessionErrorResponse(error);
   }
   if (!owned) {
-    // The same answer for "never existed" and "someone else's": a 403 whose message
+    // The same answer for "never existed" and "a subagent's child": a body that
     // differs would confirm the id is real.
-    return respJson(
-      -1,
-      'Conversation not found',
-      { reason: 'not_found' },
-      { status: 404 }
-    );
+    return conversationNotFound();
   }
 
   const sandbox = input.openSandbox();
@@ -618,10 +614,7 @@ async function handleRequest({
       openSandbox: () => sandboxFor(session.user.id, params.id),
     });
   } catch (error) {
-    return respErr(
-      error instanceof Error ? error.message : 'Failed to read the workspace',
-      { status: 500 }
-    );
+    return sessionErrorResponse(error);
   }
 }
 

@@ -4,6 +4,7 @@ import {
   claimUserQuota,
   limitAgentRequest,
 } from '@/server/agent/limits';
+import { sessionErrorResponse } from '@/server/agent/session-errors';
 import { sessionGatewayFor } from '@/server/agent/session-gateway';
 
 import { getAuth } from '@/core/auth';
@@ -65,7 +66,9 @@ async function POST({
     });
     return respData({ aborted });
   } catch (error) {
-    return respErr(error instanceof Error ? error.message : 'Failed to abort');
+    // A child or unknown id is the shared 404; a real failure is a generic 500
+    // that does not echo the object's message.
+    return sessionErrorResponse(error);
   }
 }
 
