@@ -5,9 +5,171 @@ carried the change.
 
 ## [Unreleased]
 
+## [0.3.0] - 2026-10-31
+
 ### Added
 
-- **The `exec` tool ships**: model-written JavaScript runs in a Dynamic Worker per conversation with no bindings, and reaches the internet only through `/api/agent/egress`, which refuses private/loopback hosts, re-validates every redirect and caps a response at 1 MiB; it is off by default (`agent_exec_enabled` + `agent_exec_allowlist`), needs `LOADER`, the `EGRESS` service binding and `AGENT_EGRESS_SECRET`, and fails closed when either of the last two is missing.
+- **The `exec` tool ships**: model-written JavaScript runs in a Dynamic Worker per
+  conversation — no bindings, no container — and reaches the internet only through
+  `POST /api/agent/egress`, which refuses private, loopback and link-local hosts
+  (cloud metadata included), re-checks every redirect, times out at 10 s and caps a
+  response at 1 MiB. The loaded worker never sees `AGENT_EGRESS_SECRET`; the object
+  mints a per-conversation token instead. Off by default (`agent_exec_enabled` plus
+  `agent_exec_allowlist`, empty = nobody), needs `LOADER`, the `EGRESS` service
+  binding and `AGENT_EGRESS_SECRET`, and fails closed when either of the last two is
+  missing. `/api/health` reports `bindings.egress`, and the admin settings page has a
+  Code Execution group. Residual risk, stated rather than hidden: `connect()` is not
+  governed by `globalOutbound`.
+- **The agent can delegate: `subagent`**: one child conversation owned by the parent's
+  tool task (found again on replay by `ownerTaskId`), running in the parent's own
+  container through a `subagent:<childId>` marker, so the child sees the files the
+  parent wrote. Depth 1 by construction and by count, two concurrent leases, a 120 s
+  wall clock, an answer truncated at 8 000 characters with a notice. Children are
+  invisible in `list()` and refused by every single-conversation route; settlement
+  bills the subtree, and reset rebases to it.
+- **Workspace uploads, and one ownership answer for the file route**: `PUT ?path=`
+  streams the body, counts what actually arrives (a lying `Content-Length` is an early
+  refusal, never the decision) and caps a conversation at 50 MiB (overridable with
+  `AGENT_WORKSPACE_MAX_BYTES`) and a file at 10 MiB. A foreign id and an unknown one
+  answer the same 404 before any container starts, and every read restores a cold
+  workspace first instead of listing an empty disk.
+- **`pnpm smoke:exec`**: one command against a deployment that proves what fakes
+  cannot — `exec` through the real `LOADER`, the `EGRESS` binding reaching this
+  Worker's own route, the CPU cap killing `while(true){}` inside twice its budget, and
+  a real pi subagent transaction whose `details.childId` and child-written `sub.txt`
+  prove one shared container. It requires `bindings.egress`, prints the deployed
+  version id and each step's elapsed ms, and calls "no tool chosen" inconclusive
+  (retried once) rather than a failure. Both deploy workflows now refuse an empty
+  `AGENT_SETTLE_SECRET` or `AGENT_EGRESS_SECRET` before the first secret upload,
+  naming which one.
+
+### Changed
+
+- **Settlement has one owner and survives a crash**: every run writes
+  `settle-intent:<operationId>` and advances `settled:` in one multi-key put, so a
+  crash cannot separate the charge from the record of it; a failed POST is retried by
+  a `SettleDrainer` on the existing Lifecycle alarm (1 min → 1 h, surrendering after
+  24 h), `watch()` no longer settles, and idempotency rides the ledger's unique
+  `transaction_no`. `settle.ts` charges `owed − reserved`, a failed submit refunds its
+  reservation once, and `SELF`/`AGENT_SETTLE_SECRET` are now in the deploy configs —
+  until then settlement had been returning early, so the feature was off.
+- **Every ledger key is tenant-scoped**: `agent_prompt:<userId>:<operationId>`,
+  `agent_settle:<userId>:<sessionId>:<operationId>`, `agent_refund:<userId>:…`.
+  `operationId` is chosen by the client, so the old keys let two customers with the
+  same id collide on the unique number and the second run go free. A refund is issued
+  only when this request created the debit.
+- **A settlement replays; a refund revokes**: a retried settlement POST looks its row
+  up first and echoes the plan recorded in its metadata (a zero-charge shortfall stays
+  zero after a top-up), instead of re-pricing against a balance that may have moved. A
+  failed submit reverses the named debit — capped at it, and refusing a named-but-missing
+  debit — rather than granting new credits, and the old `revoke(consumeCreditId)` is
+  now `revokeConsumption`.
+- **A fork bills only its own turns, and an eviction after `run_end` is covered**: a
+  fork seeds its watermark from the tokens it inherited, a reset rebases to the
+  post-reset total, a decreased total is a rebase rather than a negative charge, and
+  the read-modify-write stays in the per-conversation chain. `submit` writes
+  `settle-pending:<op>` synchronously, and the drainer reconciles markers that have no
+  intent on startup. One residual window is stated: an eviction inside the single write
+  between `harness.submit` and the marker.
+- **The watermark is seeded when a conversation is first submitted**: `settleIfOwed`
+  read `settled:` with `?? 0`, so a conversation created before the key existed billed
+  its whole transcript as new work on the next run. `submit` seeds the current subtree
+  total (parent plus each child's `pi.usage`) before admission; a fresh conversation
+  seeds 0, because the key's presence is what distinguishes "baseline known" from
+  "never settled".
+- **Free is an explicit price, not a missing setting**: only a non-negative integer is
+  a price, `0` is the single way to say free, and an unset, blank, non-numeric, negative
+  or fractional value logs `billing.price_invalid` and charges the documented 1. A free
+  run carries that decision through the settlement intent, so a late, replayed or
+  recovered settlement cannot charge it.
+- **A refused settlement stops retrying**: `SettlePort.post` returns
+  `{ok, retryable, reason}` — 2xx accepts, 408/429/5xx and a thrown fetch retry, any
+  other non-2xx is terminal and logged once as `agent_settle_refused` — instead of
+  retrying a malformed intent for a day and writing it off. `NoopSettle` stays
+  retryable on purpose (a redeploy can still deliver the charge), `claimQuota`'s kind
+  is a closed union, and the test fakes' boolean ports no longer hide a refusal.
+- **The snapshot the client rebuilds from is the one it renders**: `toSnapshotFrame()`
+  moved to `domain/frames.ts`, so `tools`, `compactions`, `inbox`, `agent`, partial
+  text and thinking seed the view; a terminal end records `streamError` instead of
+  leaving a spinner. The SSE route stops fabricating an `error` after forwarding the
+  host's `end`, keeps a quiet conversation alive with a 15 s keepalive, rotates at 5 min
+  idle and 15 min hard, and treats `host_lost` and `retired` as reconnect reasons. The
+  client keeps the first end, requires `text/event-stream`, persists `operationId` per
+  conversation (a reload cannot turn one submit into two runs), cancels the transcript
+  GET on unmount, and clears `running` on a terminal end.
+- **Abort cancels one command, and a cancel is not a timeout**: `abort()` no longer
+  calls `killAll()`; the env mints a `commandId`, the Sandbox exposes `killCommand(id)`,
+  and the listener is attached before dispatch (a stop that beats registration is
+  remembered). A cancelled command is exit 130 / `cancelled`; a timeout keeps 124 and
+  its own message. The host now reads the real `exitCode` after draining the streams (a
+  missing code is a failure, not success), keeps stdout and stderr on a non-zero exit,
+  and reports stderr as its own frames.
+- **Every Sandbox file method goes through one guard**: `readDirectory`, `mkdir`,
+  `remove` and `rename` were outside `assertNoSymlink`, and `?dir=` reaches
+  `readDirectory` straight from the browser. All seven resolve through
+  `resolveGuarded()`, the staged temp write is guarded too, and `files.ts` validates
+  `dir`/`path`, so a NUL, backslash, control character, over-long value or `..`
+  answers 400.
+- **A restore fails loudly and resumes where it stopped**: a listing error used to be
+  swallowed into "restored 0 files"; it now logs `session.restore_list_failed` and
+  returns `restore-list-failed` with the cause. A `restore:<sessionId>` watermark
+  `{savedAt, restored, lastKey}` lets a resumed walk continue, skip a path newer than
+  the backup, and re-walk from zero in a fresh container. `removeBackup` pages the
+  prefix until it answers empty.
+- **Removal is three states, and a failed purge is retried**: reads refuse a tombstone
+  (`ArchivedConversationError`), `remove` writes the tombstone and a `purge-pending:`
+  intent in one atomic write, tears down R2 and the container, and clears the intent
+  only when both resolved; startup retries every pending purge, serialized per
+  conversation. A second remove finishes an owed teardown, or returns success on
+  `gone`. `dispose()` still swallows an already-gone container on purpose — the
+  platform reaps it with the object — and `DATA_RETENTION` now says so.
+- **A child id answers like an unknown id on every path**: a subagent's child was a 500
+  on `/events` and a distinguishable message elsewhere, so existence leaked. The new
+  `session-errors.ts` owns one body for unknown and child ids —
+  `404 {code:-1, message:'Conversation not found', data:{reason:'not_found'}}` —
+  matched by `name`/message rather than `instanceof` (which RPC drops, and which made
+  the 410 and 413 branches unreachable), and `DELETE` probes the conversation before
+  `remove()`, so an unknown id is not tombstoned.
+
+### Fixed
+
+- **The app build no longer resolves `cloudflare:workers`**: the
+  archived-conversation error is a domain fact, so it moved from
+  `core/agent-runtime/agent-session.ts` to `modules/agent/domain/errors.ts`, and the
+  messages route no longer pulls the DO module into the app bundle.
+- **`verify:sandbox` names a stopped Docker instead of a timeout**: `docker info` runs
+  before anything spawns (one paragraph naming the socket error, a second instead of
+  six minutes), and the last 40 wrangler lines are kept so the readiness error says
+  whether wrangler exited — and with what — or timed out.
+- **`pnpm ci:local` exists, and the money suites gate every PR**: Actions minutes have
+  been unavailable since the move to the org, so `scripts/ci-local.mjs` runs the
+  workflow's steps in the same order through the same scripts (`--containers` adds
+  `verify:sandbox`). `test:money` (six suites, ~6 s) is its own named step right after
+  install, and `test:agent` now includes the ledger suites and `payment-guards`, which
+  could break with a green build before.
+- **The deployed e2e run asserts the file routes and the quota**: the preview returns
+  `image/png` with the 8 bytes written, `&download=1` an attachment of the same bytes,
+  and a text file downloads byte for byte; the quota check now runs warm and asserts
+  202, then 429, then 202 again — instead of right after a cold submit.
+
+### Docs
+
+- **The documents describe the shipped product, not the plan**: `DESIGN` §11 lists the
+  routes that exist (`messages` GET/POST, `abort`, `events`, `files` GET/PUT, `DELETE`)
+  and records `fork` as an object method with no route; `ARCHITECTURE` says `exec` is
+  registered and gated and the status row names 402 `insufficient_credits` while
+  keeping the limiter's non-envelope 429; `REVIEW`'s `ToolRuntime` recommendation is
+  gone and `IMPLEMENTATION` records ④'s four-part revisit gate; `PRODUCT` says charging
+  is on by default, reserved and settled on tokens, and only an explicit `0` is free;
+  `DATA_RETENTION` records the deliberate `dispose()` swallow.
+- **Each fact has one home**: ledger keys and the refund path in `UPGRADING`, removal
+  states in `DATA_RETENTION`, SSE frames in `DESIGN`, exec/egress in `DEPLOY_AGENT`.
+  Four statements nobody had claimed were also wrong and are fixed: a "2 concurrent
+  SSE" limit that does not exist, a `?since` cursor the route ignores, "1 MB lag" where
+  the real signal is >500 chunks in a second, and a stale directory listing.
+- **The review records are current**: the settlement, restore, P1 and exec-semantics
+  clusters are marked fixed, and `PLAN_REMAINING.md` records the remaining 0.3.0 work
+  and the review that shaped it.
 
 ## [0.2.7] - 2026-10-27
 

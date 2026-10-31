@@ -66,6 +66,27 @@ jobs:
       - name: Agent tests
         run: pnpm test:agent
 
+      # An environment secret arrives as an empty string when it is unset, and the
+      # deploy that uploads it is still green: /api/health then reports `settle` or
+      # `egress` false, settlement is refused, and exec has no network. Refuse
+      # before the first `wrangler secret put`, naming the missing value instead of
+      # leaving it to the post-deploy smoke.
+      - name: Preflight agent secrets
+        env:
+          AGENT_SETTLE_SECRET: ${{ secrets.AGENT_SETTLE_SECRET }}
+          AGENT_EGRESS_SECRET: ${{ secrets.AGENT_EGRESS_SECRET }}
+        run: |
+          missing=0
+          if [ -z "$AGENT_SETTLE_SECRET" ]; then
+            echo "::error::AGENT_SETTLE_SECRET is empty in the dev environment"
+            missing=1
+          fi
+          if [ -z "$AGENT_EGRESS_SECRET" ]; then
+            echo "::error::AGENT_EGRESS_SECRET is empty in the dev environment"
+            missing=1
+          fi
+          exit $missing
+
       - name: Wire the shared VCS bridge and token claims
         # The bridge sits next to the VCS in production. The dev Worker reads it
         # for vcs_health; vcs_auth signs its own tokens and does not use it.
