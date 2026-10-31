@@ -28,7 +28,7 @@ import {
 } from '@earendil-works/pi-durable';
 
 import type { AgentSessionEnv } from '../env';
-import { runExec } from '../exec-worker';
+import { runExec, type ExecEgressExports } from '../exec-worker';
 
 /** JSON, as pi's tool `details` requires. Declared here because the package
  * exports `JsonObject` but not the value union. */
@@ -54,6 +54,8 @@ export const EXEC_OUTPUT_MAX_CHARS = 20_000;
 export interface ExecToolHost {
   /** The object's bindings, including `LOADER` and the egress secret. */
   readonly env: AgentSessionEnv;
+  /** The object's own exports, for `globalOutbound`. */
+  readonly exports: ExecEgressExports;
   /** The gate for the account this object belongs to. Default: false. */
   allowed(): boolean;
 }
@@ -112,6 +114,7 @@ export function createExecTool(host: ExecToolHost): ToolRegistration {
         // refuses `new Function`, so the loader compiles each program instead.
         const output = (await runExec(
           host.env,
+          host.exports,
           String(api.conversationId),
           code,
           args.input

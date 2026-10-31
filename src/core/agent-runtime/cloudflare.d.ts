@@ -75,6 +75,11 @@ declare module 'cloudflare:workers' {
     readonly id: { toString(): string; name?: string };
     readonly storage: DurableObjectStorage;
     readonly container?: Container;
+    /**
+     * Classes this Worker exports (`exports.cloudflare.ts`). The runtime types
+     * have this; this shim only needs the fact that it exists.
+     */
+    readonly exports: Record<string, (...args: never[]) => unknown>;
     blockConcurrencyWhile<T>(fn: () => Promise<T>): Promise<T>;
   }
 

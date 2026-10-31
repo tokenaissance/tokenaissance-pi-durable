@@ -63,6 +63,7 @@ import type {
 
 import { sandboxName } from './addressing';
 import type { Env } from './env';
+import type { ExecEgressExports } from './exec-worker';
 import { createWorkerModels, defaultModel } from './models';
 import { performRemoval, removalRefusal } from './removal';
 import { ContainerExecutionEnv, type SandboxStub } from './sandbox-env';
@@ -293,6 +294,9 @@ export class AgentSession extends DurableObject<Env> implements SessionGateway {
     this.execAllowed = allowed;
     const extension = execToolExtension(this.env, {
       env: this.env,
+      // `ctx.exports` is how the loaded worker reaches the egress gateway;
+      // a service binding back to this Worker deadlocks the response body.
+      exports: this.ctx.exports as unknown as ExecEgressExports,
       allowed: () => this.execAllowed,
     });
 
