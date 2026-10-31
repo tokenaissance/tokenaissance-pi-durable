@@ -64,19 +64,27 @@ export interface SubagentHost {
 /** pi's invocation context, without importing chord (pi does not re-export it). */
 type ToolContext = Parameters<ToolRegistration['execute']>[2];
 
+/** Host-independent knobs. The production path leaves them at their defaults. */
+export interface SubagentToolOptions {
+  /** Wall-clock budget of one child run, from admission to answer. */
+  timeoutMs?: number;
+}
+
 /**
  * A child run that outlived its budget.
  *
  * Named so the tool can tell it apart from the parent's own cancellation: a
  * timeout stops the child and answers the model, while a cancelled parent
  * aborts the tool call.
+ *
+ * The message names the budget that actually elapsed, in milliseconds: the
+ * budget is a seam, and a message that printed the module constant would lie
+ * about a configuration with a different one.
  */
 export class SubagentTimeoutError extends Error {
-  constructor() {
+  constructor(timeoutMs: number) {
     super(
-      `The child agent did not answer within ${Math.round(
-        SUBAGENT_TIMEOUT_MS / 1000
-      )} seconds and was stopped.`
+      `The child agent did not answer within ${timeoutMs} ms and was stopped.`
     );
     this.name = 'SubagentTimeoutError';
   }
@@ -122,7 +130,10 @@ class LeaseGate {
   }
 }
 
-export function createSubagentTool(host: SubagentHost): ToolRegistration {
+export function createSubagentTool(
+  host: SubagentHost,
+  { timeoutMs = SUBAGENT_TIMEOUT_MS }: SubagentToolOptions = {}
+): ToolRegistration {
   const leases = new LeaseGate(SUBAGENT_MAX_CONCURRENT);
 
   // The registration removes itself from a child's agent, so `execute` needs
@@ -218,7 +229,7 @@ export function createSubagentTool(host: SubagentHost): ToolRegistration {
 
         let settled: SettledSubmissionRecord;
         try {
-          settled = await withTimeout(submission.wait(context));
+          settled = await withTimeout(submission.wait(context), timeoutMs);
         } catch (error) {
           if (error instanceof SubagentTimeoutError) {
             await stopChild(child, context);
@@ -275,7 +286,8 @@ export function createSubagentTool(host: SubagentHost): ToolRegistration {
  * rejects with a type the caller recognises.
  */
 async function withTimeout(
-  wait: Promise<SettledSubmissionRecord>
+  wait: Promise<SettledSubmissionRecord>,
+  timeoutMs: number
 ): Promise<SettledSubmissionRecord> {
   let timer: ReturnType<typeof setTimeout> | undefined;
   try {
@@ -283,8 +295,8 @@ async function withTimeout(
       wait,
       new Promise<never>((_resolve, reject) => {
         timer = setTimeout(
-          () => reject(new SubagentTimeoutError()),
-          SUBAGENT_TIMEOUT_MS
+          () => reject(new SubagentTimeoutError(timeoutMs)),
+          timeoutMs
         );
       }),
     ]);

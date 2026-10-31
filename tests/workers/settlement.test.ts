@@ -33,18 +33,38 @@ function assistantEntry(text: string, turnTokens: number) {
   };
 }
 
-/** The sandbox surface `settleWhenDone` reaches, without a container. */
+/** The sandbox surface `submit` and `settleWhenDone` reach, without a container. */
 interface SandboxFake {
   workspaceBytes(sessionId: string): Promise<number>;
   syncUp(
     sessionId: string
   ): Promise<{ files: number; bytes: number; skipped: string[] }>;
+  syncDown(sessionId: string): Promise<{ files: number; bytes: number }>;
   removeBackup(sessionId: string): Promise<void>;
+}
+
+/** The transaction surface `subtreeTotalTokens` uses, without pi's SQLite. */
+interface UsageTx {
+  scanConversations(): Promise<{
+    items: { id: number }[];
+    next?: undefined;
+  }>;
+  doc(): Promise<{
+    models: Record<string, { totalTokens: number }>;
+    tools: Record<string, { totalTokens: number }>;
+  }>;
 }
 
 interface HarnessSeam {
   messages(options?: { session?: string }): Promise<unknown[]>;
   pending(options?: { session?: string }): Promise<{ operationId: string }[]>;
+  submit(
+    text: string,
+    options: { session?: string; operationId?: string }
+  ): Promise<{ accepted: boolean; operationId: string }>;
+  pi(): Promise<{
+    commit<R>(fn: (tx: UsageTx) => Promise<R>): Promise<R>;
+  }>;
   session(id?: string): {
     wait(operationId: string): Promise<{ status: string }>;
     reset(handoff?: string): Promise<void>;
@@ -56,8 +76,10 @@ interface HarnessSeam {
  * The parts a worker test drives directly.
  *
  * `settleWhenDone` and `sandboxFor` are private on purpose — production reaches
- * them through `submit`/`reset`/`fork`. A test that went through `submit` would
- * need a model; casting is the price of testing the accounting, not the model.
+ * them through `submit`/`reset`/`fork`. The baseline test does drive `submit`,
+ * with `harness.submit` stubbed: this pool has no model, so the run is a stub
+ * either way, and only `submit` can show the order of the seed and the admission.
+ * The rest cast to the accounting directly.
  */
 function seams(instance: AgentSession) {
   return instance as unknown as {
@@ -74,6 +96,7 @@ function seams(instance: AgentSession) {
       options?: { recovering?: boolean }
     ): Promise<void>;
     sandboxFor(sessionId: string): SandboxFake;
+    harnessContext?: unknown;
   };
 }
 
@@ -95,10 +118,189 @@ function quietSandbox(overrides: Partial<SandboxFake> = {}): SandboxFake {
   return {
     workspaceBytes: async () => 0,
     syncUp: async () => ({ files: 1, bytes: 1, skipped: [] }),
+    syncDown: async () => ({ files: 0, bytes: 0 }),
     removeBackup: async () => {},
     ...overrides,
   };
 }
+
+/**
+ * Capture the settlement promise `submit` hands to `ctx.waitUntil`.
+ *
+ * `submit` returns as soon as the prompt is admitted; the charge rides the
+ * promise it leaves behind. Awaiting that exact promise is how the test observes
+ * the settlement deterministically — polling `settled:` would race it.
+ */
+function captureWaitUntil(instance: AgentSession): {
+  settlement(): Promise<unknown>;
+  restore(): void;
+} {
+  const ctx = (
+    instance as unknown as {
+      ctx: { waitUntil(p: Promise<unknown>): void };
+    }
+  ).ctx;
+  const original = ctx.waitUntil;
+  let handed: Promise<unknown> | undefined;
+  ctx.waitUntil = (p) => {
+    handed = p;
+  };
+  return {
+    settlement() {
+      if (!handed) throw new Error('submit did not hand off a settlement');
+      return handed;
+    },
+    restore() {
+      ctx.waitUntil = original;
+    },
+  };
+}
+
+/**
+ * Drive exactly one `submit` and report what settlement did with it.
+ *
+ * The transcript is a closure: `history` is what the conversation already holds
+ * when the seed runs, and `runTokens` is appended when `wait` resolves — the
+ * point at which a real run's assistant entry is committed. `submit` is stubbed
+ * to read `settled:` at admission, which is the only moment that proves the seed
+ * ran before the run, without needing a model.
+ */
+async function submitOnce(
+  instance: AgentSession,
+  state: DurableObjectState,
+  options: {
+    sessionId: string;
+    operationId: string;
+    history: unknown[];
+    runTokens: number;
+    prepare?(seam: ReturnType<typeof seams>): Promise<void>;
+  }
+): Promise<{
+  seededAtSubmit: number | undefined;
+  settled: number | undefined;
+  posts: SettleIntent[];
+}> {
+  const seam = seams(instance);
+  let records = [...options.history];
+  let seededAtSubmit: number | undefined;
+
+  seam.harness.messages = async () => records;
+  seam.harness.submit = async () => {
+    seededAtSubmit = await state.storage.get<number>(
+      `settled:${options.sessionId}`
+    );
+    return { accepted: true, operationId: options.operationId };
+  };
+  seam.harness.session = () => ({
+    wait: async () => {
+      records = [...records, assistantEntry('run answer', options.runTokens)];
+      return { status: 'done' };
+    },
+    reset: async () => {},
+  });
+  seam.sandboxFor = () => quietSandbox();
+  const { posts, port } = countingPort();
+  seam.settlePort = port;
+  await options.prepare?.(seam);
+
+  const handed = captureWaitUntil(instance);
+  try {
+    await instance.submit({
+      sessionId: options.sessionId,
+      text: 'hello',
+      operationId: options.operationId,
+    });
+    await handed.settlement();
+  } finally {
+    handed.restore();
+  }
+
+  return {
+    seededAtSubmit,
+    settled: await state.storage.get<number>(`settled:${options.sessionId}`),
+    posts,
+  };
+}
+
+describe('settled baseline at submit', () => {
+  it('seeds the watermark from history the conversation already holds', async () => {
+    const stub = env.SESSION.get(env.SESSION.idFromName('user-settle-seed'));
+
+    const result = await runInDurableObject(stub, (instance, state) =>
+      submitOnce(instance, state, {
+        sessionId: 'conv-seed',
+        operationId: 'op-seed',
+        // A conversation created before `settled:` existed: 900 tokens of
+        // history and no watermark. Without the seed its next run bills all 900.
+        history: [assistantEntry('before the baseline', 900)],
+        runTokens: 100,
+      })
+    );
+
+    // 900 at admission proves the seed ran before the run and took the history;
+    // then only this run's own 100 is charged.
+    expect(result.seededAtSubmit).toBe(900);
+    expect(result.posts.map((intent) => intent.tokens)).toEqual([100]);
+    expect(result.settled).toBe(1000);
+  });
+
+  it('seeds 0 for a fresh conversation, and prices only its own run', async () => {
+    const stub = env.SESSION.get(env.SESSION.idFromName('user-settle-seed-0'));
+
+    const result = await runInDurableObject(stub, (instance, state) =>
+      submitOnce(instance, state, {
+        sessionId: 'conv-fresh',
+        operationId: 'op-fresh',
+        // The control: no history at all.
+        history: [],
+        runTokens: 100,
+      })
+    );
+
+    // 0, not `undefined`: the seed writes the key even when there is nothing to
+    // carry over, because its presence is what says "the baseline is known".
+    expect(result.seededAtSubmit).toBe(0);
+    expect(result.posts.map((intent) => intent.tokens)).toEqual([100]);
+    expect(result.settled).toBe(100);
+  });
+
+  it('seeds from the subtree total, so a child’s spend is not billed again', async () => {
+    const stub = env.SESSION.get(
+      env.SESSION.idFromName('user-settle-seed-sub')
+    );
+
+    const result = await runInDurableObject(stub, (instance, state) =>
+      submitOnce(instance, state, {
+        sessionId: 'conv-sub',
+        operationId: 'op-sub',
+        // The parent delegated before the baseline existed: 900 tokens of its
+        // own transcript, plus 500 in a child's `pi.usage` ledger.
+        history: [assistantEntry('parent history', 900)],
+        runTokens: 100,
+        async prepare(seam) {
+          await state.storage.put('subagents:conv-sub', Date.now());
+          seam.harnessContext = {};
+          seam.harness.pi = async () => ({
+            commit: async <R>(fn: (tx: UsageTx) => Promise<R>) =>
+              fn({
+                scanConversations: async () => ({ items: [{ id: 7 }] }),
+                doc: async () => ({
+                  models: { 'fake/model': { totalTokens: 500 } },
+                  tools: {},
+                }),
+              }),
+          });
+        },
+      })
+    );
+
+    // The baseline is the subtree — 900 parent + 500 child. A parent-only seed
+    // would be 900 and would bill the child's 500 a second time on this run.
+    expect(result.seededAtSubmit).toBe(1400);
+    expect(result.posts.map((intent) => intent.tokens)).toEqual([100]);
+    expect(result.settled).toBe(1500);
+  });
+});
 
 describe('settlement watermark', () => {
   it('does not bill the history a fork inherited from its parent', async () => {

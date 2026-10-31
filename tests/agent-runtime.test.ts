@@ -7,6 +7,7 @@ import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import { limitAgentRequest } from '@/server/agent/limits';
 
+import { createSubagentTool } from '@/core/agent-runtime/tools/subagent';
 import { toBindingUrl } from '@/core/agent-runtime/workers-ai-gateway';
 import {
   applyFrame,
@@ -537,4 +538,137 @@ test('a long child answer is cut at the cap and says so', () => {
     astral.text.startsWith('🦀'.repeat(SUBAGENT_ANSWER_MAX_CHARS)),
     true
   );
+});
+
+// ── the subagent timeout ──────────────────────────────────────────────────
+// The budget is a seam, and the test drives `execute` rather than the private
+// `withTimeout`: the timeout rejection is caught there, the child is stopped,
+// and the model gets an error result — none of which a helper test can see.
+
+/** The tool's result, as much of it as these tests read. */
+interface SubagentToolResult {
+  content?: Array<{ type: string; text?: string }>;
+  isError?: boolean;
+}
+
+interface SubagentToolUnderTest {
+  execute(
+    args: { task: string },
+    api: unknown,
+    context: unknown
+  ): Promise<SubagentToolResult>;
+}
+
+/**
+ * The parts of pi the tool touches: one parent, one child, and a `wait` the
+ * test owns. `abort` is handed in so a test can count the cleanup.
+ */
+function subagentRun(wait: () => Promise<unknown>, abort: () => Promise<void>) {
+  const docs = new Map<string, Record<string, unknown>>();
+  const tx = {
+    scanConversations: async () => ({ items: [], next: undefined }),
+    createConversation: async () => ({ id: 'child-1' }),
+    doc: async (_token: unknown, id: string) => {
+      let state = docs.get(id);
+      if (!state) {
+        state = {};
+        docs.set(id, state);
+      }
+      return state;
+    },
+    entry: async () => ({
+      kind: 'pi.assistant',
+      model: [
+        {
+          role: 'assistant',
+          content: [{ type: 'text', text: 'child answer' }],
+        },
+      ],
+    }),
+  };
+
+  const api = {
+    conversationId: 'parent-1',
+    taskId: 'task-1',
+    commit: async (change: (tx: unknown) => unknown) => change(tx),
+    conversation: async (id: string) => ({
+      id,
+      submit: async () => ({ wait }),
+      abort,
+    }),
+  };
+
+  return { api };
+}
+
+/** The tool at a test-sized budget; the production default is 120 000 ms. */
+function subagentAt(timeoutMs: number): SubagentToolUnderTest {
+  return createSubagentTool(
+    { isSubagent: async () => false, adoptChild: async () => undefined },
+    { timeoutMs }
+  ) as unknown as SubagentToolUnderTest;
+}
+
+test(
+  'a child that outlives its budget is stopped once, and the answer names the budget',
+  { timeout: 5_000 },
+  async () => {
+    let aborts = 0;
+    const run = subagentRun(
+      () => new Promise(() => {}),
+      async () => {
+        aborts += 1;
+      }
+    );
+
+    const out = await subagentAt(5).execute(
+      { task: 'read the report' },
+      run.api,
+      {}
+    );
+
+    // The model is told, instead of the parent's run ending on a rejection.
+    assert.equal(out.isError, true);
+    // The child is not left running unattended.
+    assert.equal(aborts, 1);
+    const text = out.content?.[0]?.text ?? '';
+    assert.match(text, /did not answer within 5 ms/);
+  }
+);
+
+test('a child that answers in time wins, and is never aborted', async () => {
+  let aborts = 0;
+  const run = subagentRun(
+    async () => ({ type: 'input', status: 'done', answer: 'a-1' }),
+    async () => {
+      aborts += 1;
+    }
+  );
+
+  const out = await subagentAt(50).execute({ task: 'add one' }, run.api, {});
+
+  assert.notEqual(out.isError, true);
+  assert.equal(out.content?.[0]?.text, 'child answer');
+  assert.equal(aborts, 0);
+});
+
+test('a child that throws is not reported as a timeout', async () => {
+  let aborts = 0;
+  const run = subagentRun(
+    async () => {
+      throw new Error('child exploded');
+    },
+    async () => {
+      aborts += 1;
+    }
+  );
+
+  // The parent's run fails with the child's error, as before; a timeout would
+  // have resolved with `isError` and a message naming the budget.
+  await assert.rejects(
+    () => subagentAt(5).execute({ task: 'read the report' }, run.api, {}),
+    { name: 'Error', message: 'child exploded' }
+  );
+  // The cleanup still runs once.
+  assert.equal(aborts, 1);
 });

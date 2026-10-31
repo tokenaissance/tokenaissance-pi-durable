@@ -924,6 +924,14 @@ export class AgentSession extends DurableObject<Env> implements SessionGateway {
       // submission, so the tool has to be in place now or not at all.
       await this.setExecAllowed(input.exec === true);
 
+      // The baseline is taken before pi admits the prompt, so it covers exactly
+      // the transcript that exists before this run. It must stay after
+      // `setExecAllowed`: the seed can be the call that opens pi, and the tool set
+      // has to be installed before anything opens the harness. In the same
+      // critical section as `harness.submit`, `fork`, `reset` and the
+      // settlement, so nothing can advance the transcript between read and write.
+      await this.seedSettledBaseline(input.sessionId);
+
       const receipt = await this.harness.submit(input.text, {
         session: input.sessionId,
         operationId: input.operationId,
@@ -1131,15 +1139,50 @@ export class AgentSession extends DurableObject<Env> implements SessionGateway {
   }
 
   /**
+   * Give a conversation a settlement baseline before its first run.
+   *
+   * `settleIfOwed` prices `total - settled`, so a conversation with no
+   * `settled:` key has no baseline and its next run would bill the entire
+   * transcript. `fork` and `reset` already write one; creation did not, so a
+   * conversation that predates the key (or was created by an older build) had
+   * none. This closes that gap where the run starts.
+   *
+   * The key is written even when the total is zero: its *presence* is what says
+   * "the baseline is known". A fresh conversation that skipped the write would
+   * look exactly like one that has never settled, which is the bug.
+   *
+   * The baseline is the *subtree* total, not the parent's own: a child's spend is
+   * never submitted through `AgentSession.submit`, so it is priced by the parent's
+   * settlement — seeding parent-only history would bill the child's tokens again.
+   *
+   * Runs inside `withConversation`, so the transcript read and the watermark write
+   * cannot interleave with another submit, a fork, a reset or a settlement.
+   */
+  private async seedSettledBaseline(sessionId: string): Promise<void> {
+    const watermarkKey = `settled:${sessionId}`;
+    const known = await this.ctx.storage.get<number>(watermarkKey);
+    if (known !== undefined) return;
+    const total = await this.subtreeTotalTokens(
+      sessionId,
+      await this.harness.messages({ session: sessionId })
+    );
+    await this.ctx.storage.put(watermarkKey, total);
+    if (total > 0) {
+      logAgent('session.settled_baseline_seeded', { sessionId, total });
+    }
+  }
+
+  /**
    * Price one finished operation against the conversation's watermark.
    *
    * Runs inside `withConversation`, so the read of `settled:` and the write that
    * advances it cannot interleave with a second settlement, a fork, or a reset.
    *
-   * `settled:` is seeded at fork and rebased at reset, so `total - settled` only
-   * covers this run's own turns. A *negative* delta means the transcript shrank
-   * under the watermark anyway (a reset or fork that landed before its rebase);
-   * it is not a credit, so rebase to the total and charge nothing.
+   * `settled:` is seeded at submit (first run), at fork and rebased at reset, so
+   * `total - settled` only covers this run's own turns. A *negative* delta means
+   * the transcript shrank under the watermark anyway (a reset or fork that landed
+   * before its rebase); it is not a credit, so rebase to the total and charge
+   * nothing.
    *
    * `total` is the subtree's: the conversation's assistant entries plus the
    * `pi.usage` ledger of every conversation its tasks created. A subagent child
