@@ -500,38 +500,50 @@ and JSON; this is for pages whose content only exists after the app runs.
 - Local `wrangler dev` cannot reach the binding; the tool reports that plainly
   instead of failing obscurely.
 
-## 3d. The `exec` tool: an isolated worker with a proxied internet
+## 3d. The `exec` tool: an isolated worker behind an egress gateway
 
-`exec` runs model-written JavaScript in a Dynamic Worker of its own — one per conversation
-(`tokenaissance-exec-v1:<conversationId>`), a fresh `env` holding only `CTX`, and `cpuMs`
-capped at 10 s (default 2 s). It is registered next to `fetch_url` and `subagent`
-(`src/core/agent-runtime/agent-session.ts`) and is **off by default**.
+`exec` runs model-written JavaScript in a Dynamic Worker of its own — one per program
+(`tokenaissance-exec-v2:<conversationId>:<code hash>`), a fresh `env` holding only
+`CTX.conversationId`, and `cpuMs` capped at 10 s (default 2 s). It is registered next to
+`fetch_url` and `subagent` (`src/core/agent-runtime/agent-session.ts`) and is **off by
+default**.
 
-**Bindings.** `scripts/ensure-config.mjs` applies both:
+**Bindings.** `scripts/ensure-config.mjs` applies `"worker_loaders": [{ "binding":
+"LOADER" }]`; `LOADER` is the runtime the code loads into. `SELF` is still needed for
+settlement. There is **no `EGRESS` binding and no `AGENT_EGRESS_SECRET`** in the live
+path: outbound goes through `ctx.exports.ExecEgressGateway`, a `WorkerEntrypoint`
+exported from `exports.cloudflare.ts` (Nitro's `cloudflare_module` preset publishes it).
 
-```jsonc
-"worker_loaders": [{ "binding": "LOADER" }],
-"services": [
-  { "binding": "SELF",   "service": "<Worker name>" },
-  { "binding": "EGRESS", "service": "<Worker name>" }
-]
+**How outbound works.** The loader sets
+
+```ts
+globalOutbound: this.ctx.exports.ExecEgressGateway({
+  props: { conversationId },
+});
 ```
 
-`LOADER` is the runtime the code loads into. `EGRESS` is the loaded worker's
-`globalOutbound`: its only network. Unset means **no outbound at all**
-(`globalOutbound: null`), not the runtime's unfiltered default.
+so every `fetch()` (and `connect()`) the loaded worker makes arrives at that gateway with
+its **original URL** — there is no JSON envelope, no target parameter and no token. The
+loaded worker therefore holds no credential. A service binding to this same Worker is not
+a substitute: the response body never reaches the loaded worker while the parent object
+awaits its RPC, so the call hangs. The gateway is entered through
+`getEntrypoint().fetch(request)`, not a custom RPC method, for the same reason.
 
-**Secret.** `AGENT_EGRESS_SECRET`, any high-entropy value, set per deployment:
+**The policy.** `ExecEgressGateway` (`src/core/agent-runtime/egress-gateway.ts`) calls
+`assertEgressUrl` (`src/core/agent-runtime/egress.ts`, shared with `fetch_url`): http(s)
+only, no credentials in the URL, and loopback/private/link-local hosts refused in IPv4 and
+IPv6 (including `127.1`, `2130706433`, `[::ffff:127.0.0.1]`). A refused URL gets
+`403` with `egress blocked <url>: <reason>` **as a Response**, never a thrown error: an
+exception raised inside the loaded worker does not survive the RPC back to the parent and
+the tool call is recorded as "history ends before this call completed". Redirects are
+followed by hand (`redirect: 'manual'`) with every `Location` re-validated, the body is
+capped at 1 MiB (`x-egress-truncated: true`), and the call is bounded by a 10 s
+`AbortController`.
 
-```bash
-npx wrangler secret put AGENT_EGRESS_SECRET --name <Worker name>
-```
-
-`/api/agent/egress` answers `503` when it is unset — fail closed, never open. The loaded
-worker never receives this secret: the object mints a per-conversation token
-(`HMAC-SHA256(secret, "egress:v1:<conversation>")`, `egress-token.ts`) and puts only that in
-`CTX.egress`. `/api/health` reports `bindings.egress: true` only when **both** the binding
-and the secret exist.
+> **Do not use `AbortSignal.timeout()` in the gateway.** Its timer does not fire while the
+> entrypoint is the loaded worker's `globalOutbound`; the fetch then never settles and the
+> tool call disappears. Use `AbortController` with `setTimeout`/`clearTimeout` (the
+> 0.3.0 smoke found this on a real deployment).
 
 **Gate.** Both must pass, or the tool is not registered at all:
 
@@ -546,51 +558,20 @@ registry extension before the run starts (pi snapshots the registry when a run i
 admitted). An older Worker during a rolling deploy omits the flag, which reads as off. A
 missing `LOADER` also removes the tool.
 
-**The request.** The loaded worker's `fetch` is replaced with one function that posts to
-`EGRESS` (`https://egress.internal/api/agent/egress`; a service binding ignores the host):
+**Proving it on a deployment.** `/api/health` must report `bindings.egress: true` (the
+legacy flag is still what the smoke script gates on), an allowlisted account needs credits,
+then:
 
-```jsonc
-// POST /api/agent/egress
-// x-agent-egress: <AGENT_EGRESS_SECRET>  |  v1.<conversation>.<HMAC>
-{
-  "url": "https://api.example.com/v1/items",
-  "method": "GET", // optional; default GET
-  "headers": { "accept": "application/json" }, // optional
-  "body": "...", // optional, ≤ 1 MiB
-}
+```bash
+SMOKE_EMAIL=… SMOKE_PASSWORD=… pnpm smoke:exec https://dev-new.tokenaissance.com
 ```
 
-It answers `{ status, headers, body, truncated? }` (body capped at 1 MiB), and the module
-turns that back into a real `Response`. `403 { error: "blocked", reason }` is what a URL
-outside the policy gets; the wrapper throws with the reason, so user code sees a failed
-fetch rather than a partial answer.
-
-**A blocked URL is refused by the policy, not by the call site.** `assertEgressUrl`
-(`src/core/agent-runtime/egress.ts`, shared with `fetch_url`) allows http(s) only, refuses
-URLs with credentials, and refuses loopback/private/link-local hosts in IPv4 and IPv6
-(including `127.1`, `2130706433`, `[::ffff:127.0.0.1]`). The proxy fetches with
-`redirect: 'manual'` and validates every `Location` before following it, so a redirect to
-`127.0.0.1` is a `403`, not a request. Each call has a 10 s timeout; a failed fetch logs
-`agent.egress_fetch_failed`, a refused URL logs `agent.egress_blocked`, and no cookies or
-ambient headers of the Worker's request are forwarded.
-
-**What only a deploy can prove.** The unit tests cover the policy, the proxy, the gate,
-the runner and the tool mapping; the workerd suite inspects the exact `WorkerCode` handed
-to `LOADER` (env has only `CTX`, the token is not the secret, `globalOutbound` is
-`EGRESS`). Still unproven here, and worth one live run after the first deploy:
-
-- that the platform enforces `globalOutbound` for a real Dynamic Worker (a blocked URL
-  fails inside it, and a public URL succeeds only through the proxy);
-- that a service-binding `fetch` reaches this Worker's `/api/agent/egress` route;
-- that the `cpuMs` limit stops a runaway loop;
-- that user code cannot reach a socket API outside `fetch` (`connect()` is not governed
-  by `globalOutbound`; the loaded module has no bindings and the policy only covers
-  `fetch`, so treat sockets as a residual risk to audit on the deployment).
-
-A quick manual check after deploying: turn the switch on with your own email in the
-allowlist, ask the agent to run `return (await fetch('https://example.com')).status` (200)
-and `return await fetch('http://169.254.169.254/')` (fails), then watch
-`npx wrangler tail` for `agent.egress_blocked`.
+It asserts eleven things end to end: `1+1` → `{"output":2}`; `https://example.com` → 200
+**through the gateway**; `http://169.254.169.254/` → `403 egress blocked`; `while(true){}`
+killed inside 2× the CPU budget while the session still answers; a subagent reports
+`details.childId`; and the child's `sub.txt` reads back through the parent's `/files`,
+which is the only proof that the child shares the parent's container. Verified 11/11 on
+dev at 0.3.0.
 
 ## 4. First boot of the container
 
