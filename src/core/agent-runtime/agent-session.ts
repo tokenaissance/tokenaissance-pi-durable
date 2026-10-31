@@ -22,14 +22,22 @@
  */
 
 import { logAgent } from '@/server/agent/telemetry';
-import { createRegistry, Harness } from '@earendil-works/pi-durable';
+import {
+  createRegistry,
+  Harness,
+  UsageDoc,
+  type Cursor,
+  type ConversationId as PiConversationId,
+} from '@earendil-works/pi-durable';
 import { CodingTools } from '@earendil-works/pi-durable/tools';
-import { PiHarness } from 'agents/harness/pi';
+import { PiHarness, type PiHarnessContext } from 'agents/harness/pi';
 import { Lifecycle } from 'agents/lifecycle';
 import { DurableObject } from 'cloudflare:workers';
 
 import {
   ArchivedConversationError,
+  SubagentConversationError,
+  subtreeTokens,
   toSnapshotFrame,
   toTranscriptEntry,
   type SessionSummary,
@@ -38,6 +46,10 @@ import {
   type Usage,
 } from '@/modules/agent/domain';
 import { checkConversationCap } from '@/modules/agent/domain/limits';
+import {
+  SUBAGENT_SCAN_MAX_PAGES,
+  SUBAGENT_SCAN_PAGE_SIZE,
+} from '@/modules/agent/domain/subagent';
 import { deriveTitle } from '@/modules/agent/domain/title';
 import type {
   QuotaKind,
@@ -56,6 +68,7 @@ import { SettleDrainer } from './settle-drainer';
 import { createSettlePort } from './settle-port';
 import { createFetchUrlTool } from './tools/fetch-url';
 import { createReadImageTool } from './tools/read-image';
+import { createSubagentTool } from './tools/subagent';
 import { isWorkspaceFull, WorkspaceFullError } from './workspace-backup';
 
 /**
@@ -104,6 +117,28 @@ export class AgentSession extends DurableObject<Env> implements SessionGateway {
   /** The user this object belongs to; set from its own id, never from a request. */
   private readonly userId: string;
 
+  /**
+   * pi's background `Context`, captured where the harness factory receives it.
+   *
+   * Every pi transaction takes a chord `Context`, and pi does not re-export the
+   * type or its constructors. The harness is opened with the background context
+   * — the one that never cancels — so settlement (an object-started read, not a
+   * tool call) keeps it and passes it back. Storing the instance is the same
+   * thing `agents/harness/pi` does with its own background context.
+   */
+  private harnessContext?: PiHarnessContext['context'];
+
+  /**
+   * Which conversation's container and workspace a conversation works in.
+   *
+   * A subagent child shares its parent's workspace, or it would start in an
+   * empty container and see none of the files. The durable answer is the
+   * `subagent:<id>` key; this map only saves the storage read on the hot path
+   * (`env` is built per tool execution). A conversation is never re-parented,
+   * so a cached entry cannot go stale.
+   */
+  private readonly workspaceOwners = new Map<string, string>();
+
   constructor(ctx: DurableObjectState, env: Env) {
     super(ctx, env);
 
@@ -127,6 +162,20 @@ export class AgentSession extends DurableObject<Env> implements SessionGateway {
         tools: [createFetchUrlTool(env.BROWSER)],
       });
     }
+    // Delegation. The tool is an adapter over what pi already supports: a
+    // conversation owned by a task. The host half (the marker, and which
+    // workspace a child runs in) stays in this object.
+    registry.install({
+      name: 'subagent',
+      tools: [
+        createSubagentTool({
+          isSubagent: (conversationId) =>
+            this.isSubagentConversation(conversationId),
+          adoptChild: (childId, parentId) =>
+            this.adoptSubagent(childId, parentId),
+        }),
+      ],
+    });
 
     // The object id *is* the user: the Worker addresses it with
     // `idFromName(userId)`, so the sandbox binding is derived, never stored.
@@ -145,24 +194,38 @@ export class AgentSession extends DurableObject<Env> implements SessionGateway {
       ) as unknown as SandboxStub;
 
     this.harness = new PiHarness({
-      harness: ({ storage, context }) =>
-        Harness.open(
+      harness: ({ storage, context }) => {
+        // Kept for settlement's child-usage read; see `harnessContext`.
+        this.harnessContext = context;
+        return Harness.open(
           storage,
           {
             models,
             registry,
             // Tool execution lives in the Sandbox object, one workspace per
             // conversation. pi asks for the env per use, so this stays lazy.
-            // pi asks per use, so the container is resolved per conversation.
-            env: (target) =>
-              new ContainerExecutionEnv(
-                this.sandboxFor(String(target.conversationId)),
-                sandboxName(this.userId, String(target.conversationId)),
-                `sandbox:${sandboxName(this.userId, String(target.conversationId))}`
-              ),
+            //
+            // The id pi passes is the *running* conversation's. A subagent child
+            // must not get a container named after itself: that container has
+            // never been started, so every read would be empty and the child
+            // would write into a workspace the parent cannot see. The workspace
+            // owner is the parent for a child, and `sandboxName` is applied to
+            // that owner — the only place a container name is derived.
+            env: async (target) => {
+              const workspace = await this.workspaceConversation(
+                String(target.conversationId)
+              );
+              const name = sandboxName(this.userId, workspace);
+              return new ContainerExecutionEnv(
+                this.sandboxFor(workspace),
+                name,
+                `sandbox:${name}`
+              );
+            },
           },
           context
-        ),
+        );
+      },
       defaults: { model: defaultModel(env) },
     });
 
@@ -208,8 +271,18 @@ export class AgentSession extends DurableObject<Env> implements SessionGateway {
     const archived = await this.ctx.storage.list<number>({
       prefix: 'deleted:',
     });
-    // Archived conversations stay in pi's tables but leave the user's list.
-    sessions = sessions.filter((info) => !archived.has(`deleted:${info.id}`));
+    // A subagent's conversation is real to pi but not one of the user's: it has
+    // no title of its own to show, it is not resumable from the UI, and its
+    // workspace is the parent's. `PiSessions.list()` includes it (pi records the
+    // ownership edge), so the marker written at creation is what removes it.
+    const subagents = await this.ctx.storage.list<string>({
+      prefix: 'subagent:',
+    });
+    sessions = sessions.filter(
+      (info) =>
+        !archived.has(`deleted:${info.id}`) &&
+        !subagents.has(`subagent:${info.id}`)
+    );
     const summaries = await Promise.all(
       sessions.map(async (info) => {
         const records = await this.harness.messages({ session: info.id });
@@ -255,6 +328,78 @@ export class AgentSession extends DurableObject<Env> implements SessionGateway {
   }
 
   /**
+   * Whether this conversation was created by the `subagent` tool.
+   *
+   * The marker is written before the child's first run, so it is also the answer
+   * the depth check and the list filter read.
+   */
+  private async isSubagentConversation(
+    conversationId: string
+  ): Promise<boolean> {
+    return (
+      (await this.ctx.storage.get<string>(`subagent:${conversationId}`)) !==
+      undefined
+    );
+  }
+
+  /**
+   * The conversation whose workspace `conversationId` works in.
+   *
+   * A top-level conversation owns its own; a child resolves to its parent, which
+   * is the only id `sandboxName` is ever applied to for it.
+   */
+  private async workspaceConversation(conversationId: string): Promise<string> {
+    const remembered = this.workspaceOwners.get(conversationId);
+    if (remembered !== undefined) return remembered;
+    const parent = await this.ctx.storage.get<string>(
+      `subagent:${conversationId}`
+    );
+    const owner = parent ?? conversationId;
+    this.workspaceOwners.set(conversationId, owner);
+    return owner;
+  }
+
+  /**
+   * Record a child conversation. Idempotent: a replayed tool call marks the same
+   * child again.
+   *
+   * Two keys in one write: the child's parent (which the workspace routing and
+   * the list filter read), and the parent's "has ever delegated" index. The
+   * index is what lets settlement skip pi entirely for the conversations that
+   * never used the tool — the common case — instead of opening a transaction to
+   * scan for children there are none of. It is written before the child is
+   * submitted, so no child that can spend tokens is unindexed.
+   */
+  private async adoptSubagent(
+    childId: string,
+    parentId: string
+  ): Promise<void> {
+    await (
+      this.ctx.storage as unknown as {
+        put(entries: Record<string, string | number>): Promise<void>;
+      }
+    ).put({
+      [`subagent:${childId}`]: parentId,
+      [`subagents:${parentId}`]: Date.now(),
+    });
+    this.workspaceOwners.set(childId, parentId);
+  }
+
+  /**
+   * Refuse a conversation a subagent tool owns.
+   *
+   * A child is real to pi but not a conversation of the user's. Serving it would
+   * expose a transcript the user never opened, and a delete would tear down a
+   * workspace that belongs to the parent; `messages`, `watch` and `remove` are
+   * the doors the API routes use, so the refusal lives here.
+   */
+  private async assertUserConversation(sessionId: string): Promise<void> {
+    if (await this.isSubagentConversation(sessionId)) {
+      throw new SubagentConversationError(sessionId);
+    }
+  }
+
+  /**
    * Remove a conversation from the list.
    *
    * pi-durable exposes no delete: `PiSessions` has get/create/fork/list, and a
@@ -278,6 +423,10 @@ export class AgentSession extends DurableObject<Env> implements SessionGateway {
    * attempt left the teardown pending, this call finishes it.
    */
   async remove(sessionId: string): Promise<boolean> {
+    // A child is not in the user's list, so a delete that reaches one is either a
+    // stale tab or a hand-made request; both would dispose the *parent's*
+    // workspace by its own name.
+    await this.assertUserConversation(sessionId);
     // Serialized with `submit`: a restore must not interleave with the teardown
     // that deletes the very backup it is reading.
     return this.withConversation(sessionId, async () => {
@@ -490,7 +639,14 @@ export class AgentSession extends DurableObject<Env> implements SessionGateway {
     }
     if (sessions.some((info) => info.busy)) return false;
 
+    const subagents = await this.ctx.storage.list<string>({
+      prefix: 'subagent:',
+    });
     for (const info of sessions) {
+      // A subagent's conversation has no workspace of its own: its container and
+      // R2 prefix are the parent's, and the parent's own turn below removes them.
+      // Disposing the child's name would address a container that never existed.
+      if (subagents.has(`subagent:${info.id}`)) continue;
       // Before the wipe: after it the ids are unrecoverable.
       await this.sandboxFor(info.id)
         .removeBackup(this.workspaceName(info.id))
@@ -524,12 +680,17 @@ export class AgentSession extends DurableObject<Env> implements SessionGateway {
 
   async create(): Promise<{ id: string }> {
     // Bounded growth: archived conversations keep their rows (no host delete), so
-    // the live count is what the cap can act on.
-    const archivedBefore = await this.ctx.storage.list<number>({
-      prefix: 'deleted:',
-    });
+    // the live count is what the cap can act on. Only conversations the user can
+    // see count: a subagent child is created by a tool, not by the user, and
+    // charging it against this cap would let delegation consume the allowance.
+    const [archivedBefore, subagents] = await Promise.all([
+      this.ctx.storage.list<number>({ prefix: 'deleted:' }),
+      this.ctx.storage.list<string>({ prefix: 'subagent:' }),
+    ]);
     const live = (await this.harness.sessions.list()).filter(
-      (info) => !archivedBefore.has(`deleted:${info.id}`)
+      (info) =>
+        !archivedBefore.has(`deleted:${info.id}`) &&
+        !subagents.has(`subagent:${info.id}`)
     );
     const cap = checkConversationCap(live.length);
     if (!cap.allowed) {
@@ -548,6 +709,9 @@ export class AgentSession extends DurableObject<Env> implements SessionGateway {
 
   async fork(fromId: string): Promise<{ id: string }> {
     return this.withConversation(fromId, async () => {
+      // A fork copies the source transcript into a top-level conversation; doing
+      // that to a subagent's conversation would surface it under a new id.
+      await this.assertUserConversation(fromId);
       const session = await this.harness.sessions.fork(fromId);
       // A fork starts with the parent's entries, so its token total starts at the
       // parent's. Seeding the watermark at that total is what keeps the first
@@ -631,6 +795,10 @@ export class AgentSession extends DurableObject<Env> implements SessionGateway {
     freeRun?: boolean;
   }): Promise<{ accepted: boolean; operationId: string }> {
     return this.withConversation(input.sessionId, async () => {
+      // A child's id is not a conversation the user may address: submitting to it
+      // would restore a workspace named after the child (which has no container)
+      // and start a run outside the tool that owns it.
+      await this.assertUserConversation(input.sessionId);
       // `remove` archives a conversation; a prompt that arrives afterwards must
       // not restore its workspace or start a run against deleted data. The read
       // happens inside the chain, so `remove` cannot mark it in between this
@@ -702,6 +870,7 @@ export class AgentSession extends DurableObject<Env> implements SessionGateway {
     text: string;
     operationId: string;
   }): Promise<{ accepted: boolean }> {
+    await this.assertUserConversation(input.sessionId);
     // `steer` is per-session on the host and always joins the running work.
     const receipt = await this.harness
       .session(input.sessionId)
@@ -715,6 +884,7 @@ export class AgentSession extends DurableObject<Env> implements SessionGateway {
     sessionId: string;
     operationId?: string;
   }): Promise<boolean> {
+    await this.assertUserConversation(input.sessionId);
     // C owns cancellation: the execution env passes the run's abort signal to the
     // command it started, so stopping the run kills exactly that process. Killing
     // every command here would also kill a sibling run's work.
@@ -728,12 +898,16 @@ export class AgentSession extends DurableObject<Env> implements SessionGateway {
     // A removed conversation must answer the domain error, not a transcript: a
     // read that races `remove` would otherwise resurrect data mid-purge.
     await this.assertLive(sessionId);
+    // A subagent's conversation answers like an unknown id. This is also the
+    // ownership probe the files route asks before it opens a container.
+    await this.assertUserConversation(sessionId);
     const entries = await this.harness.messages({ session: sessionId });
     return entries.map(toTranscriptEntry);
   }
 
   async pending(sessionId: string): Promise<{ operationId: string }[]> {
     await this.assertLive(sessionId);
+    await this.assertUserConversation(sessionId);
     const pending = await this.harness.pending({ session: sessionId });
     return pending.map((item) => ({ operationId: item.operationId }));
   }
@@ -746,11 +920,13 @@ export class AgentSession extends DurableObject<Env> implements SessionGateway {
       await this.harness.session(sessionId).reset(handoff);
       // Rebase the watermark on what the transcript holds now. The old total
       // describes history that no longer exists, and keeping it made every run
-      // until the conversation caught back up free.
+      // until the conversation caught back up free. Children are unaffected by a
+      // reset and their spend is already in the watermark, so the rebase is the
+      // *subtree* total: a parent-only total would bill them a second time.
       const records = await this.harness.messages({ session: sessionId });
       await this.ctx.storage.put(
         `settled:${sessionId}`,
-        usageOfEntries(records.map(toTranscriptEntry)).totalTokens
+        await this.subtreeTotalTokens(sessionId, records)
       );
     });
   }
@@ -875,6 +1051,12 @@ export class AgentSession extends DurableObject<Env> implements SessionGateway {
    * covers this run's own turns. A *negative* delta means the transcript shrank
    * under the watermark anyway (a reset or fork that landed before its rebase);
    * it is not a credit, so rebase to the total and charge nothing.
+   *
+   * `total` is the subtree's: the conversation's assistant entries plus the
+   * `pi.usage` ledger of every conversation its tasks created. A subagent child
+   * is never submitted through `AgentSession.submit`, so it has no settlement of
+   * its own — if the parent did not cover it here, its tokens would be spent and
+   * never billed.
    */
   private async settleIfOwed(
     sessionId: string,
@@ -883,7 +1065,7 @@ export class AgentSession extends DurableObject<Env> implements SessionGateway {
     options: { recovering?: boolean; freeRun?: boolean }
   ): Promise<void> {
     const records = await this.harness.messages({ session: sessionId });
-    const total = usageOfEntries(records.map(toTranscriptEntry)).totalTokens;
+    const total = await this.subtreeTotalTokens(sessionId, records);
     const watermarkKey = `settled:${sessionId}`;
     const pendingKey = `settle-pending:${operationId}`;
     const settled = (await this.ctx.storage.get<number>(watermarkKey)) ?? 0;
@@ -930,6 +1112,74 @@ export class AgentSession extends DurableObject<Env> implements SessionGateway {
     // the common case (the Worker is up) settle without waiting for one.
     await this.settleDrainer.enqueue(operationId);
     await this.flushSettleIntent(operationId);
+  }
+
+  /**
+   * Tokens the conversation and the children its tasks created have spent.
+   *
+   * The parent's own number comes from its transcript (each assistant entry
+   * carries the usage of the response that produced it). A child's comes from
+   * its `pi.usage` ledger: a child run is admitted by the subagent tool through a
+   * conversation handle, not through `AgentSession.submit`, so no settlement of
+   * its own ever prices it.
+   *
+   * Runs inside `withConversation`, so the read is serialized with the parent's
+   * settlement, `reset` and `fork` — the same critical section that advances the
+   * watermark. The scan is paged and capped: a cursor that keeps answering must
+   * not spin a settlement forever.
+   */
+  private async subtreeTotalTokens(
+    sessionId: string,
+    records: readonly { kind: string; model?: unknown; data?: unknown }[]
+  ): Promise<number> {
+    const own = usageOfEntries(records.map(toTranscriptEntry)).totalTokens;
+
+    // The common case: this conversation never delegated, so there is nothing
+    // to page and no reason to open pi's transaction at all. The index is
+    // written with the child's marker, before the child can run.
+    if (
+      (await this.ctx.storage.get<number>(`subagents:${sessionId}`)) ===
+      undefined
+    ) {
+      return own;
+    }
+
+    // `pi()` opens the harness if this call is the first to need it, which is
+    // also what captures the background context. Skipping the read when the
+    // context was absent would silently leave a child's spend unbilled, so an
+    // absent context after an open is a fault, not a zero.
+    const pi = await this.harness.pi();
+    const context = this.harnessContext;
+    if (!context) throw new Error('pi opened without a background context');
+
+    const childTokens = await pi.commit(async (tx) => {
+      const totals: number[] = [];
+      let cursor: Cursor | undefined;
+      for (let page = 0; page < SUBAGENT_SCAN_MAX_PAGES; page += 1) {
+        const result = await tx.scanConversations(
+          {
+            ownerConversationId: Number(sessionId) as PiConversationId,
+          },
+          SUBAGENT_SCAN_PAGE_SIZE,
+          cursor
+        );
+        for (const child of result.items) {
+          totals.push(usageTokensOf(await tx.doc(UsageDoc, child.id)));
+        }
+        if (!result.next) return totals;
+        cursor = result.next;
+      }
+      // The cap was reached: the pages read are still billed, and the log says
+      // the rest are not, rather than letting a cursor loop hide the spend.
+      logAgent('session.subagent_scan_capped', {
+        sessionId,
+        pages: SUBAGENT_SCAN_MAX_PAGES,
+        children: totals.length,
+      });
+      return totals;
+    }, context);
+
+    return subtreeTokens(own, childTokens);
   }
 
   /**
@@ -1009,6 +1259,9 @@ export class AgentSession extends DurableObject<Env> implements SessionGateway {
     // Refuse at the door: a viewer reconnecting after `remove` must not get a
     // snapshot of the tombstone, and a teardown must not race a new listener.
     await this.assertLive(sessionId);
+    // The events route has no ownership check of its own; this is the one door
+    // that keeps a subagent's stream unreachable.
+    await this.assertUserConversation(sessionId);
     const events = await this.harness.session(sessionId).events();
     const encoder = new TextEncoder();
     let closed = false;
@@ -1084,6 +1337,26 @@ function usageOfEntries(entries: TranscriptEntry[]): Usage {
     totalTokens: totalTokens || inputTokens + outputTokens,
     ...(costUsd ? { costUsd } : {}),
   };
+}
+
+/**
+ * Tokens in one conversation's `pi.usage` ledger.
+ *
+ * pi keeps that document as a bucket per model and per tool, each a pi-ai
+ * `Usage` (with its cost split). Settlement needs the count only, and every
+ * bucket's `totalTokens` already includes its input/output split, so the sum of
+ * the buckets is the conversation's whole spend — compaction summarization
+ * attempts included, which have no transcript entry to count.
+ */
+function usageTokensOf(state: {
+  readonly models: Readonly<Record<string, { readonly totalTokens: number }>>;
+  readonly tools: Readonly<Record<string, { readonly totalTokens: number }>>;
+}): number {
+  let total = 0;
+  for (const bucket of [state.models, state.tools]) {
+    for (const usage of Object.values(bucket)) total += usage.totalTokens;
+  }
+  return total;
 }
 
 /**

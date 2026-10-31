@@ -17,6 +17,13 @@ import {
   checkConversationCap,
   MAX_LIVE_CONVERSATIONS,
 } from '@/modules/agent/domain/limits';
+import {
+  maySpawnChild,
+  SUBAGENT_ANSWER_MAX_CHARS,
+  SUBAGENT_MAX_DEPTH,
+  subtreeTokens,
+  truncateAnswer,
+} from '@/modules/agent/domain/subagent';
 
 import {
   assertReadableUrl,
@@ -488,5 +495,46 @@ test('a tool that only prints an image still resolves a preview', async () => {
   assert.equal(
     rewriteImageSources('<img src="https://x/y.png">', '7'),
     '<img src="https://x/y.png">'
+  );
+});
+
+test("a child's tokens are added to the parent's, and a negative is not a credit", () => {
+  // The parent spent 120 and its two children 30 and 50: the subtree is 200,
+  // and that is the number the parent's watermark advances to.
+  assert.equal(subtreeTokens(120, [30, 50]), 200);
+  assert.equal(subtreeTokens(0, []), 0);
+  // A truncated or malformed counter must not lower a bill (the ledger is not a
+  // credit), and a non-finite one must not poison the total.
+  assert.equal(subtreeTokens(100, [-40]), 100);
+  assert.equal(subtreeTokens(100, [Number.NaN, Number.POSITIVE_INFINITY]), 100);
+});
+
+test('a subagent is not allowed to create a child', () => {
+  // Depth 1: the user's conversation may delegate, its child may not.
+  assert.equal(maySpawnChild(false), true);
+  assert.equal(maySpawnChild(true), false);
+  assert.equal(SUBAGENT_MAX_DEPTH, 1);
+});
+
+test('a long child answer is cut at the cap and says so', () => {
+  const short = truncateAnswer('the answer');
+  assert.deepEqual(short, { text: 'the answer', truncated: false });
+
+  const long = truncateAnswer('x'.repeat(SUBAGENT_ANSWER_MAX_CHARS + 500));
+  assert.equal(long.truncated, true);
+  assert.ok(long.text.startsWith('x'.repeat(SUBAGENT_ANSWER_MAX_CHARS)));
+  assert.ok(long.text.endsWith('[answer truncated at 8000 characters]'));
+  // The notice is extra text, not part of the answer's budget.
+  assert.equal(
+    long.text.slice(0, long.text.indexOf('\n\n[answer truncated')),
+    'x'.repeat(SUBAGENT_ANSWER_MAX_CHARS)
+  );
+
+  // The cap is counted in code points: half a surrogate pair is not text.
+  const astral = truncateAnswer('🦀'.repeat(SUBAGENT_ANSWER_MAX_CHARS + 1));
+  assert.equal(astral.truncated, true);
+  assert.equal(
+    astral.text.startsWith('🦀'.repeat(SUBAGENT_ANSWER_MAX_CHARS)),
+    true
   );
 });
