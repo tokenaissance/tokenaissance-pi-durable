@@ -46,17 +46,38 @@ export interface BackupManifest {
   files: BackupFile[];
 }
 
+/**
+ * Where a restore stopped, so the next boot continues instead of re-walking.
+ *
+ * An object can die between two files of a restore, and the container that comes
+ * back may already hold some of them. Without a marker the next boot re-runs the
+ * whole manifest and overwrites whatever a later run wrote; with it, only the
+ * entries that were never handled are visited.
+ */
+export interface RestoreWatermark {
+  /** `savedAt` of the manifest being restored; another generation starts at zero. */
+  savedAt: string;
+  /** Manifest entries settled so far — written, absent, or left newer. */
+  restored: number;
+  /** Object key of the last settled entry, or null before the first one. */
+  lastKey: string | null;
+}
+
 export interface SyncResult {
   files: number;
   bytes: number;
   skipped: string[];
-  /** Why nothing was copied, when nothing was. Diagnostic, not logic. */
+  /**
+   * Why nothing was copied, or which side of the restore failed, when it did.
+   * Diagnostic, not logic.
+   */
   reason?:
     | 'no-binding'
     | 'workspace-not-empty'
     | 'no-manifest'
     | 'restored'
     | 'restore-failed'
+    | 'restore-list-failed'
     | 'empty-workspace-kept-backup'
     | 'collect-failed';
 }
@@ -193,6 +214,47 @@ export function shouldWriteManifest(
   hasExistingManifest: boolean
 ): boolean {
   return fileCount > 0 || !hasExistingManifest;
+}
+
+/**
+ * The manifest index a restore resumes at, or 0 when the watermark cannot be trusted.
+ *
+ * Both halves of the marker have to agree: the key says which entry was last settled
+ * and the count says how many. A manifest re-saved under the same timestamp, a count
+ * past the end, or a key that is no longer in the manifest is a reason to restart
+ * from zero — resuming from the wrong index skips files silently.
+ */
+export function resumeIndex(
+  manifest: BackupManifest,
+  watermark: RestoreWatermark | undefined,
+  sessionId: string
+): number {
+  if (!watermark || watermark.savedAt !== manifest.savedAt) return 0;
+  const count = Math.trunc(watermark.restored);
+  if (!Number.isFinite(count) || count <= 0) return 0;
+  if (count > manifest.files.length) return 0;
+  const index = watermark.lastKey
+    ? manifest.files.findIndex(
+        (file) => workspaceKey(sessionId, file.path) === watermark.lastKey
+      )
+    : -1;
+  return index >= 0 && index + 1 === count ? count : 0;
+}
+
+/**
+ * Whether a path on disk is newer than the snapshot, so a restore must leave it alone.
+ *
+ * A file written after the backup was taken — by a run that followed a failed restore,
+ * or by an earlier attempt of this restore — is the newer copy. Overwriting it would
+ * lose exactly the work the restore exists to protect.
+ */
+export function newerThanBackup(
+  modifiedAt: number | null,
+  savedAt: string
+): boolean {
+  if (modifiedAt === null) return false;
+  const backup = Date.parse(savedAt);
+  return Number.isFinite(backup) && modifiedAt > backup;
 }
 
 /** `du -sb` output ("1234\t/workspace") → bytes; unparseable output reads as 0. */

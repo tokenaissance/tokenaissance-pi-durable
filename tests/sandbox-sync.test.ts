@@ -175,6 +175,77 @@ test('a backup refuses to overwrite a good manifest with an empty one', async ()
   assert.match(error.message, /Delete files to continue/);
 });
 
+test('a restore resumes only where the watermark and the manifest agree', async () => {
+  const { newerThanBackup, resumeIndex, workspaceKey } =
+    await import('@/core/agent-runtime/workspace-backup');
+
+  const savedAt = '2026-01-02T03:04:05.000Z';
+  const manifest = {
+    version: 1 as const,
+    savedAt,
+    files: [
+      { path: 'a.txt', size: 1 },
+      { path: 'b.txt', size: 1 },
+      { path: 'c.txt', size: 1 },
+    ],
+  };
+  const at = (path: string) => workspaceKey('7', path);
+
+  // No marker, or one written for another backup: walk the whole manifest.
+  assert.equal(resumeIndex(manifest, undefined, '7'), 0);
+  assert.equal(
+    resumeIndex(
+      manifest,
+      { savedAt: 'before', restored: 2, lastKey: at('b.txt') },
+      '7'
+    ),
+    0
+  );
+  assert.equal(
+    resumeIndex(manifest, { savedAt, restored: 0, lastKey: null }, '7'),
+    0
+  );
+
+  // The ordinary case: the key before the count is the last settled entry.
+  assert.equal(
+    resumeIndex(manifest, { savedAt, restored: 1, lastKey: at('a.txt') }, '7'),
+    1
+  );
+  assert.equal(
+    resumeIndex(manifest, { savedAt, restored: 3, lastKey: at('c.txt') }, '7'),
+    3
+  );
+
+  // Key and count must agree, the key must still be in the manifest, and the count
+  // cannot run past its end — a wrong resume point skips files without saying so.
+  assert.equal(
+    resumeIndex(manifest, { savedAt, restored: 2, lastKey: at('a.txt') }, '7'),
+    0
+  );
+  assert.equal(
+    resumeIndex(
+      manifest,
+      { savedAt, restored: 2, lastKey: at('gone.txt') },
+      '7'
+    ),
+    0
+  );
+  assert.equal(
+    resumeIndex(manifest, { savedAt, restored: 9, lastKey: at('c.txt') }, '7'),
+    0
+  );
+
+  // A path newer than the snapshot is the newer copy; a missing path and a stale
+  // one are restored.
+  const backupMs = Date.parse(savedAt);
+  assert.equal(newerThanBackup(null, savedAt), false);
+  assert.equal(newerThanBackup(backupMs, savedAt), false);
+  assert.equal(newerThanBackup(backupMs - 60_000, savedAt), false);
+  assert.equal(newerThanBackup(backupMs + 60_000, savedAt), true);
+  // An unreadable timestamp cannot protect anything; restoring is the safe default.
+  assert.equal(newerThanBackup(backupMs, 'not a date'), false);
+});
+
 test('a symlink is found at any depth, and a missing path is not an escape', async () => {
   const { findSymlink } = await import('@/core/agent-runtime/workspace-backup');
 

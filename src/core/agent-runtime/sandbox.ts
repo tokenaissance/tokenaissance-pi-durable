@@ -25,6 +25,7 @@
  *   `start()` and again from the constructor.
  */
 
+import { logAgent, logAgentError } from '@/server/agent/telemetry';
 import { Files } from '@cloudflare/sandbox';
 import { DurableObject } from 'cloudflare:workers';
 
@@ -35,13 +36,16 @@ import {
   findSymlink,
   joinPath,
   manifestKey,
+  newerThanBackup,
   parseDuBytes,
   pathComponents,
+  resumeIndex,
   shouldWriteManifest,
   skipDirectory,
   workspaceKey,
   type BackupFile,
   type BackupManifest,
+  type RestoreWatermark,
   type SyncResult,
 } from './workspace-backup';
 
@@ -587,6 +591,23 @@ export class Sandbox extends DurableObject<SandboxEnv> {
     return { type: String(info.type), size: Number(info.size) };
   }
 
+  /**
+   * Last write time of a workspace path in ms, or null when it is not there.
+   *
+   * `stat` (the RPC pi uses) reports only type and size; the restore needs the time
+   * to decide whether overwriting a path would destroy a file written after the
+   * backup was taken. A path that cannot be inspected reads as absent here.
+   */
+  async lastModified(sessionId: string, path: string): Promise<number | null> {
+    try {
+      const target = await this.resolveGuarded(sessionId, path);
+      const info = await this.files().stat(target);
+      return info.modifiedAt.getTime();
+    } catch {
+      return null;
+    }
+  }
+
   async readDirectory(
     sessionId: string,
     path: string
@@ -704,19 +725,65 @@ export class Sandbox extends DurableObject<SandboxEnv> {
     return { files: files.length, bytes, skipped };
   }
 
+  /** Where a restore of this conversation stopped, if one did. */
+  private restoreKey(sessionId: string): string {
+    return `restore:${sessionId}`;
+  }
+
+  private async restoreWatermark(
+    sessionId: string
+  ): Promise<RestoreWatermark | undefined> {
+    return this.ctx.storage.get<RestoreWatermark>(this.restoreKey(sessionId));
+  }
+
+  private async saveRestoreWatermark(
+    sessionId: string,
+    watermark: RestoreWatermark
+  ): Promise<void> {
+    await this.ctx.storage.put(this.restoreKey(sessionId), watermark);
+  }
+
+  private async clearRestoreWatermark(sessionId: string): Promise<void> {
+    await this.ctx.storage.delete(this.restoreKey(sessionId));
+  }
+
   /**
    * Copy the workspace back, if this container's disk is empty.
    *
    * Runs before a prompt is submitted. An instance that is still warm keeps its files and
-   * is left alone — restoring over a live workspace would resurrect deleted files.
+   * is left alone — restoring over a live workspace would resurrect deleted files. The one
+   * exception is a restore that stopped halfway: it is resumed from the watermark this
+   * object persists for exactly that case, because re-walking would re-write files the
+   * restore already landed and could overwrite what a later run wrote.
    */
   async syncDown(sessionId: string): Promise<SyncResult> {
     const bucket = this.env.BACKUPS;
     if (!bucket)
       return { files: 0, bytes: 0, skipped: [], reason: 'no-binding' };
 
-    const existing = await this.readDirectory(sessionId, '.').catch(() => []);
-    if (existing.length > 0) {
+    let existing: Array<{ name: string; type: string }>;
+    try {
+      existing = await this.readDirectory(sessionId, '.');
+    } catch (error) {
+      // An unlistable workspace is not an empty one. The old `catch(() => [])` turned a
+      // dead container into "nothing to restore", so every file was then skipped for its
+      // own reason and the result still looked like a restore that had run. Fail here,
+      // with a reason that names the side that broke, and log it.
+      logAgentError('session.restore_list_failed', error, { sessionId });
+      return {
+        files: 0,
+        bytes: 0,
+        skipped: [
+          `listing failed: ${error instanceof Error ? error.message : String(error)}`,
+        ],
+        reason: 'restore-list-failed',
+      };
+    }
+
+    const watermark = await this.restoreWatermark(sessionId);
+    // A warm workspace keeps its files. A watermark means the files that are there may be
+    // the first half of this restore, so it is not warm — it is unfinished.
+    if (!watermark && existing.length > 0) {
       return { files: 0, bytes: 0, skipped: [], reason: 'workspace-not-empty' };
     }
 
@@ -728,27 +795,91 @@ export class Sandbox extends DurableObject<SandboxEnv> {
       return { files: 0, bytes: 0, skipped: ['unknown manifest version'] };
     }
 
+    // A marker is a resume point only while the files it claims are still on disk. A
+    // fresh container has none of them, so an empty workspace re-walks the manifest from
+    // the top; resuming there would leave every entry before the marker missing.
+    const start =
+      existing.length > 0 ? resumeIndex(manifest, watermark, sessionId) : 0;
+    if (start === 0 && existing.length > 0) {
+      // The marker belongs to another backup (or is unusable), and this workspace is
+      // not a half-restored one. Leave it alone; the marker would only misdirect the
+      // next boot.
+      await this.clearRestoreWatermark(sessionId);
+      return { files: 0, bytes: 0, skipped: [], reason: 'workspace-not-empty' };
+    }
+    if (manifest.files.length > 0 && start >= manifest.files.length) {
+      // The restore finished before the object died, but the marker was not cleared.
+      await this.clearRestoreWatermark(sessionId);
+      return { files: 0, bytes: 0, skipped: [], reason: 'workspace-not-empty' };
+    }
+    if (start > 0) {
+      logAgent('session.restore_resumed', {
+        sessionId,
+        from: start,
+        total: manifest.files.length,
+      });
+    } else {
+      // Written before the first file: a crash after landing one file still leaves a
+      // marker, so the next boot resumes instead of treating the workspace as warm.
+      await this.saveRestoreWatermark(sessionId, {
+        savedAt: manifest.savedAt,
+        restored: 0,
+        lastKey: null,
+      });
+    }
+
     let restored = 0;
     let bytes = 0;
     const skipped: string[] = [];
-    for (const file of manifest.files) {
-      const stored = await bucket.get(workspaceKey(sessionId, file.path));
-      if (!stored) {
-        skipped.push(file.path);
-        continue;
+    // Only a workspace that already holds files can have one at a manifest path. An
+    // empty root means nothing is anywhere under it, so the cold path skips the stat.
+    const mayExist = existing.length > 0;
+    for (let index = start; index < manifest.files.length; index += 1) {
+      const file = manifest.files[index];
+      const modifiedAt = mayExist
+        ? await this.lastModified(sessionId, file.path)
+        : null;
+      if (newerThanBackup(modifiedAt, manifest.savedAt)) {
+        // Newer than the snapshot: something wrote this after the backup (a later run,
+        // or an earlier attempt of this restore). The backup is the stale copy.
+        skipped.push(`${file.path} (newer than the backup)`);
+      } else {
+        const stored = await bucket.get(workspaceKey(sessionId, file.path));
+        if (!stored) {
+          skipped.push(file.path);
+        } else {
+          const body = new Uint8Array(await stored.arrayBuffer());
+          try {
+            await this.writeFile(sessionId, file.path, body);
+            restored += 1;
+            bytes += body.byteLength;
+          } catch (error) {
+            // Count only what landed: a file that failed to write is not restored, and
+            // reporting it as both restored and skipped hid the failure once already.
+            skipped.push(
+              `${file.path}: ${error instanceof Error ? error.message : String(error)}`
+            );
+          }
+        }
       }
-      const body = new Uint8Array(await stored.arrayBuffer());
-      try {
-        await this.writeFile(sessionId, file.path, body);
-        restored += 1;
-        bytes += body.byteLength;
-      } catch (error) {
-        // Count only what landed: a file that failed to write is not restored, and
-        // reporting it as both restored and skipped hid the failure once already.
-        skipped.push(
-          `${file.path}: ${error instanceof Error ? error.message : String(error)}`
-        );
-      }
+      // After the file, so a crash between the two only redoes this one — which the
+      // timestamp check then leaves alone.
+      await this.saveRestoreWatermark(sessionId, {
+        savedAt: manifest.savedAt,
+        restored: index + 1,
+        lastKey: workspaceKey(sessionId, file.path),
+      });
+    }
+    // Completed: a marker left behind would make the next boot skip a fresh restore.
+    await this.clearRestoreWatermark(sessionId);
+
+    if (restored === 0 && manifest.files.length > 0) {
+      // The shape that reads as success everywhere else: a restore that moved nothing.
+      logAgentError(
+        'session.restore_failed',
+        new Error(`restored 0 of ${manifest.files.length} files`),
+        { sessionId, skippedCount: skipped.length }
+      );
     }
     return {
       files: restored,
@@ -773,10 +904,16 @@ export class Sandbox extends DurableObject<SandboxEnv> {
   async removeBackup(sessionId: string): Promise<void> {
     const bucket = this.env.BACKUPS;
     if (!bucket) return;
-    const listed = await bucket.list({ prefix: `workspaces/${sessionId}/` });
-    const keys = listed.objects.map((object) => object.key);
-    // R2 deletes one key per call; the prefix holds a manifest plus a few files.
-    for (const key of keys) await bucket.delete(key);
+    const prefix = `workspaces/${sessionId}/`;
+    // One `list` answers with a page, not the prefix, and R2 deletes one key per call.
+    // Deleting only the first page left the rest in the bucket, where a later restore
+    // would bring a removed conversation back. Keep listing until the prefix is empty:
+    // each pass deletes a page, and the next list answers with what is left.
+    for (;;) {
+      const listed = await bucket.list({ prefix });
+      if (listed.objects.length === 0) return;
+      for (const object of listed.objects) await bucket.delete(object.key);
+    }
   }
 
   async dispose(): Promise<void> {

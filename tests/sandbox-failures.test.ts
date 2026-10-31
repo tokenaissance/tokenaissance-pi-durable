@@ -25,17 +25,59 @@ import {
 const encoder = new TextEncoder();
 const decoder = new TextDecoder();
 
-/** A `ctx` with the two members this class reads: the container and storage. */
-function ctxWith(
-  options: { container?: Container; onDeleteAll?: () => void } = {}
-): DurableObjectState {
+interface FakeStorage {
+  readonly map: Map<string, unknown>;
+  readonly storage: {
+    get(key: string): Promise<unknown>;
+    put(key: string, value: unknown): Promise<void>;
+    delete(key: string): Promise<boolean>;
+    deleteAll(): Promise<void>;
+  };
+}
+
+/**
+ * An in-memory `DurableObjectStorage`.
+ *
+ * The restore watermark lives here, and this storage is the part of the object that
+ * survives an eviction: a second `Sandbox` built over the same map is the same object
+ * coming back with a new instance.
+ */
+function storageWith(entries: Record<string, unknown> = {}): FakeStorage {
+  const map = new Map(Object.entries(entries));
   return {
-    container: options.container,
+    map,
     storage: {
+      get: async (key: string) => map.get(key),
+      put: async (key: string, value: unknown) => {
+        map.set(key, value);
+      },
+      delete: async (key: string) => map.delete(key),
       deleteAll: async () => {
-        options.onDeleteAll?.();
+        map.clear();
       },
     },
+  };
+}
+
+/** A `ctx` with the two members this class reads: the container and storage. */
+function ctxWith(
+  options: {
+    container?: Container;
+    onDeleteAll?: () => void;
+    storage?: FakeStorage['storage'];
+  } = {}
+): DurableObjectState {
+  const storage = options.storage ?? storageWith().storage;
+  if (options.onDeleteAll) {
+    const clear = storage.deleteAll;
+    storage.deleteAll = async () => {
+      await clear();
+      options.onDeleteAll?.();
+    };
+  }
+  return {
+    container: options.container,
+    storage,
   } as unknown as DurableObjectState;
 }
 
@@ -105,7 +147,10 @@ interface FakeBucket {
 }
 
 /** An R2 bucket in memory: enough for the backup keys and the manifest. */
-function bucketWith(entries: Record<string, string> = {}): FakeBucket {
+function bucketWith(
+  entries: Record<string, string> = {},
+  options: { failGet?: (key: string) => boolean } = {}
+): FakeBucket {
   const objects = new Map<string, Uint8Array>(
     Object.entries(entries).map(
       ([key, value]) => [key, encoder.encode(value)] as [string, Uint8Array]
@@ -116,6 +161,9 @@ function bucketWith(entries: Record<string, string> = {}): FakeBucket {
   const bucket = {
     async get(key: string) {
       gets.push(key);
+      // A read that fails is how the object dies mid-restore: the walk stops, and the
+      // files after the failure are never reached.
+      if (options.failGet?.(key)) throw new Error('R2 unavailable');
       const body = objects.get(key);
       if (!body) return null;
       return {
@@ -147,11 +195,40 @@ function bucketWith(entries: Record<string, string> = {}): FakeBucket {
 
 /** A Sandbox with the given bindings; the workspace RPCs are stubbed per test. */
 function syncSandbox(
-  options: { bucket?: R2Bucket; container?: Container } = {}
+  options: {
+    bucket?: R2Bucket;
+    container?: Container;
+    storage?: FakeStorage['storage'];
+  } = {}
 ): Sandbox {
-  return new Sandbox(ctxWith({ container: options.container }), {
-    BACKUPS: options.bucket,
-  } satisfies SandboxEnv);
+  return new Sandbox(
+    ctxWith({
+      container: options.container,
+      storage: options.storage,
+    }),
+    {
+      BACKUPS: options.bucket,
+    } satisfies SandboxEnv
+  );
+}
+
+/**
+ * Runs `body` with `console.error` captured: the failure paths log there on purpose,
+ * and a test that asserts the log should not print it.
+ */
+async function capturingLogs<T>(
+  body: () => Promise<T>
+): Promise<{ result: T; logged: string[] }> {
+  const logged: string[] = [];
+  const original = console.error;
+  console.error = (...args: unknown[]) => {
+    logged.push(args.map(String).join(' '));
+  };
+  try {
+    return { result: await body(), logged };
+  } finally {
+    console.error = original;
+  }
 }
 
 test('exec reports a timeout as exit 124 and kills the process', async () => {
@@ -339,7 +416,7 @@ test('an unreadable workspace is not recorded as an empty one', async () => {
   assert.deepEqual(backups.puts, []);
 });
 
-test('a restore that cannot reach the container is reported, not thrown', async () => {
+test('a restore that cannot list the workspace fails, and logs why', async () => {
   const backups = bucketWith({
     [manifestKey('7')]: JSON.stringify({
       version: 1,
@@ -353,12 +430,49 @@ test('a restore that cannot reach the container is reported, not thrown', async 
     [workspaceKey('7', 'notes/b.txt')]: 'bb',
   });
 
-  // A restore that reaches R2 but not the disk is reported per file, with its cause, and the
-  // run continues: `restore-failed` is what the caller acts on.
-  const result = await syncSandbox({
+  // The old code caught this listing error and read it as an empty workspace: every
+  // file was then skipped for its own reason, and "restored 0" looked like a restore
+  // that had run. A list failure is now its own outcome, with the cause attached.
+  const { result, logged } = await capturingLogs(() =>
+    syncSandbox({
+      container: unreachableContainer(),
+      bucket: backups.bucket,
+    }).syncDown('7')
+  );
+
+  assert.equal(result.reason, 'restore-list-failed');
+  assert.equal(result.files, 0);
+  assert.equal(result.bytes, 0);
+  assert.deepEqual(result.skipped, ['listing failed: container unreachable']);
+  // Nothing under the prefix is read: there is no workspace to restore into.
+  assert.deepEqual(backups.gets, []);
+  assert.match(logged.join('\n'), /"event":"session\.restore_list_failed"/);
+  assert.match(logged.join('\n'), /container unreachable/);
+});
+
+test('a restore that reaches R2 but not the disk is reported per file', async () => {
+  const backups = bucketWith({
+    [manifestKey('7')]: JSON.stringify({
+      version: 1,
+      savedAt: 'then',
+      files: [
+        { path: 'notes/a.txt', size: 1 },
+        { path: 'notes/b.txt', size: 2 },
+      ],
+    }),
+    [workspaceKey('7', 'notes/a.txt')]: 'a',
+    [workspaceKey('7', 'notes/b.txt')]: 'bb',
+  });
+
+  const sandbox = syncSandbox({
     container: unreachableContainer(),
     bucket: backups.bucket,
-  }).syncDown('7');
+  });
+  // The listing succeeds — a restarted container does have an empty disk; the writes
+  // are what fails, and each is reported with its cause.
+  Object.assign(sandbox, { readDirectory: async () => [] });
+
+  const { result } = await capturingLogs(() => sandbox.syncDown('7'));
 
   assert.equal(result.reason, 'restore-failed');
   assert.equal(result.files, 0);
@@ -405,6 +519,129 @@ test('a restore counts only the files that landed', async () => {
   ]);
 });
 
+test('a restore that stops halfway resumes from the watermark and keeps newer files', async () => {
+  const savedAt = '2026-01-02T03:04:05.000Z';
+  const backup = {
+    version: 1,
+    savedAt,
+    files: ['a.txt', 'b.txt', 'c.txt', 'd.txt'].map((path) => ({
+      path,
+      size: 1,
+    })),
+  };
+  let fail = true;
+  const backups = bucketWith(
+    {
+      [manifestKey('7')]: JSON.stringify(backup),
+      [workspaceKey('7', 'a.txt')]: 'a',
+      [workspaceKey('7', 'b.txt')]: 'b',
+      [workspaceKey('7', 'c.txt')]: 'c',
+      [workspaceKey('7', 'd.txt')]: 'd',
+    },
+    // How the object dies mid-restore: the third read never answers.
+    { failGet: (key) => fail && key === workspaceKey('7', 'c.txt') }
+  );
+
+  // The object's storage survives eviction; the instance does not.
+  const storage = storageWith();
+  const firstWrites: string[] = [];
+  const first = syncSandbox({
+    bucket: backups.bucket,
+    storage: storage.storage,
+  });
+  Object.assign(first, {
+    readDirectory: async () => [],
+    writeFile: async (_sessionId: string, path: string) => {
+      firstWrites.push(path);
+    },
+  });
+
+  await assert.rejects(() => first.syncDown('7'), /R2 unavailable/);
+  // Two files landed, and the marker says exactly where the walk stopped.
+  assert.deepEqual(firstWrites, ['a.txt', 'b.txt']);
+  assert.deepEqual(storage.map.get('restore:7'), {
+    savedAt,
+    restored: 2,
+    lastKey: workspaceKey('7', 'b.txt'),
+  });
+
+  // The next boot: a new instance over the same storage and the same backup.
+  fail = false;
+  const secondWrites: string[] = [];
+  const backupMs = Date.parse(savedAt);
+  const second = syncSandbox({
+    bucket: backups.bucket,
+    storage: storage.storage,
+  });
+  Object.assign(second, {
+    // The container still holds the first half, plus `d.txt`, which a later run wrote
+    // after the failure. `c.txt` is the one file the restore never reached.
+    readDirectory: async () => [
+      { name: 'a.txt', type: 'file' },
+      { name: 'b.txt', type: 'file' },
+      { name: 'd.txt', type: 'file' },
+    ],
+    lastModified: async (_sessionId: string, path: string) =>
+      path.endsWith('d.txt') ? backupMs + 60_000 : backupMs,
+    writeFile: async (_sessionId: string, path: string) => {
+      secondWrites.push(path);
+    },
+  });
+
+  const result = await second.syncDown('7');
+
+  // Only the remainder. Re-walking from the top would rewrite a and b and clobber d,
+  // which is newer than the snapshot the backup owns.
+  assert.deepEqual(secondWrites, ['c.txt']);
+  assert.equal(result.files, 1);
+  assert.equal(result.bytes, 1);
+  assert.equal(result.reason, 'restored');
+  assert.deepEqual(result.skipped, ['d.txt (newer than the backup)']);
+  // Finished: the marker is gone, so a later boot does not resume a completed restore.
+  assert.equal(storage.map.has('restore:7'), false);
+});
+
+test('a fresh container re-walks the whole manifest even with a watermark', async () => {
+  const savedAt = '2026-01-02T03:04:05.000Z';
+  const backup = {
+    version: 1,
+    savedAt,
+    files: ['a.txt', 'b.txt', 'c.txt'].map((path) => ({ path, size: 1 })),
+  };
+  const backups = bucketWith({
+    [manifestKey('7')]: JSON.stringify(backup),
+    [workspaceKey('7', 'a.txt')]: 'a',
+    [workspaceKey('7', 'b.txt')]: 'b',
+    [workspaceKey('7', 'c.txt')]: 'c',
+  });
+
+  // The object kept its marker, but the container did not: its disk is fresh, so the
+  // files the marker says were restored are gone. Resuming after them would leave a and
+  // b missing from the workspace forever.
+  const storage = storageWith({
+    'restore:7': { savedAt, restored: 2, lastKey: workspaceKey('7', 'b.txt') },
+  });
+  const writes: string[] = [];
+  const sandbox = syncSandbox({
+    bucket: backups.bucket,
+    storage: storage.storage,
+  });
+  Object.assign(sandbox, {
+    readDirectory: async () => [],
+    lastModified: async () => null,
+    writeFile: async (_sessionId: string, path: string) => {
+      writes.push(path);
+    },
+  });
+
+  const result = await sandbox.syncDown('7');
+
+  assert.deepEqual(writes, ['a.txt', 'b.txt', 'c.txt']);
+  assert.equal(result.files, 3);
+  assert.equal(result.reason, 'restored');
+  assert.equal(storage.map.has('restore:7'), false);
+});
+
 test('a restore leaves a workspace that already has files alone', async () => {
   const backups = bucketWith({
     [manifestKey('7')]: JSON.stringify({
@@ -449,6 +686,27 @@ test('an unknown manifest version is skipped, not fatal', async () => {
   assert.deepEqual(backups.gets, [manifestKey('7')]);
 });
 
+test('an empty manifest restores nothing instead of reporting a warm workspace', async () => {
+  // `syncUp` records one when nothing has ever been backed up; restoring it is a
+  // no-op, and "workspace-not-empty" would describe a container nobody looked at.
+  const backups = bucketWith({
+    [manifestKey('7')]: JSON.stringify({
+      version: 1,
+      savedAt: 'then',
+      files: [],
+    }),
+  });
+  const sandbox = syncSandbox({ bucket: backups.bucket });
+  Object.assign(sandbox, { readDirectory: async () => [] });
+
+  assert.deepEqual(await sandbox.syncDown('7'), {
+    files: 0,
+    bytes: 0,
+    skipped: [],
+    reason: 'restore-failed',
+  });
+});
+
 test('a backup writes every file before the manifest that lists them', async () => {
   const backups = bucketWith();
   const sandbox = syncSandbox({ bucket: backups.bucket });
@@ -489,4 +747,42 @@ test('a backup writes every file before the manifest that lists them', async () 
     ['README.md', 'notes/state.txt']
   );
   assert.match(manifest.savedAt, /^\d{4}-\d{2}-\d{2}T/);
+});
+
+test('removing a backup deletes every page of the prefix, not just the first', async () => {
+  const prefix = 'workspaces/7/';
+  const keys = new Map<string, number>([
+    [`${prefix}manifest.json`, 1],
+    [`${prefix}notes/a.txt`, 1],
+    [`${prefix}notes/b.txt`, 1],
+    [`${prefix}out/c.txt`, 1],
+    [`${prefix}out/d.txt`, 1],
+    // A conversation whose id only starts with "7" is not this one's to delete.
+    ['workspaces/77/manifest.json', 1],
+  ]);
+  const pageSize = 2;
+  let lists = 0;
+  const bucket = {
+    async list({ prefix: search }: { prefix: string }) {
+      lists += 1;
+      const page = [...keys.keys()]
+        .filter((key) => key.startsWith(search))
+        .slice(0, pageSize);
+      return {
+        objects: page.map((key) => ({ key, size: keys.get(key) ?? 0 })),
+        truncated: page.length === pageSize,
+      };
+    },
+    async delete(key: string) {
+      keys.delete(key);
+    },
+  } as unknown as R2Bucket;
+
+  await syncSandbox({ bucket }).removeBackup('7');
+
+  // One pass deleted one page and left the rest in the bucket, where a later restore
+  // would bring a removed conversation back. The loop keeps listing until the prefix
+  // answers empty: 2 + 2 + 1 deleted, then the empty pass.
+  assert.deepEqual([...keys.keys()], ['workspaces/77/manifest.json']);
+  assert.equal(lists, 4);
 });
