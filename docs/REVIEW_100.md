@@ -7,24 +7,24 @@ cause; a cluster counts once however many lenses hit it.
 
 ## Clusters
 
-| #   | Cluster                                                           | Severity | Rounds | State                                                                               |
-| --- | ----------------------------------------------------------------- | -------- | ------ | ----------------------------------------------------------------------------------- |
-| 1   | Ledger keys were global and client-chosen                         | P0       | 11     | **fixed** — keys are `agent_{prompt,settle,refund}:<userId>:…`                      |
-| 2   | A refund could fire without a debit of its own                    | P0       | 8      | **half fixed** — guarded by `ChargeResult.created`; still a `grant`, not a `revoke` |
-| 3   | A replayed settlement is re-priced from the live balance          | P0       | 8      | open — look up `settleKey` first and return the recorded plan                       |
-| 4   | Watermark baseline is wrong on fork/reset; read-modify-write race | P0       | 9      | open — seed at fork, rebase at reset, serialize                                     |
-| 5   | A charge and a backup can vanish with the isolate                 | P0       | 5      | open — durable pending marker + startup reconcile; `try/finally` around `syncUp`    |
-| 6   | The deploy is green with settlement switched off                  | P0       | 11     | **fixed** — secret in both workflows, `settle` in both smoke loops, test secret     |
-| 7   | Restore/backup can lose data                                      | P0       | 5      | open — fail on list error, persist restore remainder, paginate R2 delete            |
-| 8   | Files route has no owner check, quota, or restore                 | P1       | 6      | open                                                                                |
-| 9   | SSE idle streams never rotate; a deploy detaches viewers          | P1       | 5      | open                                                                                |
-| 10  | Client submit/cache/reducer edges                                 | P1       | 10     | open                                                                                |
-| 11  | The "free" billing contract is implicit                           | P1       | 8      | open — only an explicit `0` means free                                              |
-| 12  | Removal/tombstone/purge edges                                     | P1       | 5      | open                                                                                |
-| 13  | Port contracts lie (result shapes, missing `implements`)          | P2       | 10     | open                                                                                |
-| 14  | Tests do not gate the money path                                  | P2       | 16     | open — add payment/credits suites to CI                                             |
-| 15  | Docs contradict the shipped key/state                             | P2       | 12     | partly (keys changed again after the doc pass)                                      |
-| 16  | Exec invents success/cancel semantics                             | P2       | 3      | open                                                                                |
+| #   | Cluster                                                           | Severity | Rounds | State                                                                                                      |
+| --- | ----------------------------------------------------------------- | -------- | ------ | ---------------------------------------------------------------------------------------------------------- |
+| 1   | Ledger keys were global and client-chosen                         | P0       | 11     | **fixed** — keys are `agent_{prompt,settle,refund}:<userId>:…`                                             |
+| 2   | A refund could fire without a debit of its own                    | P0       | 8      | **fixed** — `revoke` reverses the named debit's grants; the debit row is the claim                         |
+| 3   | A replayed settlement is re-priced from the live balance          | P0       | 8      | **fixed** — replay echoes the plan in the row's metadata; zero-charge marker for shortfalls                |
+| 4   | Watermark baseline is wrong on fork/reset; read-modify-write race | P0       | 9      | **fixed** — fork seeds inherited tokens, reset rebases, settlement serialized per conversation             |
+| 5   | A charge and a backup can vanish with the isolate                 | P0       | 5      | **fixed** — `settle-pending:` written before `waitUntil`, reconciled on `onStart`; backup in `try/finally` |
+| 6   | The deploy is green with settlement switched off                  | P0       | 11     | **fixed** — secret in both workflows, `settle` in both smoke loops, test secret                            |
+| 7   | Restore/backup can lose data                                      | P0       | 5      | **fixed** — a list error fails the restore, a watermark resumes it, R2 delete is paged                     |
+| 8   | Files route has no owner check, quota, or restore                 | P1       | 6      | open                                                                                                       |
+| 9   | SSE idle streams never rotate; a deploy detaches viewers          | P1       | 5      | open                                                                                                       |
+| 10  | Client submit/cache/reducer edges                                 | P1       | 10     | open                                                                                                       |
+| 11  | The "free" billing contract is implicit                           | P1       | 8      | open — only an explicit `0` means free                                                                     |
+| 12  | Removal/tombstone/purge edges                                     | P1       | 5      | open                                                                                                       |
+| 13  | Port contracts lie (result shapes, missing `implements`)          | P2       | 10     | open                                                                                                       |
+| 14  | Tests do not gate the money path                                  | P2       | 16     | open — add payment/credits suites to CI                                                                    |
+| 15  | Docs contradict the shipped key/state                             | P2       | 12     | partly (keys changed again after the doc pass)                                                             |
+| 16  | Exec invents success/cancel semantics                             | P2       | 3      | open                                                                                                       |
 
 ## What the reviewers got wrong
 
