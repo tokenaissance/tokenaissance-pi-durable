@@ -27,6 +27,13 @@ export interface SettleIntent {
   watermark: number;
   /** Credits already reserved for this run at submit time. */
   reserved: number;
+  /**
+   * True when the prompt was free by configuration. Settlement must then owe
+   * nothing at any token count: the flag travels with the intent so a late or
+   * replayed settlement cannot charge a free run. Optional for intents written
+   * by an older object during a rolling deploy; absent means not free.
+   */
+  freeRun?: boolean;
 }
 
 export interface SettlePort {

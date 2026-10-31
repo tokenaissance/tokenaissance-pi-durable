@@ -345,7 +345,9 @@ npx wrangler d1 execute pi-durable-db --remote --config wrangler.jsonc --command
 ```
 
 - `agent_credits_per_prompt` — credits charged per prompt. Unset means **1**; `0`
-  makes the agent free.
+  makes the agent free. This is the only free switch. Any other unparsable value
+  (blank, `abc`, negative, fractional) logs `billing.price_invalid` and charges
+  the default of **1** — it never falls back to free.
 - `initial_credits_enabled` / `_amount` — welcome credits on signup. Without them a
   new customer's first prompt answers **402**, which is correct for a paid product
   only if you _intend_ them to buy before trying.

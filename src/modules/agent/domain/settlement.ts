@@ -9,10 +9,15 @@
  * and never more than the customer actually has. The remainder is a shortfall,
  * recorded as an event rather than driving the balance negative: the answer
  * has already been given.
+ *
+ * A prompt that was free by configuration (`agent_credits_per_prompt` is
+ * explicitly `0`) owes nothing at any token count. `freeRun` is the decision
+ * made when the prompt was charged, not a re-read of today's config: it travels
+ * with the intent, so a late or replayed settlement agrees with the prompt.
  */
 
 export interface SettlementPlan {
-  /** Credits the run cost at the configured rate (minimum one). */
+  /** Credits the run cost at the configured rate (minimum one; zero if free). */
   owed: number;
   /** Credits to take now: what the reservation did not cover. */
   charged: number;
@@ -25,7 +30,13 @@ export function planSettlement(input: {
   rate: number;
   reserved: number;
   balance: number;
+  /** True when the prompt was free by configuration: nothing is ever owed. */
+  freeRun?: boolean;
 }): SettlementPlan {
+  if (input.freeRun === true) {
+    return { owed: 0, charged: 0, shortfall: 0 };
+  }
+
   // Rounded up: a 1-token answer still costs the minimum, and 1,001 tokens
   // cost two credits rather than one.
   const owed = Math.max(1, Math.ceil((input.tokens * input.rate) / 1000));

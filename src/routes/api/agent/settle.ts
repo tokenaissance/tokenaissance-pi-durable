@@ -12,6 +12,12 @@
  * remainder is charged what is left and recorded as a shortfall: existing work
  * is never cut off mid-run.
  *
+ * A run whose prompt was free by configuration carries `freeRun` on its intent.
+ * It owes nothing at any token count: `planSettlement` returns zeros and the
+ * route writes no settlement row. The flag is the prompt's decision, carried
+ * through the object, so a late or replayed settlement cannot charge a run the
+ * prompt already gave away.
+ *
  * Idempotent by `operationId`: the ledger's unique `transaction_no`
  * (`agent_settle:<userId>:<sessionId>:<operationId>`) makes a retried or
  * replayed POST debit once. A replay returns the plan the first POST recorded
@@ -74,6 +80,8 @@ export const Route = createFileRoute('/api/agent/settle')({
           tokens?: number;
           watermark?: number;
           reserved?: number;
+          /** The prompt was free by configuration; this run owes nothing. */
+          freeRun?: boolean;
         } | null;
         if (
           !body?.userId ||
@@ -121,6 +129,7 @@ export const Route = createFileRoute('/api/agent/settle')({
           rate,
           reserved,
           balance,
+          freeRun: body.freeRun === true,
         });
 
         // The reservation row carries the customer's email; a settlement row

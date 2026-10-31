@@ -87,8 +87,10 @@ async function POST({
     if (!text) return respErr('text is required');
     if (!operationId) return respErr('operationId is required');
 
-    // Billing: free unless an admin sets `agent_credits_per_prompt`. The charge
-    // is the run's reservation, settled against real tokens when it ends.
+    // Billing: one credit unless an admin sets `agent_credits_per_prompt`
+    // (explicit `0` = free; anything unparsable charges the default and warns).
+    // The charge is the run's reservation, settled against real tokens when it
+    // ends; a free prompt carries that decision into settlement.
     let charge: ChargeResult | undefined;
     try {
       charge = await chargeAgentPrompt({
@@ -113,6 +115,9 @@ async function POST({
         operationId,
         whenBusy: body.whenBusy,
         reserved: charge.credits,
+        // A free prompt (explicitly configured `0`) tells settlement not to
+        // charge the tokens it is about to spend.
+        freeRun: charge.free,
       });
       // Audit: the submission is what spends model tokens.
       await recordEvent({

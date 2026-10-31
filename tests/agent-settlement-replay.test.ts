@@ -52,6 +52,9 @@ const { reservationKey, settleKey } =
   await import('../src/modules/agent/domain');
 const { consume, getBalance, grant } =
   await import('../src/modules/credits/service');
+const { chargeAgentPrompt, promptPriceFromConfig } =
+  await import('../src/server/agent/billing');
+const { saveConfigs } = await import('../src/modules/config/service');
 
 after(async () => {
   await rm(directory, { recursive: true, force: true });
@@ -176,6 +179,151 @@ test('a settlement that charged nothing is recorded, so a retry cannot price it'
     1,
     'one shortfall event per operation'
   );
+});
+
+test('an unset or unparsable prompt price charges the default and warns', async () => {
+  // Capture the warning: a misconfigured deploy must be visible in the logs, not
+  // look like a healthy free product.
+  const warn = console.warn;
+  const warnings: string[] = [];
+  console.warn = (...args: unknown[]) => {
+    warnings.push(args.map(String).join(' '));
+  };
+  try {
+    // The config table has no `agent_credits_per_prompt` row in this suite.
+    assert.deepEqual(promptPriceFromConfig(undefined), {
+      credits: 1,
+      free: false,
+    });
+    for (const broken of ['', 'abc', '-3', '1.5']) {
+      assert.deepEqual(
+        promptPriceFromConfig(broken),
+        { credits: 1, free: false },
+        `"${broken}" is not a price, so it is not free`
+      );
+    }
+    // The one value that is deliberately free.
+    assert.deepEqual(promptPriceFromConfig('0'), { credits: 0, free: true });
+
+    // And the real config read reaches the same conclusion, not just the parser.
+    const userId = 'price-default-user';
+    await db()
+      .insert(schema.user)
+      .values({ id: userId, name: 'Default', email: 'default@example.test' });
+    await grant({ userId, credits: 3 });
+    const charge = await chargeAgentPrompt({
+      userId,
+      operationId: 'operation-default-price',
+    });
+    assert.deepEqual(
+      {
+        ok: charge.ok,
+        credits: charge.credits,
+        reserved: charge.reserved,
+        created: charge.created,
+        free: charge.free,
+      },
+      { ok: true, credits: 1, reserved: 1, created: true, free: false }
+    );
+    assert.equal(await getBalance(userId), 2, 'the default price was charged');
+  } finally {
+    console.warn = warn;
+  }
+
+  assert.ok(warnings.length >= 5, 'every bad value warned');
+  assert.ok(
+    warnings.every((line) => line.includes('billing.price_invalid')),
+    warnings.join('\n')
+  );
+});
+
+test('an explicit 0 makes the prompt and its settlement free', async () => {
+  const userId = 'free-run-user';
+  await db()
+    .insert(schema.user)
+    .values({ id: userId, name: 'Free', email: 'free@example.test' });
+  await grant({ userId, credits: 3 });
+  await saveConfigs({ agent_credits_per_prompt: '0' });
+
+  try {
+    const charge = await chargeAgentPrompt({
+      userId,
+      operationId: 'operation-free',
+    });
+    assert.equal(charge.ok, true);
+    assert.equal(charge.free, true, 'an explicit 0 is the free switch');
+    assert.equal(charge.credits, 0);
+    assert.equal(charge.reserved, 0);
+    assert.equal(await getBalance(userId), 3, 'a free prompt takes nothing');
+    assert.equal(
+      (
+        await db()
+          .select()
+          .from(schema.credit)
+          .where(
+            eq(
+              schema.credit.transactionNo,
+              reservationKey(userId, 'operation-free')
+            )
+          )
+      ).length,
+      0,
+      'a free prompt writes no reservation row'
+    );
+
+    // The prompt's decision travels with the settle intent: the DO forwards
+    // `charge.free`, and the route/domain side must agree with it.
+    const intent = {
+      userId,
+      sessionId: 'session-free',
+      operationId: 'operation-free',
+      tokens: 5000,
+      watermark: 5000,
+      reserved: 0,
+      freeRun: charge.free,
+    };
+    const first = await postSettle(intent);
+    assert.equal(first.status, 200);
+    assert.deepEqual(first.body.data, {
+      charged: 0,
+      owed: 0,
+      shortfall: 0,
+    });
+
+    // A replay — even with a different token count — must stay at zero.
+    const replay = await postSettle({
+      ...intent,
+      tokens: 99_000,
+      watermark: 99_000,
+    });
+    assert.equal(replay.status, 200);
+    assert.deepEqual(replay.body.data, {
+      charged: 0,
+      owed: 0,
+      shortfall: 0,
+    });
+
+    assert.equal(await getBalance(userId), 3, 'no credits moved');
+    assert.equal((await shortfallEvents(userId)).length, 0, 'no shortfall');
+    assert.equal(
+      (
+        await db()
+          .select()
+          .from(schema.credit)
+          .where(
+            eq(
+              schema.credit.transactionNo,
+              settleKey(userId, 'session-free', 'operation-free')
+            )
+          )
+      ).length,
+      0,
+      'a free settlement records no row'
+    );
+  } finally {
+    // Later tests in this file exercise the paid path.
+    await saveConfigs({ agent_credits_per_prompt: '1' });
+  }
 });
 
 /** The session object is stubbed; auth, quota, credits and events are real. */

@@ -23,6 +23,23 @@ export function logAgent(event: string, fields: AgentLogFields = {}): void {
   );
 }
 
+/**
+ * Same shape, at warning level, for a configuration that is wrong but survived:
+ * a bad price falls back instead of failing the request, and the operator still
+ * sees that the configuration needs attention.
+ */
+export function logAgentWarn(event: string, fields: AgentLogFields = {}): void {
+  console.warn(
+    JSON.stringify({
+      at: new Date().toISOString(),
+      scope: 'agent',
+      level: 'warn',
+      event,
+      ...fields,
+    })
+  );
+}
+
 /** Same shape, at error level, for failures worth an alert. */
 export function logAgentError(
   event: string,

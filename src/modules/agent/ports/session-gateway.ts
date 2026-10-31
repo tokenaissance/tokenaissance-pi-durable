@@ -78,6 +78,8 @@ export interface SessionGateway {
    * - whenBusy: if agent is already running, queue ('followUp') or join ('steer')
    * - reserved: credits the prompt already took, which settlement subtracts
    *   (optional so a rolling deploy keeps an older object callable)
+   * - freeRun: the prompt was free by configuration, so settlement must never
+   *   charge its tokens (optional for the same rolling-deploy reason)
    */
   submit(input: {
     sessionId: string;
@@ -85,6 +87,7 @@ export interface SessionGateway {
     operationId: string;
     whenBusy?: 'followUp' | 'steer';
     reserved?: number;
+    freeRun?: boolean;
   }): Promise<{ accepted: boolean; operationId: string }>;
 
   /**

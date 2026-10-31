@@ -100,6 +100,30 @@ test('the ledger key names the settlement, not the retry', () => {
   assert.notEqual(settleKey('u1', 's1', 'op-1'), settleKey('u1', 's1', 'op-2'));
 });
 
+test('a free run owes nothing, whatever it spent', () => {
+  // `freeRun` is the prompt's own decision (an explicitly configured `0`), so it
+  // wins over the rate and the token count: a late settlement must agree with
+  // the charge the prompt actually took (nothing).
+  for (const tokens of [0, 1, 1000, 5000, 1_000_000]) {
+    assert.deepEqual(
+      planSettlement({
+        tokens,
+        rate: 3,
+        reserved: 0,
+        balance: 100,
+        freeRun: true,
+      }),
+      { owed: 0, charged: 0, shortfall: 0 },
+      `${tokens} tokens`
+    );
+  }
+  // Without the flag the same input is billed normally.
+  assert.deepEqual(
+    planSettlement({ tokens: 5000, rate: 1, reserved: 0, balance: 100 }),
+    { owed: 5, charged: 5, shortfall: 0 }
+  );
+});
+
 const intent = {
   userId: 'user-1',
   sessionId: 'session-1',
@@ -107,6 +131,7 @@ const intent = {
   tokens: 1001,
   watermark: 1001,
   reserved: 1,
+  freeRun: false,
 };
 
 function bindingThat(reply: () => Promise<Response>) {
