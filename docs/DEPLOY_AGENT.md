@@ -532,13 +532,18 @@ awaits its RPC, so the call hangs. The gateway is entered through
 **The policy.** `ExecEgressGateway` (`src/core/agent-runtime/egress-gateway.ts`) calls
 `assertEgressUrl` (`src/core/agent-runtime/egress.ts`, shared with `fetch_url`): http(s)
 only, no credentials in the URL, and loopback/private/link-local hosts refused in IPv4 and
-IPv6 (including `127.1`, `2130706433`, `[::ffff:127.0.0.1]`). A refused URL gets
-`403` with `egress blocked <url>: <reason>` **as a Response**, never a thrown error: an
-exception raised inside the loaded worker does not survive the RPC back to the parent and
-the tool call is recorded as "history ends before this call completed". Redirects are
-followed by hand (`redirect: 'manual'`) with every `Location` re-validated, the body is
-capped at 1 MiB (`x-egress-truncated: true`), and the call is bounded by a 10 s
-`AbortController`.
+IPv6 (including `127.1`, `2130706433`, `[::ffff:127.0.0.1]`).
+
+> **The check is on the literal host, not on DNS.** A public name that resolves to a private
+> address still passes: `metadata.example.com` pointing at `169.254.169.254` is fetched.
+> Closing that needs a resolver pin or an egress filter at the platform, not a URL test —
+> do not describe this policy as full SSRF protection. A refused URL gets
+> `403` with `egress blocked <url>: <reason>` **as a Response**, never a thrown error: an
+> exception raised inside the loaded worker does not survive the RPC back to the parent and
+> the tool call is recorded as "history ends before this call completed". Redirects are
+> followed by hand (`redirect: 'manual'`) with every `Location` re-validated, the body is
+> capped at 1 MiB (`x-egress-truncated: true`), and the call is bounded by a 10 s
+> `AbortController`.
 
 > **Do not use `AbortSignal.timeout()` in the gateway.** Its timer does not fire while the
 > entrypoint is the loaded worker's `globalOutbound`; the fetch then never settles and the
