@@ -173,18 +173,24 @@ CHANGELOG 与图上都已经写了"会删前缀"。现在改顺序或去掉某�
 AgentSession DO（沙箱外）                    Sandbox DO → Container（沙箱内）
 ├─ pi 循环 / 工具调度                        ├─ /workspace/（一会话一容器，无子目录）
 ├─ 模型调用（AI binding → gateway）           ├─ bash（exec / execStream）
-├─ 转写（pi_* 表，DO 自带 SQLite）            ├─ read / write / edit（Files API）
+├─ 转写（pi_* 表，DO 自带 SQLite）            ├─ read / write / edit（Files API；未标记账号）
 ├─ SSE 编码（watch）                          └─ 出网（curl / npm install）
 └─ 工具执行 ─── RPC ───────────────────────→
    └─ fetch_url（BROWSER binding，不经容器）
+
+ConversationWorkspace DO（沙箱外，phase 1）
+└─ ws:<userId>:<conversationId> · SQLite
+   文件工具（标记账号）──RPC──→ read / ls / find / grep / write / edit / delete
+   bash 仍走容器；/files 仍读容器
 ```
 
-| 组件                            | 位置       | 依据                                                                            |
-| ------------------------------- | ---------- | ------------------------------------------------------------------------------- |
-| pi harness、模型调用、SSE、转写 | **沙箱外** | `src/core/agent-runtime/agent-session.ts:45`、`watch()`                         |
-| `bash` / `read`/`write`/`edit`  | **沙箱内** | `sandbox-env.ts` 的 `ContainerExecutionEnv`；`sandbox.ts` 的 `Files(container)` |
-| `fetch_url`                     | **沙箱外** | 在 `AgentSession` 构造函数里注册，直接调 `BROWSER` binding                      |
-| 积分结算                        | **沙箱外** | `settleRun()` → `SELF` service binding → `/api/agent/settle`                    |
+| 组件                                                                   | 位置       | 依据                                                                            |
+| ---------------------------------------------------------------------- | ---------- | ------------------------------------------------------------------------------- |
+| pi harness、模型调用、SSE、转写                                        | **沙箱外** | `src/core/agent-runtime/agent-session.ts:45`、`watch()`                         |
+| `bash`（所有账号）/ `read`/`write`/`edit`（未标记账号）                | **沙箱内** | `sandbox-env.ts` 的 `ContainerExecutionEnv`；`sandbox.ts` 的 `Files(container)` |
+| `read`/`ls`/`find`/`grep`/`write`/`edit`/`delete`（标记账号，phase 1） | **沙箱外** | `workspace-tools.ts` 的 `createPiTools()`；`ConversationWorkspace` 的 SQLite    |
+| `fetch_url`                                                            | **沙箱外** | 在 `AgentSession` 构造函数里注册，直接调 `BROWSER` binding                      |
+| 积分结算                                                               | **沙箱外** | `settleRun()` → `SELF` service binding → `/api/agent/settle`                    |
 
 **`exec` 已注册，但默认关闭。** 工具在 `tools/exec.ts`（`createExecTool`），由 `AgentSession.submit` 按请求路径的判定安装或移除；判定在 `server/agent/exec-gate.ts`，要求 `agent_exec_enabled` 打开且调用者在 `agent_exec_allowlist`（空 allowlist = 谁都不给，读配置失败按 `false`）。代码跑在独立加载的 Worker（`exec-worker.ts`：`LOADER` 绑定、env 只给 `CTX`、`globalOutbound` 来自 `EGRESS`），不碰会话容器；部署侧说明见 `docs/DEPLOY_AGENT.md` §3d。
 
@@ -300,6 +306,25 @@ export interface SettlePort {
 `SessionGateway` 虽是单实现，但它是**进程内 RPC 边界**的抽象（可单测、可替换），保留。工具执行**没有**自己的 Port：pi 已经定义了 `ExecutionEnv`（`FileSystem & Shell`），容器实现是 `sandbox-env.ts` 的 `ContainerExecutionEnv`，经 `HarnessOptions.env` 注入——再造一个 `ToolRuntime` 只会是重复抽象（`ports/index.ts` 顶部注释）。
 
 `SettlePort.post` 的失败分两种：`retryable: true`（传输、5xx、408/429）由 drainer 退避重试，24 小时后放弃并记 `agent_settle_surrendered`；`retryable: false`（其它 4xx）是终局，第一次就丢弃并记 `agent_settle_refused`。运维侧的重试节奏见 `docs/DEPLOY_AGENT.md` §3b-2。
+
+### 5.1 对象地图：`ConversationWorkspace`
+
+`ConversationWorkspace` 不是第三个 Port，而是 `WORKSPACE` 绑定后面的 DO；工具经
+`__getWorkspaceStub()` 访问它自己的 SQLite 文件系统，不经过容器。
+
+| 对象                    | 地址                                                    | 粒度       | 说明                                    |
+| ----------------------- | ------------------------------------------------------- | ---------- | --------------------------------------- |
+| `AgentSession`          | `env.SESSION.getByName(userId)`                         | 每用户一个 | pi 转写、SSE、结算、工具调度            |
+| `Sandbox`               | `env.SANDBOX.getByName(<userId>:<conversationId>)`      | 每会话一个 | 持有容器与容器盘 `/workspace`           |
+| `ConversationWorkspace` | `env.WORKSPACE.getByName(ws:<userId>:<conversationId>)` | 每会话一个 | `@cloudflare/computer` 的 SQLite 工作区 |
+
+**一个会话一个客户端**：`WorkspaceToolbox` 按 owner 会话缓存
+`LazyWorkspaceClient`（子 agent 解析到父会话），第一次工具调用时拨号，拆除时
+`dispose()`（淘汰则随 isolate 丢弃）；不能每次调用新建，RPC 层不会自动回收远端 stub。phase 1 只有文件工具
+（`read` / `ls` / `find` / `grep` / `write` / `edit` / `delete`；`edit` 是唯一
+replay-unsafe 的）走这个对象，`bash` 仍在容器；**`/files` 在 phase 1 仍读容器**，不读
+SQLite——只有 `bash` 写过的文件会出现在那里，一个只由文件工具写的路径要等
+`workspace-bridge` 镜像或 `settleWhenDone` 的 export 才进 R2。
 
 ---
 

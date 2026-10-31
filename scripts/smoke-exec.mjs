@@ -59,7 +59,7 @@ Checks: exec returns {"output":2}; an egress fetch of https://example.com is
 200; http://169.254.169.254/ is blocked; while(true){} is killed inside twice the
 CPU budget; the session answers afterwards; a subagent's details.childId is
 reported and its sub.txt reads back through the parent. Requires
-/api/health bindings.egress === true.
+/api/health bindings.egress === true and bindings.workspace === true.
 `;
 }
 
@@ -374,6 +374,15 @@ async function main() {
     'health reports the egress binding',
     health.data?.bindings?.egress === true,
     `bindings.egress=${JSON.stringify(health.data?.bindings?.egress)}`,
+    Date.now() - started
+  );
+  // A deploy can drop the workspace binding while every other check stays
+  // green; the Computer flag then degrades to the container tools instead of
+  // throwing, which is exactly the failure a smoke test has to name.
+  assert(
+    'health reports the workspace binding',
+    health.data?.bindings?.workspace === true,
+    `bindings.workspace=${JSON.stringify(health.data?.bindings?.workspace)}`,
     Date.now() - started
   );
   console.log(`# version  ${version}`);

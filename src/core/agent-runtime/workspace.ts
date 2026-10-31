@@ -29,6 +29,20 @@ export interface WorkspaceStats {
   files: number;
 }
 
+/**
+ * Whether an error means the object has no workspace tables at all.
+ *
+ * `dispose()` wipes the object's storage, so a later call against the same
+ * instance (or a brand-new object that has never been written through) answers
+ * SQLite's "no such table". That is the one failure that means "nothing is
+ * stored"; any other error is an object that could not be reached, which its
+ * caller must not read as "empty".
+ */
+export function isFreshWorkspaceError(error: unknown): boolean {
+  const message = error instanceof Error ? error.message : String(error);
+  return /no such table/i.test(message);
+}
+
 export class ConversationWorkspace extends DurableObject<Env> {
   readonly workspace = new Workspace({ storage: this.ctx.storage });
 
@@ -50,7 +64,16 @@ export class ConversationWorkspace extends DurableObject<Env> {
    * exact; each path is stat'ed for its size.
    */
   async stats(): Promise<WorkspaceStats> {
-    const files = await this.workspace.fs.ls(WORKSPACE_ROOT);
+    let files: string[];
+    try {
+      files = await this.workspace.fs.ls(WORKSPACE_ROOT);
+    } catch (error) {
+      // An object whose storage was wiped (`dispose()`) has no `Workspace`
+      // tables left to list: zero files is the truth, and it is what the purge
+      // proof has to read after the erase. Every other failure is real.
+      if (isFreshWorkspaceError(error)) return { bytes: 0, files: 0 };
+      throw error;
+    }
     let bytes = 0;
     for (const path of files) {
       bytes += (await this.workspace.fs.stat(path)).size;

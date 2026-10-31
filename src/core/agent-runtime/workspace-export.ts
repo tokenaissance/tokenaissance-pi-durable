@@ -19,6 +19,8 @@
  *
  *   workspaces/<name>/manifest.json   the rewritten union
  *   workspaces/<name>/<path>          bodies of the added entries only
+ *   workspaces/<name>/exported.json   proof of the last pass (skipped included)
+ *   workspaces/exported.json          last complete pass, for `/api/health`
  *
  * `savedAt` is kept when a manifest exists: it stamps the container walk that
  * produced those entries, and re-stamping a union that was not fully re-uploaded
@@ -66,6 +68,7 @@ export interface ExportStorage {
 export type ExportReason =
   | 'exported'
   | 'nothing-to-add'
+  | 'partial'
   | 'no-binding'
   | 'collect-failed'
   | 'manifest-unreadable';
@@ -80,6 +83,42 @@ export interface ExportResult {
   /** Entries in the manifest after the pass. */
   manifestFiles: number;
   reason: ExportReason;
+}
+
+/**
+ * The proof one pass leaves beside the conversation's manifest.
+ *
+ * Written for every pass that actually walked the workspace — a partial pass is
+ * exactly the state an operator needs to see — and it names what it could not
+ * copy. `complete` is true only when nothing was skipped; the durable
+ * `exported:<name>` marker is stamped under the same condition.
+ */
+export interface ExportProof {
+  /** ISO time of the pass. */
+  at: string;
+  /** Workspace-only entries this pass added to the backup. */
+  files: number;
+  /** Entries in the manifest after the pass. */
+  manifestFiles: number;
+  /** Paths this pass could not copy, with the reason. */
+  skipped: string[];
+  /** True only when the pass copied every entry it walked. */
+  complete: boolean;
+}
+
+/**
+ * The one durable summary `/api/health` reads, holding the last *complete* pass.
+ *
+ * It deliberately carries no conversation or user id: the health endpoint is
+ * public, an erased account must leave nothing here naming it, and the
+ * per-conversation proof is `workspaces/<name>/exported.json` for operators
+ * with bucket access.
+ */
+export const EXPORT_SUMMARY_KEY = 'workspaces/exported.json';
+
+/** The operator-readable proof for one conversation: `workspaces/<name>/exported.json`. */
+export function exportedProofKey(name: string): string {
+  return `workspaces/${name}/exported.json`;
 }
 
 export interface ExportOptions {
@@ -213,12 +252,13 @@ export async function exportWorkspace(
     bytes += file.size;
   }
 
+  const at = options.now ?? Date.now;
+  const passedAt = at();
   if (added.length > 0) {
-    const at = options.now ?? Date.now;
     const manifest: BackupManifest = {
       version: 1,
       // Keep the container walk's stamp when there is one; see the module note.
-      savedAt: existing?.savedAt ?? new Date(at()).toISOString(),
+      savedAt: existing?.savedAt ?? new Date(passedAt).toISOString(),
       files: [...(existing?.files ?? []), ...added],
     };
     // Last, like `syncUp`: a manifest naming a body that was never written
@@ -226,16 +266,43 @@ export async function exportWorkspace(
     await bucket.put(manifestKey(name), JSON.stringify(manifest));
   }
 
-  // The rollback check reads this: an `exported:` newer than the last run says
-  // the union in R2 is current. Written even when nothing was added, because
-  // "the pass ran and found nothing new" is the fact being asserted.
-  await options.storage?.put(exportedKey(name), (options.now ?? Date.now)());
+  const complete = skipped.length === 0;
+  const manifestFilesAfter = manifestFiles + added.length;
+
+  // The operator-readable half of the proof: an object beside the manifest, so
+  // "did this conversation's rollback copy run, when, and what did it miss" is
+  // answerable from the bucket alone. It is written even when the pass was
+  // partial — that is the case worth reading.
+  const proof: ExportProof = {
+    at: new Date(passedAt).toISOString(),
+    files: added.length,
+    manifestFiles: manifestFilesAfter,
+    skipped,
+    complete,
+  };
+  await bucket.put(exportedProofKey(name), JSON.stringify(proof));
+
+  if (complete) {
+    // The rollback check reads this: an `exported:` newer than the last run
+    // says the union in R2 is current. Stamped only when nothing was skipped —
+    // "the pass ran and found nothing new" is still a complete pass, while a
+    // partial one must stay owed so the caller retries it.
+    await options.storage?.put(exportedKey(name), passedAt);
+    await bucket.put(
+      EXPORT_SUMMARY_KEY,
+      JSON.stringify({ at: proof.at, files: added.length, skipped: 0 })
+    );
+  }
 
   return {
     files: added.length,
     bytes,
     skipped,
-    manifestFiles: manifestFiles + added.length,
-    reason: added.length > 0 ? 'exported' : 'nothing-to-add',
+    manifestFiles: manifestFilesAfter,
+    reason: !complete
+      ? 'partial'
+      : added.length > 0
+        ? 'exported'
+        : 'nothing-to-add',
   };
 }

@@ -4,18 +4,20 @@ What this deployment stores, what grows, what bounds it, and what is still owed.
 
 ## Where the data lives
 
-| Store                                    | Contents                                                                                         | Grows with                                  |
-| ---------------------------------------- | ------------------------------------------------------------------------------------------------ | ------------------------------------------- |
-| D1 `pi-durable-db`                       | users, sessions, accounts, config, credits, orders, audit `user_event`                           | users, purchases, events                    |
-| Durable Object `AgentSession` (per user) | pi's nine `pi_*` tables: conversations, entries, documents, revisions, submissions, tasks, usage | **conversations × turns**, tool output size |
-| Durable Object key-value                 | `created:<id>`, `deleted:<id>`, `purge-pending:<id>`, `usage:<id>`                               | conversations (bytes each)                  |
-| Cloudflare Logs                          | request metadata + agent JSON lines (`scope=agent`)                                              | requests, retention set by the plan         |
-| Container `/workspace`                   | files the tools wrote                                                                            | tool use, until the container is recycled   |
-| R2 `tokenaissance-workspaces`            | the same files, copied out after each run and back before the next one                           | conversations × workspace, 50 MB per one    |
+| Store                                                     | Contents                                                                                         | Grows with                                  |
+| --------------------------------------------------------- | ------------------------------------------------------------------------------------------------ | ------------------------------------------- |
+| D1 `pi-durable-db`                                        | users, sessions, accounts, config, credits, orders, audit `user_event`                           | users, purchases, events                    |
+| Durable Object `AgentSession` (per user)                  | pi's nine `pi_*` tables: conversations, entries, documents, revisions, submissions, tasks, usage | **conversations × turns**, tool output size |
+| Durable Object `ConversationWorkspace` (per conversation) | phase-1 file tools' files, in that object's own SQLite under `/workspace`                        | tool use, sharing the DO's ~10 GB           |
+| Durable Object key-value                                  | `created:<id>`, `deleted:<id>`, `purge-pending:<id>`, `usage:<id>`                               | conversations (bytes each)                  |
+| Cloudflare Logs                                           | request metadata + agent JSON lines (`scope=agent`)                                              | requests, retention set by the plan         |
+| Container `/workspace`                                    | files the tools wrote                                                                            | tool use, until the container is recycled   |
+| R2 `tokenaissance-workspaces`                             | the same files, copied out after each run and back before the next one                           | conversations × workspace, 50 MB per one    |
 
 The agent is the only unbounded one that matters: pi's tables keep every entry and
-every tool output. The workspace is bounded twice over — 50 MB per conversation in R2,
-and gone from the container's disk the moment the container is recycled.
+every tool output. The workspace is bounded: 50 MB per conversation in R2, gone from the
+container's disk when the container is recycled, and the phase-1 SQLite workspace refuses
+a submit past **1 GiB** per conversation (it shares the Durable Object's ~10 GB).
 
 ## What bounds it today
 
@@ -49,12 +51,21 @@ object, and a submit answers 410.
 **The account: erased.** `DELETE /api/account` is the path that actually removes
 things, and it runs in this order:
 
-1. the agent object (`AgentSession.purge`) deletes every conversation's R2 prefix
-   and then clears its own storage — pi's nine tables, the
+1. the agent object (`AgentSession.purge`) first disposes every conversation's
+   `ConversationWorkspace` (`ws:<userId>:<conversationId>`); `ConversationWorkspace.dispose()`
+   closes the `Workspace` and calls `deleteAll()` on that object's **own** storage. Only
+   then does it delete every conversation's R2 prefix, dispose the container, and clear
+   its own storage — pi's nine tables, the
    `created:`/`deleted:`/`purge-pending:`/`usage:` keys, all of it. It refuses while
-   a conversation is running.
+   a conversation is running. A failed workspace dispose aborts the purge **before** its
+   own `deleteAll()`, because after that wipe no id survives to reach the workspace
+   object; the ids are still there, so the account deletion can be retried.
 2. the database rows that name the user are deleted (`src/modules/account/service.ts`),
    the `user` row last.
+
+The same dispose runs first when one conversation is removed: a failure leaves the
+`deleted:<id>` tombstone and `purge-pending:<id>` intent on disk, and `onStart` retries
+the teardown.
 
 The order is the point: the R2 prefixes are named from conversation ids that only
 the object knows, so wiping the database first would leave the files behind with

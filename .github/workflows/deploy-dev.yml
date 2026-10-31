@@ -138,7 +138,7 @@ jobs:
           printf '%s' "$health" | grep -q '"ok":true' \
             || { echo "::error::dev health is not ok"; exit 1; }
           # A deploy can succeed while losing a binding; ask the Worker, not the CLI.
-          for key in database sessions sandbox ai browser backups settle egress; do
+          for key in database sessions sandbox ai browser backups settle egress workspace; do
             printf '%s' "$health" | grep -q "\"$key\":true" \
               || { echo "::error::binding $key is missing after deploy"; exit 1; }
           done

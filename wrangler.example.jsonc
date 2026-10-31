@@ -54,6 +54,15 @@
       "migrations_dir": "drizzle",
     },
   ],
+  // The Worker itself, bound as a service: settlement calls back over SELF and
+  // the loaded exec worker reaches the network only through EGRESS.
+  "services": [
+    { "binding": "SELF", "service": "tokenaissance-pi-durable" },
+    { "binding": "EGRESS", "service": "tokenaissance-pi-durable" },
+  ],
+  // Worker Loader: the isolated runtime the `exec` tool loads code into.
+  "worker_loaders": [{ "binding": "LOADER" }],
+
   // ── Postgres via Hyperdrive (instead of D1) ────────────────────────────────
   // 1. npx wrangler hyperdrive create <name> --connection-string="postgres://..." (your direct PG url)
   // 2. Set vars.DATABASE_PROVIDER to "postgresql" and remove the d1_databases block
@@ -82,6 +91,10 @@
         "name": "SANDBOX",
         "class_name": "Sandbox",
       },
+      {
+        "name": "WORKSPACE",
+        "class_name": "ConversationWorkspace",
+      },
     ],
   },
 
@@ -107,11 +120,17 @@
   ],
 
   // ── Migrations ─────────────────────────────────────────────────────────
-  // First deployment: both AgentSession and Sandbox DOs get SQLite storage
+  // v1 creates the session and sandbox storage; v2 adds the per-conversation
+  // SQLite file store behind WORKSPACE. Keep v1: dropping it makes Wrangler
+  // treat the existing classes as new and refuse the deploy.
   "migrations": [
     {
       "tag": "v1",
       "new_sqlite_classes": ["AgentSession", "Sandbox"],
+    },
+    {
+      "tag": "v2",
+      "new_sqlite_classes": ["ConversationWorkspace"],
     },
   ],
 }

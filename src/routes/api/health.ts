@@ -1,9 +1,52 @@
 import { createFileRoute } from '@tanstack/react-router';
 
 import type { Env } from '@/core/agent-runtime/env';
+import { EXPORT_SUMMARY_KEY } from '@/core/agent-runtime/workspace-export';
 
 function workerEnv(): Env | undefined {
   return (globalThis as { __CF_ENV__?: Env }).__CF_ENV__;
+}
+
+/**
+ * How long one isolate trusts the R2 export summary.
+ *
+ * The summary is written by every complete workspace export and is a single
+ * small object, so this is one `get` per isolate per minute at worst — never a
+ * per-conversation read, and not a read per request in the steady state. The
+ * per-conversation proof (`workspaces/<name>/exported.json`) stays in the bucket
+ * for an operator who has to answer "did *this* conversation export".
+ */
+const EXPORT_SUMMARY_TTL_MS = 60_000;
+
+let exportSummary: { at: string | null; readAt: number } | undefined;
+
+/**
+ * The time of the last complete workspace export, or null when none is known.
+ *
+ * Never throws: a missing bucket binding, an unreachable R2 or an unreadable
+ * object reports "unknown" rather than making liveness fail.
+ */
+async function lastWorkspaceExport(
+  env: Env | undefined
+): Promise<string | null> {
+  const bucket = env?.BACKUPS;
+  if (!bucket) return null;
+  const cached = exportSummary;
+  if (cached && Date.now() - cached.readAt < EXPORT_SUMMARY_TTL_MS) {
+    return cached.at;
+  }
+  let at: string | null = null;
+  try {
+    const object = await bucket.get(EXPORT_SUMMARY_KEY);
+    if (object) {
+      const parsed = JSON.parse(await object.text()) as { at?: unknown };
+      if (typeof parsed.at === 'string') at = parsed.at;
+    }
+  } catch {
+    // Liveness is not the place to report an R2 fault.
+  }
+  exportSummary = { at, readAt: Date.now() };
+  return at;
 }
 
 /**
@@ -43,6 +86,11 @@ async function GET() {
         // degrades to today's tools instead of throwing (logged once).
         workspace: Boolean(env?.WORKSPACE),
       },
+      // The last complete rollback export known to this Worker, from the durable
+      // summary key the export pass writes (`workspaces/exported.json`). It is
+      // proof the SQLite workspace side of the backup actually ran; a null here
+      // with `workspace: true` means no complete export has been recorded.
+      workspace_exported_at: await lastWorkspaceExport(env),
       agent: {
         provider: env?.AI_PROVIDER ?? 'rest',
         gateway: Boolean(env?.CLOUDFLARE_GATEWAY_ID),

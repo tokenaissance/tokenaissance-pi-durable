@@ -14,15 +14,47 @@
 // with CI values; here the real one is used, because overwriting a working file to
 // prove a build is a worse trade.
 import { spawnSync } from 'node:child_process';
+import { existsSync } from 'node:fs';
+
+import { assertConfigFile } from './check-config.mjs';
 
 const argv = new Set(process.argv.slice(2));
 const containers = argv.has('--containers');
 const skipInstall = argv.has('--skip-install');
 
+/**
+ * The deploy configs describe the Worker's shape, not one environment: both
+ * need the WORKSPACE binding and the v2 migration. A fresh clone has neither
+ * file until it copies a template, so an absent one is a skip, not a failure.
+ */
+function checkConfigs() {
+  const present = ['wrangler.jsonc', 'wrangler.dev.jsonc'].filter((path) => {
+    if (existsSync(path)) return true;
+    console.log(`SKIP ${path} (not present)`);
+    return false;
+  });
+  if (!present.length) {
+    console.log('SKIP no deploy config in this clone');
+    return true;
+  }
+  let ok = true;
+  for (const path of present) {
+    try {
+      assertConfigFile(path);
+      console.log(`OK   ${path}: SESSION/SANDBOX/WORKSPACE, migrations v1+v2`);
+    } catch (error) {
+      console.error(`FAIL ${error.message}`);
+      ok = false;
+    }
+  }
+  return ok;
+}
+
 const steps = [
   ...(skipInstall
     ? []
     : [['install', 'pnpm', ['install', '--frozen-lockfile']]]),
+  ['config', checkConfigs],
   ['money path tests', 'pnpm', ['test:money']],
   ['build', 'pnpm', ['cf:build']],
   ['types', 'npx', ['tsc', '--noEmit', '-p', 'tsconfig.json']],
@@ -38,10 +70,13 @@ const fail = [];
 for (const [name, cmd, args] of steps) {
   process.stdout.write(`\n=== ${name} ===\n`);
   const started = Date.now();
-  const result = spawnSync(cmd, args, {
-    stdio: 'inherit',
-    shell: process.platform === 'win32',
-  });
+  const result =
+    typeof cmd === 'function'
+      ? { status: cmd() ? 0 : 1 }
+      : spawnSync(cmd, args, {
+          stdio: 'inherit',
+          shell: process.platform === 'win32',
+        });
   const seconds = ((Date.now() - started) / 1000).toFixed(0);
   if (result.status === 0) {
     console.log(`PASS ${name} (${seconds}s)`);

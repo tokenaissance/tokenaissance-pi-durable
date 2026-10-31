@@ -7,12 +7,14 @@
 // red; the real Durable Objects are `workspace.test.ts`'s job.
 import { describe, expect, it } from 'vitest';
 
+import type { SandboxStub } from '@/core/agent-runtime/sandbox-env';
 import {
   WorkspaceBridge,
   type BridgeContainerFs,
   type BridgeLog,
   type BridgeWorkspaceFs,
 } from '@/core/agent-runtime/workspace-bridge';
+import { sandboxContainerFs } from '@/core/agent-runtime/workspace-tools';
 
 const encoder = new TextEncoder();
 const decoder = new TextDecoder();
@@ -219,5 +221,56 @@ describe('WorkspaceBridge', () => {
     );
     // A broken workspace must not be papered over with a container copy.
     expect(stub.containerCalls).toEqual([]);
+  });
+
+  it('uses the Sandbox stub, not a second client, as the container port', async () => {
+    const stub = recording();
+    // Shaped like the Sandbox RPC: every call carries the session id, which is
+    // the one the container's `/workspace` belongs to.
+    const calls: string[] = [];
+    const files = new Map<string, Uint8Array>();
+    const sandbox = {
+      readFile: async (sessionId: string, path: string) => {
+        calls.push(`readFile:${sessionId}:${path}`);
+        const body = files.get(path);
+        if (!body) throw enoent(path);
+        return { body, size: body.byteLength };
+      },
+      writeFile: async (
+        sessionId: string,
+        path: string,
+        content: string | Uint8Array
+      ) => {
+        calls.push(`writeFile:${sessionId}:${path}`);
+        files.set(
+          path,
+          typeof content === 'string' ? encoder.encode(content) : content
+        );
+      },
+      remove: async (sessionId: string, path: string) => {
+        calls.push(`remove:${sessionId}:${path}`);
+        files.delete(path);
+      },
+    };
+
+    const bridge = new WorkspaceBridge({
+      workspace: stub.workspace,
+      container: sandboxContainerFs(
+        sandbox as unknown as SandboxStub,
+        'user-1:7'
+      ),
+    });
+
+    await bridge.write('/workspace/tool.txt', 'from tool');
+    await bridge.delete('/workspace/tool.txt');
+    files.set('/workspace/bash.txt', encoder.encode('from bash'));
+    expect(await bridge.readText('/workspace/bash.txt')).toBe('from bash');
+
+    // One RPC per mutation/miss, always against the conversation's Sandbox.
+    expect(calls).toEqual([
+      'writeFile:user-1:7:/workspace/tool.txt',
+      'remove:user-1:7:/workspace/tool.txt',
+      'readFile:user-1:7:/workspace/bash.txt',
+    ]);
   });
 });
