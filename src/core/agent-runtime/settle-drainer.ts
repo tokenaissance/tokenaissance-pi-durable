@@ -11,15 +11,21 @@
  * happened, and a charge no one can deliver must be visible to an operator
  * rather than retried forever.
  *
- * The two closures are supplied by the composition root because the runtime
+ * The closures are supplied by the composition root because the runtime
  * owns the intent format:
  * - `flush(operationId)` posts the stored intent, resolving true only on 2xx.
  * - `list()` returns the ids of intents still on disk.
  * - `drop(operationId)` deletes a surrendered intent.
+ * - `recoverPending()` (optional) turns a durable "run ended, not yet priced"
+ *   marker into an intent. It exists because `submit` hands settlement to
+ *   `waitUntil`, so an eviction between `run_end` and the intent write used to
+ *   lose the charge; the runtime owns the marker format, the drainer only knows
+ *   to call it before listing.
  *
  * onStart re-queues every surviving intent instead of posting inline: startup
  * holds `blockConcurrencyWhile` and resets the object after 30 seconds, so a
- * slow network call there would take the whole object down.
+ * slow network call there would take the whole object down. `recoverPending` is
+ * held to the same rule: it may read local state and write intents, never POST.
  */
 
 import { logAgent } from '@/server/agent/telemetry';
@@ -36,6 +42,12 @@ export interface SettleDrainerPorts {
   list(): Promise<string[]>;
   /** Remove a surrendered intent so startup recovery cannot retry it past the deadline. */
   drop(operationId: string): Promise<void>;
+  /**
+   * Optional startup repair for an operation whose run ended but whose intent
+   * never landed (the isolate was evicted first). Writes the missing intent and
+   * nothing else: this runs under `blockConcurrencyWhile`, so no network calls.
+   */
+  recoverPending?(): Promise<void>;
 }
 
 const INITIAL_DELAY_MS = 60_000;
@@ -62,6 +74,12 @@ export class SettleDrainer extends LifecycleCapability {
 
   /** Recover intents that were on disk when the object last stopped. */
   async onStart(): Promise<void> {
+    // Before listing: a marker whose run ended but whose intent never landed
+    // becomes an intent here, so the loop below schedules it like any other.
+    // A failure must not block the intents that are already on disk.
+    if (this.ports.recoverPending) {
+      await this.ports.recoverPending().catch(() => {});
+    }
     for (const operationId of await this.ports.list().catch(() => [])) {
       const state = await this.state(operationId);
       await this.schedule(operationId, state ?? this.fresh(), 0);

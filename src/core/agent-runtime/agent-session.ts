@@ -56,6 +56,19 @@ import { createFetchUrlTool } from './tools/fetch-url';
 import { createReadImageTool } from './tools/read-image';
 import { isWorkspaceFull, WorkspaceFullError } from './workspace-backup';
 
+/**
+ * The durable half of "this run has not been priced yet".
+ *
+ * `submit` writes it before the run's settlement is handed to `waitUntil`, so an
+ * eviction between `run_end` and the intent write leaves something startup can
+ * find. It carries the inputs the lost `settleWhenDone` needed, because after an
+ * eviction nothing else remembers them.
+ */
+interface SettlePending {
+  sessionId: string;
+  reserved: number;
+}
+
 export class AgentSession extends DurableObject<Env> {
   readonly harness: PiHarness;
 
@@ -147,6 +160,7 @@ export class AgentSession extends DurableObject<Env> {
       flush: (operationId) => this.flushSettleIntent(operationId),
       list: () => this.listSettleIntents(),
       drop: (operationId) => this.dropSettleIntent(operationId),
+      recoverPending: () => this.reconcileSettlePending(),
     });
 
     // `install` owns fetch/alarm/WebSocket dispatch for this object, which is
@@ -398,8 +412,43 @@ export class AgentSession extends DurableObject<Env> {
   }
 
   async fork(fromId: string): Promise<{ id: string }> {
-    const session = await this.harness.sessions.fork(fromId);
-    return { id: session.id };
+    return this.withConversation(fromId, async () => {
+      const session = await this.harness.sessions.fork(fromId);
+      // A fork starts with the parent's entries, so its token total starts at the
+      // parent's. Seeding the watermark at that total is what keeps the first
+      // settlement from billing history the parent already paid for — and, with no
+      // `settled:` at all, from billing the entire copied transcript. The parent's
+      // own unsettled delta stays the parent's to settle.
+      await this.ctx.storage.put(
+        `settled:${session.id}`,
+        await this.inheritedTokens(session.id, fromId)
+      );
+      return { id: session.id };
+    });
+  }
+
+  /**
+   * The baseline a fresh fork starts from: the tokens it inherited.
+   *
+   * The fork's own transcript is authoritative. If it cannot be read, the parent's
+   * settled watermark is the fallback: it can under-seed (the parent's last run is
+   * then billed inside the fork) but it can never bill the whole copied history.
+   */
+  private async inheritedTokens(
+    sessionId: string,
+    parentId: string
+  ): Promise<number> {
+    try {
+      const records = await this.harness.messages({ session: sessionId });
+      return usageOfEntries(records.map(toTranscriptEntry)).totalTokens;
+    } catch (error) {
+      logAgent('session.fork_baseline_failed', {
+        sessionId,
+        parentId,
+        reason: error instanceof Error ? error.message : String(error),
+      });
+      return (await this.ctx.storage.get<number>(`settled:${parentId}`)) ?? 0;
+    }
   }
 
   /**
@@ -489,17 +538,22 @@ export class AgentSession extends DurableObject<Env> {
         operationId: input.operationId,
         whenBusy: input.whenBusy,
       });
+      const reserved = Math.max(0, input.reserved ?? 0);
+      // Durable *before* the settlement is left to `waitUntil`: an eviction between
+      // `run_end` and the intent write used to take the charge with the isolate.
+      // `settleIfOwed` deletes this once the intent exists; startup recovery prices
+      // whatever marker is left without one.
+      await this.ctx.storage.put(`settle-pending:${receipt.operationId}`, {
+        sessionId: input.sessionId,
+        reserved,
+      } satisfies SettlePending);
       // Settle when *this run* ends, not when a spectator happens to be watching:
       // the earlier hook lived in `watch()`, so a prompt submitted through the API
       // (or with the tab closed) was never charged.
       (
         this.ctx as unknown as { waitUntil(p: Promise<unknown>): void }
       ).waitUntil(
-        this.settleWhenDone(
-          input.sessionId,
-          receipt.operationId,
-          input.reserved ?? 0
-        )
+        this.settleWhenDone(input.sessionId, receipt.operationId, reserved)
       );
       return { accepted: receipt.accepted, operationId: receipt.operationId };
     });
@@ -543,7 +597,20 @@ export class AgentSession extends DurableObject<Env> {
   }
 
   async reset(sessionId: string, handoff?: string): Promise<void> {
-    await this.harness.session(sessionId).reset(handoff);
+    // Serialized with settlement: the transcript is about to shrink, and a
+    // settlement that read the old total while this ran would either price the
+    // wrong range or leave a watermark above every future total.
+    return this.withConversation(sessionId, async () => {
+      await this.harness.session(sessionId).reset(handoff);
+      // Rebase the watermark on what the transcript holds now. The old total
+      // describes history that no longer exists, and keeping it made every run
+      // until the conversation caught back up free.
+      const records = await this.harness.messages({ session: sessionId });
+      await this.ctx.storage.put(
+        `settled:${sessionId}`,
+        usageOfEntries(records.map(toTranscriptEntry)).totalTokens
+      );
+    });
   }
 
   async setModel(
@@ -570,98 +637,194 @@ export class AgentSession extends DurableObject<Env> {
    * `wait()` resolves when the current turn finishes, which is exactly when the
    * assistant entry carrying usage is committed. No stream subscription is
    * involved, so this works for an API client and for a closed tab.
+   *
+   * `recovering` is the startup path: the operation is no longer pending, the
+   * isolate that ran it is gone, and `Lifecycle.onStart` holds
+   * `blockConcurrencyWhile`, so there is nothing to wait for, no immediate POST,
+   * and no container left to back up. The intent it writes is picked up by the
+   * drainer's own startup pass.
    */
   private async settleWhenDone(
     sessionId: string,
     operationId: string,
-    reserved: number
+    reserved: number,
+    options: { recovering?: boolean } = {}
   ): Promise<void> {
-    try {
-      await this.harness.session(sessionId).wait(operationId);
-    } catch {
-      // A failed run still spent tokens; settle on what the transcript shows.
+    if (!options.recovering) {
+      try {
+        await this.harness.session(sessionId).wait(operationId);
+      } catch {
+        // A failed run still spent tokens; settle on what the transcript shows.
+      }
     }
 
-    const records = await this.harness.messages({ session: sessionId });
-    const total = usageOfEntries(records.map(toTranscriptEntry)).totalTokens;
-    const watermarkKey = `settled:${sessionId}`;
-    const settled = (await this.ctx.storage.get<number>(watermarkKey)) ?? 0;
-    const delta = total - settled;
-    if (delta > 0) {
-      const intent: SettleIntent = {
-        userId: this.userId,
-        sessionId,
-        operationId,
-        tokens: delta,
-        watermark: total,
-        reserved: Math.max(0, reserved),
-      };
-      // One write: the intent and the watermark advance together, so a crash
-      // leaves the charge pending — never missing, and never scheduled twice.
-      // The watermark is the conversation's total, so a replay finds a zero
-      // delta even after the intent is delivered. The runtime's multi-key
-      // `put` is atomic; the local runtime shim only declares the single-key
-      // overload (like `deleteAll`/`waitUntil` above).
-      await (
-        this.ctx.storage as unknown as {
-          put(entries: Record<string, SettleIntent | number>): Promise<void>;
-        }
-      ).put({
-        [`settle-intent:${operationId}`]: intent,
-        [watermarkKey]: total,
-      });
-      // The drainer owns retries on the alarm; the immediate flush only makes
-      // the common case (the Worker is up) settle without waiting for one.
-      await this.settleDrainer.enqueue(operationId);
-      await this.flushSettleIntent(operationId);
-    }
+    // The read of `settled:` and the write that advances it are one critical
+    // section: two concurrent readers must not both price the same range.
+    await this.withConversation(sessionId, () =>
+      this.settleIfOwed(sessionId, operationId, reserved, options)
+    );
+
+    if (options.recovering) return;
 
     // The run is over and the conversation is quiet: this is the cheapest moment to copy
     // the workspace out, and the only one where the files cannot change mid-walk.
     // A conversation `remove` archived has no workspace to keep.
     const sandbox = this.sandboxFor(sessionId);
     if (await this.isArchived(sessionId)) return;
-    const bytes = await sandbox
-      .workspaceBytes(this.workspaceName(sessionId))
-      .catch(() => null);
-    if (bytes !== null) {
-      await this.ctx.storage.put(`workspace-bytes:${sessionId}`, bytes);
-      logAgent('session.workspace_size', { sessionId, bytes });
-    }
-    if (await this.isArchived(sessionId)) return;
-    await sandbox
-      .syncUp(this.workspaceName(sessionId))
-      .then((result) => {
-        // A backup that copied nothing is a fact worth having: `no-binding`,
-        // `collect-failed` and `empty-workspace-kept-backup` are three different
-        // faults and, without this, all three were silent.
-        if (result.files === 0) {
-          logAgent('session.backup_skipped', {
-            sessionId,
-            reason: result.reason ?? 'no-files',
-            skipped: result.skipped.slice(0, 5).join(','),
-            skippedCount: result.skipped.length,
-          });
-        }
-      })
-      .catch((error: unknown) => {
-        logAgent('session.backup_failed', {
-          sessionId,
-          reason: error instanceof Error ? error.message : String(error),
-        });
-      });
-    // A `remove` that landed while the copy was in flight deleted the prefix and
-    // `syncUp` wrote it again; honour the deletion instead of leaving a removed
-    // conversation's files in R2.
-    if (await this.isArchived(sessionId)) {
+    try {
+      const bytes = await sandbox
+        .workspaceBytes(this.workspaceName(sessionId))
+        .catch(() => null);
+      if (bytes !== null) {
+        await this.ctx.storage.put(`workspace-bytes:${sessionId}`, bytes);
+        logAgent('session.workspace_size', { sessionId, bytes });
+      }
+      if (await this.isArchived(sessionId)) return;
       await sandbox
-        .removeBackup(this.workspaceName(sessionId))
+        .syncUp(this.workspaceName(sessionId))
+        .then((result) => {
+          // A backup that copied nothing is a fact worth having: `no-binding`,
+          // `collect-failed` and `empty-workspace-kept-backup` are three different
+          // faults and, without this, all three were silent.
+          if (result.files === 0) {
+            logAgent('session.backup_skipped', {
+              sessionId,
+              reason: result.reason ?? 'no-files',
+              skipped: result.skipped.slice(0, 5).join(','),
+              skippedCount: result.skipped.length,
+            });
+          }
+        })
         .catch((error: unknown) => {
-          logAgent('session.backup_remove_failed', {
+          logAgent('session.backup_failed', {
             sessionId,
             reason: error instanceof Error ? error.message : String(error),
           });
         });
+    } finally {
+      // A `remove` that landed while the copy was in flight deleted the prefix and
+      // `syncUp` wrote it again; honour the deletion instead of leaving a removed
+      // conversation's files in R2. The re-check is in `finally` because a throw
+      // from the walk, the byte count, or `syncUp` itself used to skip it.
+      if (await this.isArchived(sessionId)) {
+        await sandbox
+          .removeBackup(this.workspaceName(sessionId))
+          .catch((error: unknown) => {
+            logAgent('session.backup_remove_failed', {
+              sessionId,
+              reason: error instanceof Error ? error.message : String(error),
+            });
+          });
+      }
+    }
+  }
+
+  /**
+   * Price one finished operation against the conversation's watermark.
+   *
+   * Runs inside `withConversation`, so the read of `settled:` and the write that
+   * advances it cannot interleave with a second settlement, a fork, or a reset.
+   *
+   * `settled:` is seeded at fork and rebased at reset, so `total - settled` only
+   * covers this run's own turns. A *negative* delta means the transcript shrank
+   * under the watermark anyway (a reset or fork that landed before its rebase);
+   * it is not a credit, so rebase to the total and charge nothing.
+   */
+  private async settleIfOwed(
+    sessionId: string,
+    operationId: string,
+    reserved: number,
+    options: { recovering?: boolean }
+  ): Promise<void> {
+    const records = await this.harness.messages({ session: sessionId });
+    const total = usageOfEntries(records.map(toTranscriptEntry)).totalTokens;
+    const watermarkKey = `settled:${sessionId}`;
+    const pendingKey = `settle-pending:${operationId}`;
+    const settled = (await this.ctx.storage.get<number>(watermarkKey)) ?? 0;
+    const delta = total - settled;
+
+    if (delta <= 0) {
+      // Nothing to charge. A decreased total is rebased so the next run starts
+      // from what is actually there; the marker goes because there is no intent
+      // for startup recovery to look for.
+      if (delta < 0) await this.ctx.storage.put(watermarkKey, total);
+      await this.ctx.storage.delete(pendingKey);
+      return;
+    }
+
+    const intent: SettleIntent = {
+      userId: this.userId,
+      sessionId,
+      operationId,
+      tokens: delta,
+      watermark: total,
+      reserved: Math.max(0, reserved),
+    };
+    // One write: the intent and the watermark advance together, so a crash
+    // leaves the charge pending — never missing, and never scheduled twice.
+    // The watermark is the conversation's total, so a replay finds a zero
+    // delta even after the intent is delivered. The runtime's multi-key
+    // `put` is atomic; the local runtime shim only declares the single-key
+    // overload (like `deleteAll`/`waitUntil` above).
+    await (
+      this.ctx.storage as unknown as {
+        put(entries: Record<string, SettleIntent | number>): Promise<void>;
+      }
+    ).put({
+      [`settle-intent:${operationId}`]: intent,
+      [watermarkKey]: total,
+    });
+    // The intent is durable, so the marker has done its job. Deleting it before
+    // delivery is right: the drainer owns the intent from here, and startup
+    // recovery must not re-price a range that already has an intent.
+    await this.ctx.storage.delete(pendingKey);
+    if (options.recovering) return;
+    // The drainer owns retries on the alarm; the immediate flush only makes
+    // the common case (the Worker is up) settle without waiting for one.
+    await this.settleDrainer.enqueue(operationId);
+    await this.flushSettleIntent(operationId);
+  }
+
+  /**
+   * Startup repair for the gap between `run_end` and the intent write.
+   *
+   * `submit` records `settle-pending:<operationId>` before the run's settlement
+   * is left to `waitUntil`, so an eviction in that gap leaves a marker with no
+   * intent — the charge used to vanish with the isolate. This prices any such
+   * operation from the transcript, exactly as the lost `settleWhenDone` would
+   * have, and leaves the intent for the drainer's own startup pass to post.
+   *
+   * It runs inside `Lifecycle.onStart`, which holds `blockConcurrencyWhile` and
+   * resets the object after 30 seconds: it touches only local storage and pi's
+   * SQLite, never the settle endpoint or the sandbox.
+   */
+  private async reconcileSettlePending(): Promise<void> {
+    const prefix = 'settle-pending:';
+    const markers = await this.ctx.storage.list<SettlePending>({ prefix });
+    for (const [key, marker] of markers) {
+      const operationId = key.slice(prefix.length);
+      if (
+        await this.ctx.storage.get<SettleIntent>(`settle-intent:${operationId}`)
+      ) {
+        // The intent is durable and the drainer owns it; the marker is its shadow.
+        await this.ctx.storage.delete(key);
+        continue;
+      }
+      // pi resumed this operation after the eviction: it is still running, so
+      // settle it when it ends. The marker survives; the next startup retries if
+      // this run dies too.
+      const pending = await this.harness
+        .pending({ session: marker.sessionId })
+        .catch(() => []);
+      if (pending.some((item) => item.operationId === operationId)) continue;
+      await this.settleWhenDone(
+        marker.sessionId,
+        operationId,
+        marker.reserved,
+        {
+          recovering: true,
+        }
+      );
     }
   }
 

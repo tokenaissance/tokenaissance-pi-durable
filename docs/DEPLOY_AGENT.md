@@ -450,6 +450,17 @@ browser from calling the endpoint and paying nothing.
   run costs 2 credits; a 1,000-token run costs 1.
 - **Idempotent**: the watermark is the conversation's total token count, so a
   reconnect or a replayed `run_end` finds a zero delta.
+- **Fork and reset rebase the watermark**: a fork starts with the parent's entries, so its
+  watermark is seeded at the tokens it inherited — the first settlement bills only the
+  fork's own turns, never the copied history. `reset` truncates the transcript, so it
+  rebases the watermark to the new total; without that, the total would sit below the
+  watermark and every run until the conversation caught up would be free. A settlement
+  that still sees a decreased total charges nothing and rebases instead of going negative.
+- **Durable before the answer**: `submit` writes `settle-pending:<operationId>` before the
+  settlement is handed to `waitUntil`. If the object is evicted between `run_end` and the
+  intent write, startup re-prices that operation from the transcript and leaves the intent
+  for the drainer's alarm to post. The marker is deleted as soon as the intent exists, so a
+  crash cannot schedule the same range twice.
 - **No spectator needed**: settlement is driven by `submit()` awaiting the operation,
   not by someone watching the stream — an API client or a closed tab still pays.
 - **Shortfall**: a run whose balance cannot cover the remainder is charged what is
