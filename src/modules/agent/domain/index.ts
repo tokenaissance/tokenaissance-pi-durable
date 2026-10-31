@@ -57,4 +57,12 @@ export {
   type TruncatedAnswer,
 } from './subagent';
 
+export {
+  execConfigEnabled,
+  execUserAllowed,
+  parseExecAllowlist,
+  EXEC_ALLOWLIST_KEY,
+  EXEC_ENABLED_KEY,
+} from './exec';
+
 export * from './errors';

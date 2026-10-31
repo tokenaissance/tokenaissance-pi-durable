@@ -100,6 +100,12 @@ export function getSettingGroups(): SettingGroup[] {
       description: 'Paid articles from outside authors',
       tab: 'user',
     },
+    {
+      name: 'agent_exec',
+      title: 'Code Execution',
+      description: 'The exec tool: off by default, allowlisted per user',
+      tab: 'user',
+    },
 
     // Auth
     {
@@ -458,6 +464,26 @@ export function getSettings(): Setting[] {
       type: 'text',
       placeholder: 'viewer',
       group: 'user_role',
+      tab: 'user',
+    },
+
+    // ─── Users / Code execution ──────────────────────────────────────
+    // Both must pass: the switch alone, or an allowlist alone, opens nothing.
+    // An empty allowlist is nobody, not everybody.
+    {
+      name: 'agent_exec_enabled',
+      title: 'Enable the exec tool (runs model-written code)',
+      type: 'switch',
+      group: 'agent_exec',
+      tab: 'user',
+      defaultValue: 'false',
+    },
+    {
+      name: 'agent_exec_allowlist',
+      title:
+        'Allowed users (comma-separated emails or user ids; empty = nobody)',
+      type: 'text',
+      group: 'agent_exec',
       tab: 'user',
     },
 

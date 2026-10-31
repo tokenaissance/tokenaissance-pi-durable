@@ -69,7 +69,7 @@ Tests extend `tests/abort-audit.test.ts` and `tests/removal.test.ts` (both in `t
 ## 6. Later phases
 
 - **① (withdrawn):** keep `ExecutionEnv`/`ContainerExecutionEnv`, ship only G1; re-opening ① needs a pinned dependency, a `v2` migration, mirrored configs, an R2 seed, a removal step and a storage medium.
-- **② (skeleton shipped):** `exec-worker.ts` loads one worker per conversation (`tokenaissance-exec-v1:<conversationId>`) with a fresh env holding only `CTX`, `globalOutbound` from `EGRESS` (unset = no network) and `cpuMs` ≤ 10 s; `LOADER` is in `REQUIRED`. The tool is **not registered** yet — that waits for ③. Deploy-side notes in `docs/DEPLOY_AGENT.md` §3d.
+- **② (shipped):** `exec-worker.ts` loads one worker per conversation (`tokenaissance-exec-v1:<conversationId>`) with a fresh env holding only `CTX`, `globalOutbound` from `EGRESS` (unset = no network) and `cpuMs` ≤ 10 s; `LOADER` is in `REQUIRED`. The `exec` tool is registered (off by default) behind `agent_exec_enabled` + `agent_exec_allowlist`; its only network is the `/api/agent/egress` proxy, authenticated by `AGENT_EGRESS_SECRET`. Deploy-side notes in `docs/DEPLOY_AGENT.md` §3d.
 - **③:** depth 1 made structural (`agent.tools.remove` plus a runtime owner refusal), child ids indexed from `conversationCreated`, subtree settled from a paged `scanConversations({ownerConversationId})` plus per-child `UsageDoc`, trace published by polling `tx.doc(LiveDoc, childId)`.
 
 ## 7. What not to do

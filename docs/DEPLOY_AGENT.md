@@ -21,7 +21,7 @@ workflows run right after writing the config:
 | `browser`          | `BROWSER`             |
 | `worker_loaders`   | `LOADER`              |
 
-The same list also applies `ai`, `r2_buckets`, `services` (`SELF`), `durable_objects`,
+The same list also applies `ai`, `r2_buckets`, `services` (`SELF`, `EGRESS`), `durable_objects`,
 `migrations` and `containers`. The secret keeps what is genuinely environment-specific:
 D1 ids, routes, vars. To add another static binding, add it to `REQUIRED` in that script
 rather than to the secret. Test it locally with:
@@ -500,27 +500,97 @@ and JSON; this is for pages whose content only exists after the app runs.
 - Local `wrangler dev` cannot reach the binding; the tool reports that plainly
   instead of failing obscurely.
 
-## 3d. The `exec` runtime is a skeleton
+## 3d. The `exec` tool: an isolated worker with a proxied internet
 
-`worker_loaders` (`LOADER`) is applied by `scripts/ensure-config.mjs`, and
-`src/core/agent-runtime/exec-worker.ts` is the phase-② skeleton for running model-written
-code in a Dynamic Worker of its own: one loaded worker per conversation
-(`tokenaissance-exec-v1:<conversationId>`), a fresh `env` holding only the `CTX` stub, and
-`cpuMs` capped at 10 s.
+`exec` runs model-written JavaScript in a Dynamic Worker of its own — one per conversation
+(`tokenaissance-exec-v1:<conversationId>`), a fresh `env` holding only `CTX`, and `cpuMs`
+capped at 10 s (default 2 s). It is registered next to `fetch_url` and `subagent`
+(`src/core/agent-runtime/agent-session.ts`) and is **off by default**.
 
-- **No `exec` tool is registered.** The skeleton is inert: nothing calls
-  `openExecWorker`, and the loaded worker answers `503` / `unavailable`. Registering it
-  waits for phase ③, which decides the subagent depth policy and whose workspace a run
-  owns.
-- **`globalOutbound`** is the loaded worker's only network. It comes from `EGRESS`
-  (`env.EGRESS ?? null`), which no config in this repo binds: unset means **no outbound
-  at all**, not the runtime's unfiltered default. Binding a Fetcher to `EGRESS` is what
-  would give the loaded worker an internet.
-- **The egress policy is shared with `fetch_url`.** `assertEgressUrl` in
-  `src/core/agent-runtime/egress.ts` is the one check for both: http(s) only, no
-  credentials in the URL, and private/loopback/link-local hosts refused (IPv4 and IPv6,
-  including numeric short forms such as `127.1` and `2130706433`). It tests the literal
-  host, not DNS — a public name that resolves to a private address is not caught here.
+**Bindings.** `scripts/ensure-config.mjs` applies both:
+
+```jsonc
+"worker_loaders": [{ "binding": "LOADER" }],
+"services": [
+  { "binding": "SELF",   "service": "<Worker name>" },
+  { "binding": "EGRESS", "service": "<Worker name>" }
+]
+```
+
+`LOADER` is the runtime the code loads into. `EGRESS` is the loaded worker's
+`globalOutbound`: its only network. Unset means **no outbound at all**
+(`globalOutbound: null`), not the runtime's unfiltered default.
+
+**Secret.** `AGENT_EGRESS_SECRET`, any high-entropy value, set per deployment:
+
+```bash
+npx wrangler secret put AGENT_EGRESS_SECRET --name <Worker name>
+```
+
+`/api/agent/egress` answers `503` when it is unset — fail closed, never open. The loaded
+worker never receives this secret: the object mints a per-conversation token
+(`HMAC-SHA256(secret, "egress:v1:<conversation>")`, `egress-token.ts`) and puts only that in
+`CTX.egress`. `/api/health` reports `bindings.egress: true` only when **both** the binding
+and the secret exist.
+
+**Gate.** Both must pass, or the tool is not registered at all:
+
+1. `agent_exec_enabled` is truthy (`1`/`true`/`yes`/`on`). Admin → Users → **Code
+   Execution**. Default off.
+2. The signed-in user is in `agent_exec_allowlist` (comma-separated emails or user ids).
+   Empty or unset means **nobody**.
+
+The request path (`/api/agent/sessions/:id/messages`) reads the config and the session,
+then passes `exec: boolean` to `AgentSession.submit`, which installs or removes the
+registry extension before the run starts (pi snapshots the registry when a run is
+admitted). An older Worker during a rolling deploy omits the flag, which reads as off. A
+missing `LOADER` also removes the tool.
+
+**The request.** The loaded worker's `fetch` is replaced with one function that posts to
+`EGRESS` (`https://egress.internal/api/agent/egress`; a service binding ignores the host):
+
+```jsonc
+// POST /api/agent/egress
+// x-agent-egress: <AGENT_EGRESS_SECRET>  |  v1.<conversation>.<HMAC>
+{
+  "url": "https://api.example.com/v1/items",
+  "method": "GET", // optional; default GET
+  "headers": { "accept": "application/json" }, // optional
+  "body": "...", // optional, ≤ 1 MiB
+}
+```
+
+It answers `{ status, headers, body, truncated? }` (body capped at 1 MiB), and the module
+turns that back into a real `Response`. `403 { error: "blocked", reason }` is what a URL
+outside the policy gets; the wrapper throws with the reason, so user code sees a failed
+fetch rather than a partial answer.
+
+**A blocked URL is refused by the policy, not by the call site.** `assertEgressUrl`
+(`src/core/agent-runtime/egress.ts`, shared with `fetch_url`) allows http(s) only, refuses
+URLs with credentials, and refuses loopback/private/link-local hosts in IPv4 and IPv6
+(including `127.1`, `2130706433`, `[::ffff:127.0.0.1]`). The proxy fetches with
+`redirect: 'manual'` and validates every `Location` before following it, so a redirect to
+`127.0.0.1` is a `403`, not a request. Each call has a 10 s timeout; a failed fetch logs
+`agent.egress_fetch_failed`, a refused URL logs `agent.egress_blocked`, and no cookies or
+ambient headers of the Worker's request are forwarded.
+
+**What only a deploy can prove.** The unit tests cover the policy, the proxy, the gate,
+the runner and the tool mapping; the workerd suite inspects the exact `WorkerCode` handed
+to `LOADER` (env has only `CTX`, the token is not the secret, `globalOutbound` is
+`EGRESS`). Still unproven here, and worth one live run after the first deploy:
+
+- that the platform enforces `globalOutbound` for a real Dynamic Worker (a blocked URL
+  fails inside it, and a public URL succeeds only through the proxy);
+- that a service-binding `fetch` reaches this Worker's `/api/agent/egress` route;
+- that the `cpuMs` limit stops a runaway loop;
+- that user code cannot reach a socket API outside `fetch` (`connect()` is not governed
+  by `globalOutbound`; the loaded module has no bindings and the policy only covers
+  `fetch`, so treat sockets as a residual risk to audit on the deployment).
+
+A quick manual check after deploying: turn the switch on with your own email in the
+allowlist, ask the agent to run `return (await fetch('https://example.com')).status` (200)
+and `return await fetch('http://169.254.169.254/')` (fails), then watch
+`npx wrangler tail` for `agent.egress_blocked`.
 
 ## 4. First boot of the container
 

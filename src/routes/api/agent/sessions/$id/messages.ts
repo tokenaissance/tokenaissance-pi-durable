@@ -1,5 +1,6 @@
 import { createFileRoute } from '@tanstack/react-router';
 import { chargeAgentPrompt, type ChargeResult } from '@/server/agent/billing';
+import { execAllowedFor } from '@/server/agent/exec-gate';
 import {
   AGENT_QUOTA,
   claimUserQuota,
@@ -108,6 +109,15 @@ async function POST({
         );
       }
 
+      // Code execution is off unless the deployment says otherwise *and* this
+      // user is on the allowlist. Resolved here because this is where the
+      // config table and the signed-in identity are both available; the object
+      // receives the answer, not the settings.
+      const exec = await execAllowedFor({
+        id: session.user.id,
+        email: session.user.email,
+      });
+
       const receipt = await sessionGatewayFor(session.user.id).submit({
         sessionId: params.id,
         text,
@@ -117,6 +127,7 @@ async function POST({
         // A free prompt (explicitly configured `0`) tells settlement not to
         // charge the tokens it is about to spend.
         freeRun: charge.free,
+        exec,
       });
       // Audit: the submission is what spends model tokens.
       await recordEvent({

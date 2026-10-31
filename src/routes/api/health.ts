@@ -35,6 +35,10 @@ async function GET() {
         // Present when the object can settle token spend through the self
         // binding; without both, prompt reservations still apply.
         settle: Boolean(env?.SELF && env?.AGENT_SETTLE_SECRET),
+        // Present when a loaded exec worker has a proxy to reach: the service
+        // binding is the path, the secret is what the proxy accepts. Either
+        // one missing makes `exec` code-only (blocked network), not open.
+        egress: Boolean(env?.EGRESS && env?.AGENT_EGRESS_SECRET),
       },
       agent: {
         provider: env?.AI_PROVIDER ?? 'rest',

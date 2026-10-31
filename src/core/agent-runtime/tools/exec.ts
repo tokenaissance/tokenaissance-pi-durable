@@ -1,0 +1,172 @@
+/**
+ * `exec` — run model-written code in a worker of its own.
+ *
+ * Layer: Frameworks & Drivers. The isolation lives in `exec-worker.ts`; this
+ * is the adapter pi calls: validate the two arguments, open the conversation's
+ * loaded worker, run the code, and return its JSON value.
+ *
+ * Off by default and gated twice:
+ *
+ * - the deployment must bind `LOADER` (without it, `openExecWorker` cannot
+ *   load anything, so the extension is never built);
+ * - `agent_exec_enabled` must be truthy and the conversation's user must be in
+ *   `agent_exec_allowlist` (empty allowlist = nobody).
+ *
+ * The request path evaluates the config gate against the signed-in user, and
+ * `AgentSession.submit` installs or removes the extension before the run
+ * starts. `allowed()` is repeated inside `execute` as the second line: a run
+ * that was already snapshotted must not keep a tool the account lost.
+ *
+ * `replay: 'unsafe'` because the code runs. A retried call must not execute
+ * twice; pi surfaces it as "may have partially run".
+ */
+import {
+  defineTool,
+  type Extension,
+  type ToolRegistration,
+} from '@earendil-works/pi-durable';
+
+import type { AgentSessionEnv } from '../env';
+import {
+  openExecWorker,
+  type ExecEntrypoint,
+  type ExecWorkerStub,
+} from '../exec-worker';
+
+/** JSON, as pi's tool `details` requires. Declared here because the package
+ * exports `JsonObject` but not the value union. */
+type JsonValue =
+  | string
+  | number
+  | boolean
+  | null
+  | JsonValue[]
+  | { [key: string]: JsonValue };
+
+/** The name the model sees. */
+export const EXEC_TOOL = 'exec';
+/** The registry extension name; `install` replaces by name, so it is stable. */
+export const EXEC_EXTENSION = 'exec';
+
+/** A thrown error is useful to the model, but not at arbitrary length. */
+export const EXEC_ERROR_MAX_CHARS = 4_096;
+/** A result is context, not storage; one runaway array must not eat the window. */
+export const EXEC_OUTPUT_MAX_CHARS = 20_000;
+
+/** What the tool needs from the Durable Object that hosts it. */
+export interface ExecToolHost {
+  /** The object's bindings, including `LOADER` and the egress secret. */
+  readonly env: AgentSessionEnv;
+  /** The gate for the account this object belongs to. Default: false. */
+  allowed(): boolean;
+}
+
+type ExecDetails = {
+  output?: JsonValue;
+};
+
+/** The model-facing result envelope. */
+interface ToolResult {
+  content: Array<{ type: 'text'; text: string }>;
+  isError?: boolean;
+  details?: ExecDetails;
+}
+
+export function createExecTool(host: ExecToolHost): ToolRegistration {
+  return defineTool({
+    name: EXEC_TOOL,
+    // It runs code: an interrupted call may have had effects.
+    replay: 'unsafe',
+    // Nothing here touches the workspace or the container, so a round of
+    // independent snippets may run at once.
+    executionMode: 'parallel',
+    description:
+      'Run a short JavaScript program in an isolated worker with no files, no shell and no workspace — only CPU and the public internet (through an egress proxy that refuses private addresses). `code` is the body of an async function: use `return` for the result and read the optional `input` value. The result must be JSON-serialisable; it comes back as { output }. Runs are capped at a few seconds of CPU, so do not start long loops.',
+    parameters: {
+      type: 'object',
+      properties: {
+        code: {
+          type: 'string',
+          description:
+            'JavaScript source for an async function body, e.g. "const r = await fetch(url); return await r.json()".',
+        },
+        input: {
+          description:
+            'Optional JSON value bound to `input` inside the code. Useful for passing data without embedding it in the source.',
+        },
+      },
+      required: ['code'],
+    },
+    async execute(args, api): Promise<ToolResult> {
+      if (!host.allowed()) {
+        return errorResult(
+          'exec is not enabled for this account. An administrator must turn it on and add this user to the allowlist.'
+        );
+      }
+
+      const code = typeof args.code === 'string' ? args.code : '';
+      if (!code.trim()) {
+        return errorResult('`code` is required: pass the JavaScript to run.');
+      }
+
+      try {
+        const worker: ExecWorkerStub = await openExecWorker(
+          host.env,
+          String(api.conversationId)
+        );
+        const entry = worker.getEntrypoint() as ExecEntrypoint | undefined;
+        if (!entry || typeof entry.run !== 'function') {
+          throw new Error(
+            'The exec worker loaded without a run entrypoint; refusing to run code.'
+          );
+        }
+
+        const output = (await entry.run(code, args.input)) as JsonValue;
+        const serialized = JSON.stringify({ output });
+        if (serialized.length > EXEC_OUTPUT_MAX_CHARS) {
+          // Say so rather than returning a truncated document: a half JSON
+          // value is worse than an error the model can react to.
+          return errorResult(
+            `The result is ${serialized.length} characters; the limit is ${EXEC_OUTPUT_MAX_CHARS}. Return a summary or a slice instead.`
+          );
+        }
+        return {
+          content: [{ type: 'text', text: serialized }],
+          details: { output },
+        };
+      } catch (error) {
+        return errorResult(errorMessage(error));
+      }
+    },
+  }) as unknown as ToolRegistration;
+}
+
+/**
+ * The extension to install, or `null` when this prompt may not have it.
+ *
+ * `LOADER` first: a deployment without the binding cannot run code at all, and
+ * a tool that answers "unavailable" is worse than a tool the model never sees.
+ */
+export function execToolExtension(
+  env: AgentSessionEnv,
+  host: ExecToolHost
+): Extension | null {
+  if (!env.LOADER) return null;
+  if (!host.allowed()) return null;
+  return { name: EXEC_EXTENSION, tools: [createExecTool(host)] };
+}
+
+/** An expected refusal: the model reads it, the round still completes. */
+function errorResult(text: string): ToolResult {
+  return {
+    content: [{ type: 'text', text }],
+    isError: true,
+  };
+}
+
+function errorMessage(error: unknown): string {
+  const text = error instanceof Error ? error.message : String(error);
+  return text.length <= EXEC_ERROR_MAX_CHARS
+    ? text
+    : `${text.slice(0, EXEC_ERROR_MAX_CHARS)}…`;
+}

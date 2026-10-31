@@ -7,7 +7,7 @@
 import { describe, expect, it } from 'vitest';
 
 import { assertEgressUrl } from '@/core/agent-runtime/egress';
-import type { AgentSessionEnv } from '@/core/agent-runtime/env';
+import { EGRESS_PROXY_URL } from '@/core/agent-runtime/egress-proxy';
 import {
   DEFAULT_CPU_MS,
   EXEC_COMPATIBILITY_DATE,
@@ -49,6 +49,7 @@ function deployment() {
   const env = {
     CLOUDFLARE_API_KEY: 'cf-api-key',
     AGENT_SETTLE_SECRET: 'settle-secret',
+    AGENT_EGRESS_SECRET: 'egress-secret',
     SELF: { fetch: async () => new Response('self') },
     SANDBOX: {},
     SESSION: {},
@@ -108,7 +109,7 @@ describe('the exec worker boundary', () => {
     expect(two.calls).toHaveLength(1);
   });
 
-  it('gives the loaded worker only a per-conversation CTX', async () => {
+  it('gives the loaded worker only a per-conversation CTX, with no secret', async () => {
     const { env, calls } = deployment();
     await openExecWorker(env, 'conversation-2');
 
@@ -121,6 +122,7 @@ describe('the exec worker boundary', () => {
     for (const name of [
       'CLOUDFLARE_API_KEY',
       'AGENT_SETTLE_SECRET',
+      'AGENT_EGRESS_SECRET',
       'SELF',
       'SANDBOX',
       'SESSION',
@@ -137,15 +139,25 @@ describe('the exec worker boundary', () => {
 
     const ctx = subEnv.CTX as ExecContext;
     expect(ctx.conversationId).toBe('conversation-2');
-    // The context is a placeholder until the DO-backed stub exists; it must
-    // fail closed rather than appear to execute.
-    await expect(ctx.run('1 + 1')).rejects.toThrow(/unavailable/);
+
+    // The egress credential is derived, not the deployment secret: user code
+    // runs in this worker, so a secret it can read is a secret it can ship.
+    expect(ctx.egress?.endpoint).toBe(EGRESS_PROXY_URL);
+    expect(ctx.egress?.token).toMatch(/^v1\./);
+    expect(ctx.egress?.token).not.toBe('egress-secret');
+    expect(JSON.stringify(subEnv)).not.toContain('egress-secret');
+    expect(JSON.stringify(subEnv)).not.toContain('settle-secret');
+    expect(JSON.stringify(subEnv)).not.toContain('cf-api-key');
 
     // The code itself must not name a secret either — a loaded module that
     // reads `env.CLOUDFLARE_API_KEY` would be the same leak by another route.
     expect(code.modules['exec.js']).not.toMatch(
-      /CLOUDFLARE_API_KEY|AGENT_SETTLE_SECRET/
+      /CLOUDFLARE_API_KEY|AGENT_SETTLE_SECRET|AGENT_EGRESS_SECRET/
     );
+    // And its only network call is the proxy, authenticated with that token.
+    // The endpoint travels in CTX, so the module must read it from there.
+    expect(code.modules['exec.js']).toMatch(/x-agent-egress/);
+    expect(code.modules['exec.js']).toMatch(/config\.endpoint/);
   });
 
   it('uses one static module, a fixed compatibility date and the EGRESS outbound', async () => {
@@ -185,6 +197,19 @@ describe('the exec worker boundary', () => {
 
     // No EGRESS binding means no internet, never the runtime's default.
     expect(calls[0].code.globalOutbound).toBeNull();
+    // And no token is minted for a proxy the worker cannot reach.
+    expect((calls[0].code.env.CTX as ExecContext).egress).toBeNull();
+  });
+
+  it('gives the loaded worker no network when the egress secret is missing', async () => {
+    const { env, calls } = deployment();
+    delete (env as Partial<typeof env>).AGENT_EGRESS_SECRET;
+    await openExecWorker(env, 'conversation-10');
+
+    // The binding alone is not enough: without the secret the proxy would
+    // answer 503, so the worker is told it has no network at all.
+    expect(calls[0].code.globalOutbound).toBeTruthy();
+    expect((calls[0].code.env.CTX as ExecContext).egress).toBeNull();
   });
 
   it('refuses to load when the LOADER binding is absent', async () => {

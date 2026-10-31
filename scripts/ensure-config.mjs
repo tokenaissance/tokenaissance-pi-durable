@@ -35,8 +35,14 @@ const REQUIRED = (name) => ({
   r2_buckets: [{ binding: 'BACKUPS', bucket_name: 'tokenaissance-workspaces' }],
   // The Worker itself, bound as a service: a Durable Object cannot write the
   // credit tables, so settlement calls this Worker's request path back over
-  // `SELF`. A secret is a snapshot, so the binding is applied here, not carried.
-  services: [{ binding: 'SELF', service: name }],
+  // `SELF`. `EGRESS` uses the same service, and is what a loaded exec worker's
+  // `globalOutbound` points at: its only network is `/api/agent/egress`, where
+  // `assertEgressUrl` decides what may leave. A secret is a snapshot, so both
+  // bindings are applied here, not carried.
+  services: [
+    { binding: 'SELF', service: name },
+    { binding: 'EGRESS', service: name },
+  ],
   // The structure of this Worker: the two Durable Object classes, their migration and
   // the container. Identical in every environment, and losing them deploys a Worker
   // that answers "The SESSION Durable Object binding is missing".

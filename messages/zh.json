@@ -1242,6 +1242,8 @@
   "admin.guest_posts.saved_toast": "文章已保存",
   "admin.settings.groups.guest_post.title": "文章投稿",
   "admin.settings.groups.guest_post.description": "外部作者的付费文章",
+  "admin.settings.groups.agent_exec.title": "代码执行",
+  "admin.settings.groups.agent_exec.description": "在隔离的 Worker 中运行模型编写的代码；默认关闭，按用户白名单开放",
   "admin.settings.fields.guest_post_enabled": "开放投稿",
   "admin.settings.fields.guest_post_min_words": "最低字数",
   "admin.settings.fields.notify_guest_post_enabled": "投稿",

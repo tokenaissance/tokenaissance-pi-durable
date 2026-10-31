@@ -89,6 +89,8 @@ export interface SessionGateway {
    *   (optional so a rolling deploy keeps an older object callable)
    * - freeRun: the prompt was free by configuration, so settlement must never
    *   charge its tokens (optional for the same rolling-deploy reason)
+   * - exec: the request path's code-execution gate for this user; absent means
+   *   off, so an older Worker calling a newer object cannot open the tool
    */
   submit(input: {
     sessionId: string;
@@ -97,6 +99,7 @@ export interface SessionGateway {
     whenBusy?: 'followUp' | 'steer';
     reserved?: number;
     freeRun?: boolean;
+    exec?: boolean;
   }): Promise<{ accepted: boolean; operationId: string }>;
 
   /**

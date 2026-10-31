@@ -27,7 +27,9 @@ import {
   Harness,
   UsageDoc,
   type Cursor,
+  type Extension,
   type ConversationId as PiConversationId,
+  type Registry,
 } from '@earendil-works/pi-durable';
 import { CodingTools } from '@earendil-works/pi-durable/tools';
 import { PiHarness, type PiHarnessContext } from 'agents/harness/pi';
@@ -66,6 +68,7 @@ import { performRemoval, removalRefusal } from './removal';
 import { ContainerExecutionEnv, type SandboxStub } from './sandbox-env';
 import { SettleDrainer } from './settle-drainer';
 import { createSettlePort } from './settle-port';
+import { execToolExtension } from './tools/exec';
 import { createFetchUrlTool } from './tools/fetch-url';
 import { createReadImageTool } from './tools/read-image';
 import { createSubagentTool } from './tools/subagent';
@@ -95,6 +98,15 @@ interface PurgePending {
   sessionId: string;
 }
 
+/**
+ * The last `exec` gate the request path evaluated.
+ *
+ * A Durable Object can be evicted between two tool calls of the same run; on
+ * restart there is no `submit` to re-evaluate the config, so the tool set is
+ * rebuilt from this key. The next prompt re-evaluates and overwrites it.
+ */
+const EXEC_ALLOWED_KEY = 'exec-allowed';
+
 export class AgentSession extends DurableObject<Env> implements SessionGateway {
   readonly harness: PiHarness;
 
@@ -106,6 +118,15 @@ export class AgentSession extends DurableObject<Env> implements SessionGateway {
 
   private lifecycle?: Lifecycle<Env>;
   private readonly settleDrainer: SettleDrainer;
+  /**
+   * The tool registry. Kept on the instance because `exec` is installed and
+   * removed per prompt — pi reads a fresh snapshot when a run starts.
+   */
+  private readonly registry: Registry;
+  /** The `exec` extension currently installed, if any. */
+  private execExtension?: Extension;
+  /** The gate the last prompt's request path evaluated. Default off. */
+  private execAllowed = false;
   /**
    * One tail promise per conversation, so `remove` cannot run between
    * `submit`'s archived check and its restore.
@@ -144,6 +165,7 @@ export class AgentSession extends DurableObject<Env> implements SessionGateway {
 
     const models = createWorkerModels(env);
     const registry = createRegistry();
+    this.registry = registry;
     // pi's own read / write / edit / bash. None of them declares `replay`, and
     // pi defaults an undeclared tool to `unsafe` (pi-durable 1.1.0,
     // `harness/tool.js`: `replay: tool.replay ?? "unsafe"`) — so an interrupted
@@ -247,8 +269,57 @@ export class AgentSession extends DurableObject<Env> implements SessionGateway {
       .use(this.settleDrainer);
   }
 
-  // ── SessionGateway ───────────────────────────────────────────────────────
+  /**
+   * Install or remove the `exec` tool for the prompt that is about to run.
+   *
+   * The decision is not taken here. The request path knows the signed-in user
+   * and can read the config table; this object cannot (its `env` has the D1
+   * binding but the config service reaches bindings through the request
+   * isolate). So `submit` carries the boolean the route computed, and this
+   * method is the only place the registry changes.
+   *
+   * Installing before `harness.submit` matters: pi snapshots the registry when
+   * the run starts, so a tool installed afterwards is invisible to that run.
+   * Re-running with the gate on replaces the extension by name; with it off the
+   * extension is removed rather than left behind answering "not enabled".
+   *
+   * The decision is also written to storage, because an eviction in the middle
+   * of a run re-creates the object without a `submit`: `onStart` reads it back
+   * so a resumed tool call still finds its tool. The next prompt re-evaluates
+   * the gate and removes it if the account lost it.
+   */
+  private async setExecAllowed(allowed: boolean): Promise<void> {
+    const changed = this.execAllowed !== allowed;
+    this.execAllowed = allowed;
+    const extension = execToolExtension(this.env, {
+      env: this.env,
+      allowed: () => this.execAllowed,
+    });
 
+    if (!extension) {
+      if (this.execExtension) {
+        this.registry.uninstall(this.execExtension);
+        this.execExtension = undefined;
+      }
+    } else {
+      this.execExtension = extension;
+      this.registry.install(extension);
+    }
+
+    if (changed) {
+      await this.ctx.storage
+        .put(EXEC_ALLOWED_KEY, allowed)
+        .catch((error: unknown) => {
+          // Losing this write costs continuity across an eviction, not the
+          // prompt itself; the gate still applies to the run that is starting.
+          logAgent('session.exec_gate_not_persisted', {
+            reason: error instanceof Error ? error.message : String(error),
+          });
+        });
+    }
+  }
+
+  // ── SessionGateway ───────────────────────────────────────────────────────
   /**
    * Session list with real titles and timestamps.
    *
@@ -545,6 +616,15 @@ export class AgentSession extends DurableObject<Env> implements SessionGateway {
    * start. Clearing the intent is the `gone` transition.
    */
   async onStart(): Promise<void> {
+    // Rebuild the tool set a recovered run was using before Lifecycle resumes
+    // it. A failure here is a missing tool, not a broken start.
+    await this.ctx.storage
+      .get<boolean>(EXEC_ALLOWED_KEY)
+      .then((allowed) => {
+        if (allowed === true) return this.setExecAllowed(true);
+      })
+      .catch(() => {});
+
     let pending: Map<string, PurgePending>;
     try {
       pending = await this.ctx.storage.list<PurgePending>({
@@ -793,6 +873,11 @@ export class AgentSession extends DurableObject<Env> implements SessionGateway {
     reserved?: number;
     /** The prompt was free by configuration; settlement must never charge it. */
     freeRun?: boolean;
+    /**
+     * The request path's `agent_exec_enabled` + allowlist decision for this
+     * user. Absent (an older Worker during a rolling deploy) means off.
+     */
+    exec?: boolean;
   }): Promise<{ accepted: boolean; operationId: string }> {
     return this.withConversation(input.sessionId, async () => {
       // A child's id is not a conversation the user may address: submitting to it
@@ -834,6 +919,10 @@ export class AgentSession extends DurableObject<Env> implements SessionGateway {
         });
         throw new WorkspaceFullError(bytes);
       }
+
+      // Before the run exists: pi snapshots the registry when it admits the
+      // submission, so the tool has to be in place now or not at all.
+      await this.setExecAllowed(input.exec === true);
 
       const receipt = await this.harness.submit(input.text, {
         session: input.sessionId,

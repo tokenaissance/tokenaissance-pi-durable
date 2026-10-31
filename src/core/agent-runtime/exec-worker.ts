@@ -1,25 +1,28 @@
 /**
- * The isolated `exec` runtime — skeleton, phase ② of docs/IMPLEMENTATION.md.
+ * The isolated `exec` runtime — one loaded worker per conversation.
  *
  * Layer: Frameworks & Drivers.
  *
- * A run's code is meant to execute in a worker of its own, loaded from a static
- * ES module string, with an env built here rather than handed down. That
- * boundary is the whole feature: the parent Durable Object's `env` holds
- * `CLOUDFLARE_API_KEY`, `AGENT_SETTLE_SECRET`, `SELF`, `SESSION`, `SANDBOX` and
+ * A run's code executes in a worker of its own, loaded from a static ES module
+ * string, with an env built here rather than handed down. That boundary is the
+ * whole feature: the parent Durable Object's `env` holds `CLOUDFLARE_API_KEY`,
+ * `AGENT_SETTLE_SECRET`, `AGENT_EGRESS_SECRET`, `SELF`, `SESSION`, `SANDBOX` and
  * `LOADER`, and a loaded worker that receives `this.env` can read all of them.
- * The sub-worker below gets exactly one binding, `CTX`.
+ * The sub-worker below gets exactly one binding, `CTX`, and it carries no
+ * secret:
  *
- * Nothing calls this yet — the `exec` tool is deliberately not registered.
+ * - `conversationId` — which conversation the run belongs to.
+ * - `egress` — the proxy endpoint plus a token derived from
+ *   `AGENT_EGRESS_SECRET` by `egress-token.ts`. The secret itself never crosses.
  *
- * TODO(②): register the tool at the one place tools are added:
- * `src/core/agent-runtime/agent-session.ts`, the `registry.install({ name:
- * 'fetch-url', … })` block in the constructor. It waits because ③ decides the
- * subagent depth policy and which conversation's workspace a run owns; that
- * ordering is what the `CTX` stub must point at. Registering now would freeze
- * an interface before the parent/child boundary exists, and the model would get
- * a tool that can only answer `unavailable`.
+ * Network: `globalOutbound` is the `EGRESS` service binding (`env.EGRESS ??
+ * null`). Unset means no outbound at all, not the runtime's default. The module
+ * replaces `fetch` with a function that posts `{url, method, headers, body}` to
+ * the proxy; the proxy validates the URL and is the only host the loaded worker
+ * can actually reach. A blocked URL is refused there, so it is refused here.
  */
+import { EGRESS_PROXY_URL } from './egress-proxy';
+import { mintEgressToken } from './egress-token';
 import type { AgentSessionEnv } from './env';
 
 /**
@@ -55,10 +58,26 @@ export interface ExecWorkerStub {
   getEntrypoint(name?: string, options?: unknown): unknown;
 }
 
-/** What the loaded worker may call. `run` refuses until it is wired. */
+/** What the loaded worker's `run` executes against. */
+export interface ExecEntrypoint {
+  run(code: string, input?: unknown): Promise<unknown>;
+}
+
+/**
+ * The env the loaded worker sees. Plain data: it is transferred with the
+ * structured clone algorithm, so a function here would fail the load.
+ */
 export interface ExecContext {
   readonly conversationId: string;
-  run(code: string, input?: unknown): Promise<never>;
+  /**
+   * The proxy endpoint and a per-conversation token. `null` when this
+   * deployment has no `EGRESS` binding or no `AGENT_EGRESS_SECRET`: the loaded
+   * worker then has no network at all.
+   */
+  readonly egress: {
+    readonly endpoint: string;
+    readonly token: string;
+  } | null;
 }
 
 /**
@@ -84,8 +103,8 @@ const execWorkers = new WeakMap<
  *
  * Safe to call per run: after the first call this returns the cached promise,
  * and the loader is not invoked again. Without the `LOADER` binding it rejects
- * — which is the only behaviour change this phase could cause, and no
- * production path calls it yet.
+ * — the `exec` tool is not registered on such a deployment, so this is the
+ * second line of defence rather than the first.
  */
 export function openExecWorker(
   env: AgentSessionEnv,
@@ -126,8 +145,12 @@ async function load(
   conversationId: string,
   cpuMs: number
 ): Promise<ExecWorkerStub> {
+  // Minted before the loader callback: `Loader.get()` may call it synchronously,
+  // and the token is part of the `WorkerCode` it returns.
+  const context = await execContext(env, conversationId);
+
   const stub = (await loader.get(execWorkerName(conversationId), () =>
-    execWorkerCode(env, conversationId, cpuMs)
+    execWorkerCode(conversationId, cpuMs, context, env.EGRESS)
   )) as ExecWorkerStub | undefined;
 
   if (!stub || typeof stub.getEntrypoint !== 'function') {
@@ -138,50 +161,48 @@ async function load(
   return stub;
 }
 
-function execWorkerCode(
+/**
+ * The context for one conversation.
+ *
+ * Both halves of network access are required: an `EGRESS` binding to reach the
+ * proxy, and `AGENT_EGRESS_SECRET` for the proxy to accept the token. Missing
+ * either leaves `egress: null`, and the loaded module's `fetch` then throws
+ * instead of silently reaching the runtime's default outbound.
+ */
+async function execContext(
   env: AgentSessionEnv,
+  conversationId: string
+): Promise<ExecContext> {
+  const secret = env.AGENT_EGRESS_SECRET;
+  if (!env.EGRESS || !secret) {
+    return { conversationId, egress: null };
+  }
+  return {
+    conversationId,
+    egress: {
+      endpoint: EGRESS_PROXY_URL,
+      token: await mintEgressToken(secret, conversationId),
+    },
+  };
+}
+
+function execWorkerCode(
   conversationId: string,
-  cpuMs: number
+  cpuMs: number,
+  context: ExecContext,
+  outbound: AgentSessionEnv['EGRESS']
 ): unknown {
   return {
     compatibilityDate: EXEC_COMPATIBILITY_DATE,
     mainModule: 'exec.js',
     modules: { 'exec.js': EXEC_MODULE },
-    // The boundary of ②: this is built from scratch, never `env` itself.
-    env: { CTX: execContext(conversationId) },
+    // Built from scratch, never `env` itself.
+    env: { CTX: context },
     // Unset EGRESS means no outbound at all. Passing `undefined` here would
     // fall back to the runtime's default — the whole internet, unfiltered.
-    globalOutbound: env.EGRESS ?? null,
+    globalOutbound: outbound ?? null,
     limits: { cpuMs },
   };
-}
-
-/**
- * The per-conversation context the loaded worker sees.
- *
- * This is a plain object, not an RPC stub: the documented way to hand a loaded
- * worker a callable binding is a `WorkerEntrypoint` class exported by this
- * Worker and passed as `ctx.exports.<Class>({ props })`. Adding that class is
- * the other lane's work, so this is the fallback: the conversation id plus a
- * `run` that refuses.
- *
- * `run` is non-enumerable on purpose. `WorkerCode.env` is transferred with the
- * structured clone algorithm, which copies own enumerable properties — an
- * enumerable function makes `LOADER.get()` throw `DataCloneError` before the
- * worker ever loads. Non-enumerable, the object crosses as
- * `{ conversationId }`, the loaded module's `typeof ctx.run === 'function'`
- * guard sees the gap, and both sides fail closed. A live deploy needs the real
- * service/DO stub before this binding can execute anything.
- */
-function execContext(conversationId: string): ExecContext {
-  const context = { conversationId } as ExecContext;
-  Object.defineProperty(context, 'run', {
-    enumerable: false,
-    value: async (_code: string, _input?: unknown): Promise<never> => {
-      throw new Error('unavailable: the exec context is not wired to a DO yet');
-    },
-  });
-  return Object.freeze(context);
 }
 
 function clampCpuMs(cpuMs: number): number {
@@ -190,29 +211,119 @@ function clampCpuMs(cpuMs: number): number {
 }
 
 /**
+ * The egress wrapper, as source.
+ *
+ * A string because it is shipped inside `EXEC_MODULE`; exported so the test can
+ * evaluate the exact bytes the loaded worker runs, with a fake `nativeFetch`,
+ * and observe that every user `fetch` becomes one POST to the proxy.
+ */
+export const EXEC_EGRESS_SOURCE = `
+function execEgressFetch(nativeFetch, config) {
+  var endpoint = config && config.endpoint;
+  var token = config && config.token;
+  if (!endpoint || !token) {
+    return async function noNetwork() {
+      throw new Error(
+        'exec has no network: the egress proxy is not configured on this deployment'
+      );
+    };
+  }
+  return async function egressFetch(input, init) {
+    var request = new Request(input, init);
+    var headers = {};
+    request.headers.forEach(function (value, name) {
+      headers[name] = value;
+    });
+    var body;
+    if (request.method !== 'GET' && request.method !== 'HEAD') {
+      body = await request.text();
+    }
+    var response = await nativeFetch(endpoint, {
+      method: 'POST',
+      headers: {
+        'content-type': 'application/json',
+        'x-agent-egress': token
+      },
+      body: JSON.stringify({
+        url: request.url,
+        method: request.method,
+        headers: headers,
+        body: body
+      }),
+      redirect: 'manual'
+    });
+    var payload = await response.json().catch(function () {
+      return null;
+    });
+    if (!response.ok || !payload || typeof payload.status !== 'number') {
+      var kind = payload && payload.error;
+      var reason = payload && payload.reason;
+      throw new Error(
+        'egress refused ' +
+          request.url +
+          (kind ? ' (' + kind + ')' : '') +
+          (reason ? ': ' + reason : ' (HTTP ' + response.status + ')')
+      );
+    }
+    return new Response(payload.body == null ? '' : payload.body, {
+      status: payload.status,
+      headers: payload.headers || {}
+    });
+  };
+}
+`;
+
+/**
+ * The code runner, as source. Exported for the same reason as the wrapper.
+ *
+ * `AsyncFunction` is the isolation boundary between the tool's JavaScript and
+ * the user's: the body sees `input` and the globals of the loaded worker, and
+ * nothing from this module's closure. The value has to cross back to the
+ * parent as JSON, so it is normalized here — `undefined` and functions become
+ * `null`, and a circular structure throws, which the tool reports as an error.
+ */
+export const EXEC_RUNNER_SOURCE = `
+async function execRunCode(code, input) {
+  var AsyncFunction = Object.getPrototypeOf(async function () {}).constructor;
+  var fn = new AsyncFunction('input', code);
+  var output = await fn(input);
+  if (output === undefined) return null;
+  var json = JSON.stringify(output);
+  if (json === undefined) return null;
+  return JSON.parse(json);
+}
+`;
+
+/**
  * The one inline module the loaded worker runs.
  *
  * The module is a string rather than a file because `WorkerCode.modules` takes
  * module source: the loaded worker never imports the parent's bundle, and the
- * exact bytes it runs stay visible in this diff. It fails closed in both
- * branches — if `CTX` did not survive the structured clone, the `typeof` guard
- * throws before touching anything.
+ * exact bytes it runs stay visible in this diff. `fetch` is installed on the
+ * first `run`, before user code exists, from `CTX.egress`; from then on every
+ * outbound request is a POST to the proxy.
  */
-const EXEC_MODULE = `
+export const EXEC_MODULE = `
 import { WorkerEntrypoint } from 'cloudflare:workers';
+${EXEC_EGRESS_SOURCE}
+${EXEC_RUNNER_SOURCE}
+var nativeFetch = globalThis.fetch.bind(globalThis);
+var installed = false;
 
-/**
- * The loaded worker's entrypoint. Inert on purpose: no tool is registered yet
- * and the context it would run against is a placeholder, so it refuses rather
- * than pretending to execute.
- */
 export class ExecWorker extends WorkerEntrypoint {
   async run(code, input) {
-    const ctx = this.env && this.env.CTX;
-    if (!ctx || typeof ctx.run !== 'function') {
+    if (typeof code !== 'string' || !code.trim()) {
+      throw new Error('code must be a non-empty string');
+    }
+    var ctx = this.env && this.env.CTX;
+    if (!ctx || typeof ctx.conversationId !== 'string') {
       throw new Error('unavailable: no exec context is bound');
     }
-    return ctx.run(code, input);
+    if (!installed) {
+      globalThis.fetch = execEgressFetch(nativeFetch, ctx.egress);
+      installed = true;
+    }
+    return execRunCode(code, input);
   }
 
   async fetch() {

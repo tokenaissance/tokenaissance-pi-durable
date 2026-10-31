@@ -83,8 +83,8 @@ export interface AgentSessionEnv extends SandboxEnv {
   };
 
   /**
-   * Worker Loader, the isolated runtime for the (not yet registered) `exec`
-   * tool — docs/IMPLEMENTATION.md §6, phase ②.
+   * Worker Loader, the isolated runtime for the `exec` tool —
+   * docs/IMPLEMENTATION.md §6.
    *
    * `get()` returns a loaded-worker stub. The platform's own signature is
    * synchronous; it is declared as a promise here because that is how this
@@ -100,8 +100,19 @@ export interface AgentSessionEnv extends SandboxEnv {
    * The only outbound a loaded `exec` worker may use, passed as its
    * `globalOutbound`. Unset means no internet at all (`null`), not the
    * runtime's default unfiltered outbound.
+   *
+   * It points back at this Worker's `/api/agent/egress`, so the proxy is the
+   * one path and every host goes through `assertEgressUrl`.
    */
   readonly EGRESS?: Fetcher;
+
+  /**
+   * Shared secret for the egress proxy. The Durable Object derives a
+   * per-conversation token from it (`egress-token.ts`) so the loaded worker
+   * never holds the secret itself; the request path compares the header with
+   * this value. Unset means the proxy answers `503` and `exec` has no network.
+   */
+  readonly AGENT_EGRESS_SECRET?: string;
 }
 
 /**

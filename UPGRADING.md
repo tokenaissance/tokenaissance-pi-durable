@@ -46,6 +46,53 @@ exports, permission codes, and behavior that changes for end users.
 
 ---
 
+## 2026-10-31: The `exec` tool ships (EGRESS binding, AGENT_EGRESS_SECRET, two config keys)
+
+Model-written code can now run in a Dynamic Worker per conversation, with a proxied
+internet. **Default off**: nothing changes until an admin turns it on and allowlists a
+user.
+
+**Wrangler config — required for the network.** `scripts/ensure-config.mjs` now also
+applies the `EGRESS` service binding, the same Worker as `SELF`:
+
+```jsonc
+"worker_loaders": [{ "binding": "LOADER" }],
+"services": [
+  { "binding": "SELF",   "service": "<your Worker name>" },
+  { "binding": "EGRESS", "service": "<your Worker name>" }
+]
+```
+
+A hand-maintained `wrangler.jsonc` needs the `EGRESS` entry added; the CI path gets it
+from the script. Without `EGRESS`, `exec` still runs code but has no internet.
+
+**Secret — required, per deployment.** `AGENT_EGRESS_SECRET`, any high-entropy value:
+
+```bash
+npx wrangler secret put AGENT_EGRESS_SECRET --name <your Worker name>
+```
+
+The proxy answers `503` without it, and `/api/health` then reports
+`bindings.egress: false`. The loaded worker never sees the secret; it receives a
+per-conversation HMAC token instead.
+
+**New config keys.** `agent_exec_enabled` (`switch`, default off) and
+`agent_exec_allowlist` (comma-separated emails or user ids, empty = nobody). Both are in
+Admin → Users → Code Execution after this upgrade. An empty allowlist must stay empty
+unless you mean it: the gate opens only when both pass.
+
+**No DDL and no schema change.** The gate is read from the existing config table, and the
+tool stores nothing.
+
+**Behaviour.** `AgentSession.submit` takes a new optional `exec: boolean`. Absent means
+off, so an old Worker talking to a new object during a rolling deploy cannot open the tool.
+`/api/health` gains `bindings.egress`. Keep
+`src/core/agent-runtime/egress-proxy.ts`, `egress-token.ts`, `exec-worker.ts`,
+`tools/exec.ts`, `src/modules/agent/domain/exec.ts` and
+`src/routes/api/agent/egress.ts` together.
+
+---
+
 ## 2026-10-31: Agent token settlement is wired (SELF binding + AGENT_SETTLE_SECRET)
 
 A prompt's one-credit reservation is now followed by a settlement for the tokens

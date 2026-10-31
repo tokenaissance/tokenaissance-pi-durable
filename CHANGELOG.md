@@ -3,6 +3,12 @@
 All notable changes to this deployment. Dates are the date of the deploy that
 carried the change.
 
+## [Unreleased]
+
+### Added
+
+- **The `exec` tool ships**: model-written JavaScript runs in a Dynamic Worker per conversation with no bindings, and reaches the internet only through `/api/agent/egress`, which refuses private/loopback hosts, re-validates every redirect and caps a response at 1 MiB; it is off by default (`agent_exec_enabled` + `agent_exec_allowlist`), needs `LOADER`, the `EGRESS` service binding and `AGENT_EGRESS_SECRET`, and fails closed when either of the last two is missing.
+
 ## [0.2.7] - 2026-10-27
 
 ### Changed
