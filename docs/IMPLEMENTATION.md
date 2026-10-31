@@ -1,7 +1,8 @@
 # Implementation plan v3 — the ⓪ reliability train
 
-Scope: 0.2.7 → next patch. ① withdrawn; ② skeleton shipped, its tool not registered; ③
-deferred; ④ blocked. Every path and line below was checked against the tree.
+Scope: 0.2.7 → 0.3.0. ① withdrawn; ② shipped and registered (`tools/exec.ts`, off by
+default behind the config gate); ③ deferred; ④ blocked, with the revisit gate recorded in
+§6. Every path and line below was checked against the tree.
 
 ## 1. Verdict
 
@@ -71,6 +72,7 @@ Tests extend `tests/abort-audit.test.ts` and `tests/removal.test.ts` (both in `t
 - **① (withdrawn):** keep `ExecutionEnv`/`ContainerExecutionEnv`, ship only G1; re-opening ① needs a pinned dependency, a `v2` migration, mirrored configs, an R2 seed, a removal step and a storage medium.
 - **② (shipped):** `exec-worker.ts` loads one worker per conversation (`tokenaissance-exec-v1:<conversationId>`) with a fresh env holding only `CTX`, `globalOutbound` from `EGRESS` (unset = no network) and `cpuMs` ≤ 10 s; `LOADER` is in `REQUIRED`. The `exec` tool is registered (off by default) behind `agent_exec_enabled` + `agent_exec_allowlist`; its only network is the `/api/agent/egress` proxy, authenticated by `AGENT_EGRESS_SECRET`. Deploy-side notes in `docs/DEPLOY_AGENT.md` §3d.
 - **③:** depth 1 made structural (`agent.tools.remove` plus a runtime owner refusal), child ids indexed from `conversationCreated`, subtree settled from a paged `scanConversations({ownerConversationId})` plus per-child `UsageDoc`, trace published by polling `tx.doc(LiveDoc, childId)`.
+- **④ (blocked):** run with `SANDBOX` unbound (a text-only agent). The revisit gate is four checks, not a date: `files.ts` needs no container; `submit` needs no `syncDown`/`workspaceBytes` while `SANDBOX` is unbound; a text-only worker test passes with `SANDBOX` unset; and exec's workspace tools are container-backed. Today the first two fail — the files route answers 500 without a sandbox, and `submit` calls both unconditionally — so ④ stays blocked.
 
 ## 7. What not to do
 

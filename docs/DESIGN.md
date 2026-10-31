@@ -331,12 +331,15 @@ export class Sandbox extends DurableObject<Env> {
       container.start({
         image: container.images.sandbox,
         instance: 'lite',
-        enableInternet: false,
+        // 编码 agent 需要出网（npm install / curl / API），实际代码传 `true`
+        // （`sandbox.ts` 的 `container()`，取舍写在那里）。
+        enableInternet: true,
       });
       await container.setInactivityTimeout(10 * 60 * 1000);
     }
     const files = new Files(container); // readFile(→Response) / writeFile / stat / mkdir / remove
-    const proc = await container.exec(argv, { cwd: `/workspace/${sessionId}` });
+    // 一会话一容器：`workspaceDir()` 返回 `/workspace`，没有 `<sessionId>` 子目录。
+    const proc = await container.exec(argv, { cwd: '/workspace' });
     const { exitCode, stdout } = await proc.output();
     return { exitCode, stdout: new TextDecoder().decode(stdout) };
   }
@@ -387,18 +390,17 @@ CMD ["sleep", "infinity"]
 
 ## 11. API
 
-| 方法 & 路径                             | 语义                                                                | 返回                          |
-| --------------------------------------- | ------------------------------------------------------------------- | ----------------------------- |
-| `GET /api/agent/sessions`               | 列表                                                                | `PiSessionInfo[]`             |
-| `POST /api/agent/sessions`              | 新建                                                                | `{id}`                        |
-| `POST /api/agent/sessions/:sid/fork`    | 从某会话分叉                                                        | `{id}`                        |
-| `POST /api/agent/sessions/:sid/prompt`  | `{text, operationId, whenBusy?: "followUp" \| "steer"}`             | `202 {accepted, operationId}` |
-| `POST /api/agent/sessions/:sid/steer`   | 运行中插话                                                          | `202`                         |
-| `POST /api/agent/sessions/:sid/abort`   | `{operationId?}`；带 id 时若已 placed 会升级为整会话中止（见 11.1） | `{aborted:boolean}`           |
-| `GET /api/agent/sessions/:sid/messages` | 转录                                                                | `EntryRecord[]`               |
-| `GET /api/agent/sessions/:sid/events`   | SSE                                                                 | `text/event-stream`           |
-| `POST /api/agent/sessions/:sid/model`   | `{provider,id}`                                                     | `200 {ok:true}`               |
-| `POST /api/agent/sessions/:sid/reset`   | `{handoff?}`                                                        | `200 {ok:true}`               |
+| 方法 & 路径                              | 语义                                                                 | 返回                          |
+| ---------------------------------------- | -------------------------------------------------------------------- | ----------------------------- |
+| `GET /api/agent/sessions`                | 列表                                                                 | `PiSessionInfo[]`             |
+| `POST /api/agent/sessions`               | 新建                                                                 | `{id}`                        |
+| `POST /api/agent/sessions/:sid/messages` | `{text, operationId, whenBusy?: "followUp" \| "steer"}` 提交         | `202 {accepted, operationId}` |
+| `GET /api/agent/sessions/:sid/messages`  | 转录                                                                 | `EntryRecord[]`               |
+| `POST /api/agent/sessions/:sid/abort`    | `{operationId?}`；带 id 时若已 placed 会升级为整会话中止（见 11.1）  | `{aborted:boolean}`           |
+| `GET /api/agent/sessions/:sid/events`    | SSE                                                                  | `text/event-stream`           |
+| `GET /api/agent/sessions/:sid/files`     | `?dir=` 列目录；`?path=` 读文件（`&download=1` 强制附件）            | JSON listing / 文件字节       |
+| `PUT /api/agent/sessions/:sid/files`     | `?path=`，请求体写入（按会话配额校验）                               | `{path, size, used, limit}`   |
+| `DELETE /api/agent/sessions/:sid`        | 归档：从列表移除、删 R2 前缀、dispose 容器（见 `DATA_RETENTION.md`） | `{removed:boolean}`           |
 
 > 宿主 `PiReceipt` 是 `{operationId, session, accepted}`（`agents/pi/types.ts:34-39`）；HTTP 层只透出 `{accepted, operationId}`——`session` 已在 URL 里，不必回传。
 
@@ -417,18 +419,19 @@ CMD ["sleep", "infinity"]
 | `wait`               | 只在 `done` / `unanswered` 时 resolve；返回 `{operationId, session, status, reason?, text?}`；未知 id 返回 `unanswered/not_found`，**不抛错**；`signal` 只停止等待   |
 | 幂等                 | 同一 `operationId` 返回 `PiReceipt.accepted === false`；`accepted` 是准入前的预读（不在 Session line 上），并发重复不保证"恰好一次 false"                            |
 | 状态集               | `queued / placed / done / unanswered`，**没有 `withdrawn`**；`reason` ∈ `aborted / not_found / reset / model_error / no_model / stale / faulted`                     |
+| `fork`               | **对象方法，不是路由**：`AgentSession.fork(fromId)` 分叉并播种 `settled:` 基线；目前只有测试调用它                                                                   |
 
 ---
 
 ## 12. 限额与成本
 
-| 资源      | 上限                                                                             | 处理                                          |
-| --------- | -------------------------------------------------------------------------------- | --------------------------------------------- |
-| DO SQLite | 单库 10GB 量级                                                                   | 转录按会话软上限（如 5k entries）+ compaction |
-| SSE 连接  | 打开最小间隔 1 秒/用户                                                           | 超额 429                                      |
-| 容器      | 1/用户；空闲回收用 `setInactivityTimeout(10*60*1000)` 显式设置（不依赖平台默认） | 冷启动提示                                    |
-| 模型      | 每轮 `max_tokens` 4096；每 run 最多 12 轮                                        | 超出 `abort` 并告知                           |
-| 输入      | prompt ≤ 32KB                                                                    | 413                                           |
+| 资源      | 上限                                                                                                            | 处理                                                         |
+| --------- | --------------------------------------------------------------------------------------------------------------- | ------------------------------------------------------------ |
+| DO SQLite | 单库 10GB 量级                                                                                                  | 转录按会话软上限（如 5k entries）+ compaction                |
+| SSE 连接  | 打开最小间隔 1 秒/用户                                                                                          | 超额 429                                                     |
+| 容器      | 1/会话（`<userId>:<conversationId>`）；空闲回收用 `setInactivityTimeout(10*60*1000)` 显式设置（不依赖平台默认） | 冷启动提示                                                   |
+| 模型      | 每轮 `max_tokens` 4096；每 run 最多 12 轮                                                                       | 超出 `abort` 并告知                                          |
+| 工作区    | 提交前 > 1 GiB；上传配额 50 MiB，单文件 10 MiB                                                                  | 413 `{reason:'workspace_full'}`（上传可为 `file_too_large`） |
 
 ---
 
@@ -444,7 +447,7 @@ wrangler.jsonc
 ```
 
 - **版本锁定**：`pi-durable@1.1.0`、`agents@0.28.0` 精确版本（宿主 API 是 experimental）。
-- **升级流程**：本地跑验收清单 → 预发（`env.preview`）→ 用 `fork` 复制一个真实会话做冒烟 → 生产。
+- **升级流程**：本地跑验收清单 → 预发（`env.preview`）→ 用对象方法 `fork` 复制一个真实会话做冒烟（没有 HTTP 路由）→ 生产。
 - **数据兼容**：宿主 migrations 由 `SqliteStorage` 自己跑；升级前备份 `entries`（导出 JSONL）。
 - **回滚**：Worker 版本回滚即可；表结构向前兼容由宿主 migrations 保证，旧 Worker 不保证读新表 → 回滚窗口 ≤ 1 个版本。
 

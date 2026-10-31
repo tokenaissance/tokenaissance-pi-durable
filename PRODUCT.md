@@ -104,7 +104,9 @@ matters:
   download for any file — the transcript only shows what the agent chose to preview.
 - Streaming answers over SSE with reconnect (snapshot restores in-flight state),
   reasoning shown folded under "Thought process", markdown responses.
-- Quotas per user counted in the object; optional per-prompt credit charging.
+- Quotas per user counted in the object; prompt charging is on by default — one credit is
+  reserved when a prompt is accepted, and the run then settles on the tokens it spent, with
+  an explicitly configured price of `0` making it free.
 - Admin: audit events for session created / prompt submitted / run aborted / session
   deleted; health endpoint; usage visible per conversation.
 

@@ -66,14 +66,6 @@ src/core/agent-runtime/  ← DO 内部实现（RPC 对端）
 - 可替换实现：开发=内存、测试=SQLite、生产=RPC
 - **在 RPC 架构中，分层和 Port 抽象更重要**（不是削弱）
 
-### ✅ ToolRuntime 变化轴恰当
-
-```
-ToolRuntime ← 接口（同样的依赖隔离）
-  ├─ SandboxRuntime（@cloudflare/sandbox，容器执行）
-  └─ LocalRuntime（本地 VFS，开发环境）
-```
-
 ---
 
 ## 二、依赖差异分析（实际问题所在）
@@ -88,14 +80,14 @@ ToolRuntime ← 接口（同样的依赖隔离）
 
 **ARCHITECTURE.md 表 6（package.json 改造）**：
 
-| 项目                               | 版本要求 | 现状        | 必要性                    |
-| ---------------------------------- | -------- | ----------- | ------------------------- |
-| `@earendil-works/pi-durable`       | 1.1.0    | ❌          | 🔴 核心：PiHarness 宿主   |
-| `agents`                           | 0.28.0   | ❌          | 🔴 核心：PiHarness 实现   |
-| `@cloudflare/sandbox`              | 1.0.3    | ❌          | 🔴 核心：ToolRuntime 实现 |
-| `@cloudflare/workers-types`        | 最新     | ❌          | 🟡 次要：DO 类型提示      |
-| `wrangler`                         | ≥4.148   | ❌ (4.98.0) | 🟡 次要：config schema    |
-| `@tanstack/react-router-ssr-query` | 最新     | ❌          | 🟡 次要：SSR Query 集成   |
+| 项目                               | 版本要求 | 现状        | 必要性                     |
+| ---------------------------------- | -------- | ----------- | -------------------------- |
+| `@earendil-works/pi-durable`       | 1.1.0    | ❌          | 🔴 核心：PiHarness 宿主    |
+| `agents`                           | 0.28.0   | ❌          | 🔴 核心：PiHarness 实现    |
+| `@cloudflare/sandbox`              | 1.0.3    | ❌          | 🔴 核心：容器 `Files`/执行 |
+| `@cloudflare/workers-types`        | 最新     | ❌          | 🟡 次要：DO 类型提示       |
+| `wrangler`                         | ≥4.148   | ❌ (4.98.0) | 🟡 次要：config schema     |
+| `@tanstack/react-router-ssr-query` | 最新     | ❌          | 🟡 次要：SSR Query 集成    |
 
 ### 为什么会部署失败
 
@@ -380,7 +372,8 @@ DO RPC 不能返回 async iterator，而 `session.events()` 本身返回
 结论：**删掉自建的 `ToolRuntime` port**，改为实现 pi 的 `ExecutionEnv` 并通过
 `HarnessOptions.env` 注入；否则等于在框架已经给出 port 的地方再造一个 port（Clean
 Architecture 的 YAGNI / 依赖倒置都指向后者）。
-`src/modules/agent/ports/tool-runtime.ts` 保留仅作过渡，第 3 步替换为 `SandboxExecutionEnv`。
+该 port 已删除；容器实现是 `src/core/agent-runtime/sandbox-env.ts` 的
+`ContainerExecutionEnv implements ExecutionEnv`，经 `HarnessOptions.env` 注入。
 
 ### 校正 5：wrangler 配置字段（对 4.148 的 schema 逐项核对）
 

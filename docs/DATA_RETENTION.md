@@ -128,9 +128,15 @@ what is about to be thrown away.
 
 Each step is allowed to fail without keeping the conversation on the list. The marker is
 written first, so a removal whose backup delete or container stop fails still disappears
-from the user's list; the failure is logged as `session.backup_remove_failed` or
-`session.sandbox_dispose_failed`, the `purge-pending:` intent stays on disk, and the next
-start retries it.
+from the user's list. A step that rejects keeps the `purge-pending:` intent on disk, and the
+next start retries it: a failed **backup delete** logs `session.backup_remove_failed`, a
+rejected **dispose()** logs `session.sandbox_dispose_failed`. The container stop inside
+`dispose()` is deliberately different: `Sandbox.dispose()` swallows a `container.destroy()`
+that throws, because an unreachable container must not leave the conversation undeletable —
+so `dispose()` resolving does not prove the container stopped.
+`session.sandbox_dispose_failed` therefore covers only a rejected `dispose()` (in practice,
+the storage wipe), and a container the platform could not stop is not retried through
+`purge-pending:`: the platform reaps it with the object, and its disk is ephemeral anyway.
 
 To close the transcript gap above, two ways, in order of preference:
 
