@@ -39,6 +39,9 @@ async function GET() {
         // binding is the path, the secret is what the proxy accepts. Either
         // one missing makes `exec` code-only (blocked network), not open.
         egress: Boolean(env?.EGRESS && env?.AGENT_EGRESS_SECRET),
+        // The per-conversation SQLite workspace. Absent means the Computer flag
+        // degrades to today's tools instead of throwing (logged once).
+        workspace: Boolean(env?.WORKSPACE),
       },
       agent: {
         provider: env?.AI_PROVIDER ?? 'rest',
