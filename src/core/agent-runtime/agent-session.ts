@@ -40,9 +40,11 @@ import {
 import { checkConversationCap } from '@/modules/agent/domain/limits';
 import { deriveTitle } from '@/modules/agent/domain/title';
 import type {
+  QuotaKind,
   SessionGateway,
   SettleIntent,
   SettlePort,
+  SettleResult,
 } from '@/modules/agent/ports';
 
 import { sandboxName } from './addressing';
@@ -80,7 +82,7 @@ interface PurgePending {
   sessionId: string;
 }
 
-export class AgentSession extends DurableObject<Env> {
+export class AgentSession extends DurableObject<Env> implements SessionGateway {
   readonly harness: PiHarness;
 
   /**
@@ -597,7 +599,7 @@ export class AgentSession extends DurableObject<Env> {
    * time; concurrent calls queue on the object, not inside it.
    */
   async claimQuota(
-    kind: string,
+    kind: QuotaKind,
     intervalMs: number
   ): Promise<{ allowed: boolean; retryAfterSeconds?: number }> {
     const key = `quota:${kind}`;
@@ -977,16 +979,18 @@ export class AgentSession extends DurableObject<Env> {
   }
 
   /**
-   * Post one stored intent. `true` means there is nothing left to do —
-   * accepted, or already gone. A `false` leaves it for the drainer.
+   * Post one stored intent. Only `ok: true` deletes it: a failure that may
+   * succeed on a retry stays for the drainer, and a refusal is left for the
+   * drainer to log and surrender (it owns that policy). An intent that is
+   * already gone counts as delivered — there is nothing left to do.
    */
-  private async flushSettleIntent(operationId: string): Promise<boolean> {
+  private async flushSettleIntent(operationId: string): Promise<SettleResult> {
     const key = `settle-intent:${operationId}`;
     const intent = await this.ctx.storage.get<SettleIntent>(key);
-    if (!intent) return true;
-    const accepted = await this.settlePort.post(intent);
-    if (accepted) await this.ctx.storage.delete(key);
-    return accepted;
+    if (!intent) return { ok: true };
+    const result = await this.settlePort.post(intent);
+    if (result.ok) await this.ctx.storage.delete(key);
+    return result;
   }
 
   /** Delete a surrendered intent: it is never going to be charged. */

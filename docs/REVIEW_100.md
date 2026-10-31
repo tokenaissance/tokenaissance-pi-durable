@@ -21,7 +21,7 @@ cause; a cluster counts once however many lenses hit it.
 | 10  | Client submit/cache/reducer edges                                 | P1       | 10     | **fixed** — operationId persisted, transcript aborted on unmount, terminal end clears `running`            |
 | 11  | The "free" billing contract is implicit                           | P1       | 8      | **fixed** — only an explicit `0` is free; unset/invalid warns and charges the default `1`                  |
 | 12  | Removal/tombstone/purge edges                                     | P1       | 5      | **fixed** — reads refused on a tombstone; `purge-pending:` retried on start; remove is three-state         |
-| 13  | Port contracts lie (result shapes, missing `implements`)          | P2       | 10     | open                                                                                                       |
+| 13  | Port contracts lie (result shapes, missing `implements`)          | P2       | 10     | **fixed** — discriminated `SettlePort.post`; adapters declare `implements`; closed `QuotaKind`             |
 | 14  | Tests do not gate the money path                                  | P2       | 16     | open — add payment/credits suites to CI                                                                    |
 | 15  | Docs contradict the shipped key/state                             | P2       | 12     | partly (keys changed again after the doc pass)                                                             |
 | 16  | Exec invents success/cancel semantics                             | P2       | 3      | open                                                                                                       |

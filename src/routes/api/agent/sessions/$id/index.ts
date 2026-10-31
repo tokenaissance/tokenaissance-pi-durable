@@ -39,7 +39,6 @@ async function DELETE({
       gateway,
       request,
       'delete',
-      AGENT_QUOTA.abort,
       session.user.id
     );
     if (quotaLimited) return quotaLimited;

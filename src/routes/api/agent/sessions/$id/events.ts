@@ -100,7 +100,6 @@ async function GET({
     sessionGatewayFor(session.user.id),
     request,
     'watch',
-    AGENT_QUOTA.watch,
     session.user.id
   );
   if (quotaLimited) return quotaLimited;

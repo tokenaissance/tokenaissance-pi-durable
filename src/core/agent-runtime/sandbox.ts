@@ -30,6 +30,7 @@ import { Files } from '@cloudflare/sandbox';
 import { DurableObject } from 'cloudflare:workers';
 
 import type { SandboxEnv } from './env';
+import type { SandboxStub } from './sandbox-env';
 import {
   collectWorkspace,
   escapingType,
@@ -86,7 +87,7 @@ export class OutsideWorkspaceError extends Error {
   }
 }
 
-export class Sandbox extends DurableObject<SandboxEnv> {
+export class Sandbox extends DurableObject<SandboxEnv> implements SandboxStub {
   constructor(ctx: DurableObjectState, env: SandboxEnv) {
     super(ctx, env);
     // A fresh instance starts with no container, but the object may have been

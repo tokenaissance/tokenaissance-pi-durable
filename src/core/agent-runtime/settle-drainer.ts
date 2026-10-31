@@ -6,14 +6,18 @@
  * `Lifecycle` alarm — the same alarm PiHarness already uses — never
  * `waitUntil`, so a failed POST survives eviction and a deploy.
  *
- * Backoff: one minute, doubling, capped at one hour. After 24 hours the intent
- * is surrendered and logged (`agent_settle_surrendered`): the customer's run
- * happened, and a charge no one can deliver must be visible to an operator
- * rather than retried forever.
+ * Backoff: one minute, doubling, capped at one hour. After 24 hours a retryable
+ * failure is surrendered and logged (`agent_settle_surrendered`): the
+ * customer's run happened, and a charge no one can deliver must be visible to
+ * an operator rather than retried forever. A *non-retryable* failure is not
+ * retried at all: the server refused the intent itself, so the first refusal is
+ * logged (`agent_settle_refused`) and dropped. That is the deadline rule —
+ * retryable = 24h from the first failure, non-retryable = one attempt.
  *
  * The closures are supplied by the composition root because the runtime
  * owns the intent format:
- * - `flush(operationId)` posts the stored intent, resolving true only on 2xx.
+ * - `flush(operationId)` posts the stored intent and reports whether it was
+ *   accepted, and whether a failure may succeed on a retry.
  * - `list()` returns the ids of intents still on disk.
  * - `drop(operationId)` deletes a surrendered intent.
  * - `recoverPending()` (optional) turns a durable "run ended, not yet priced"
@@ -35,9 +39,11 @@ import {
   type LifecycleJobOutcome,
 } from 'agents/lifecycle';
 
+import type { SettleResult } from '@/modules/agent/ports/settle';
+
 export interface SettleDrainerPorts {
-  /** Post one stored intent. `true` only when the Worker accepted it (2xx). */
-  flush(operationId: string): Promise<boolean>;
+  /** Post one stored intent; `ok` only when the Worker accepted it (2xx). */
+  flush(operationId: string): Promise<SettleResult>;
   /** Ids of `settle-intent:*` records still on disk. */
   list(): Promise<string[]>;
   /** Remove a surrendered intent so startup recovery cannot retry it past the deadline. */
@@ -98,13 +104,36 @@ export class SettleDrainer extends LifecycleCapability {
     if (!operationId) return;
 
     const state = (await this.state(operationId)) ?? this.fresh();
-    const accepted = await this.ports.flush(operationId).catch(() => false);
-    if (accepted) {
+    const result = await this.ports
+      .flush(operationId)
+      // A closure that throws is transport trouble, not a refusal.
+      .catch(
+        (error: unknown): SettleResult => ({
+          ok: false,
+          retryable: true,
+          reason: error instanceof Error ? error.message : String(error),
+        })
+      );
+    if (result.ok) {
       await this.lifecycle.storage.delete(stateKey(operationId));
       return;
     }
 
     const attempts = state.attempts + 1;
+    if (!result.retryable) {
+      // The server refused this intent, so a retry cannot change the answer.
+      // Log it once and drop it: keeping it would make every future `onStart`
+      // list it again, which is the "retried forever" this flag exists to stop.
+      await this.ports.drop(operationId).catch(() => {});
+      await this.lifecycle.storage.delete(stateKey(operationId));
+      logAgent('agent_settle_refused', {
+        operationId,
+        attempts,
+        reason: result.reason,
+      });
+      return;
+    }
+
     const delay = Math.min(
       MAX_DELAY_MS,
       INITIAL_DELAY_MS * 2 ** Math.min(attempts - 1, 20)

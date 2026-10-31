@@ -8,6 +8,10 @@
 // The transcript is stubbed: a worker test has no model, and pi's entries are the
 // only input `usageOfEntries` needs. Everything below the transcript — the
 // watermark keys, the intent, the marker, the port calls — is real storage.
+import type {
+  LifecycleJobContext,
+  LifecycleJobOutcome,
+} from 'agents/lifecycle';
 import { env, runInDurableObject } from 'cloudflare:test';
 import { describe, expect, it } from 'vitest';
 
@@ -59,7 +63,10 @@ function seams(instance: AgentSession) {
   return instance as unknown as {
     harness: HarnessSeam;
     settlePort: SettlePort;
-    settleDrainer: { onStart(): Promise<void> };
+    settleDrainer: {
+      onStart(): Promise<void>;
+      onJob(context: LifecycleJobContext): Promise<LifecycleJobOutcome>;
+    };
     settleWhenDone(
       sessionId: string,
       operationId: string,
@@ -77,7 +84,7 @@ function countingPort() {
     port: {
       post: async (intent: SettleIntent) => {
         posts.push(intent);
-        return true;
+        return { ok: true } as const;
       },
     } satisfies SettlePort,
   };
@@ -327,5 +334,73 @@ describe('durable settlement intent', () => {
     // reaches the caller instead of being swallowed by the `finally`.
     expect(result.backupsRemoved).toEqual(['user-settle-backup:conv-b']);
     expect(result.failure).toBe('syncUp exploded');
+  });
+});
+
+describe('settle drainer', () => {
+  const intent = {
+    userId: 'user-settle-drain',
+    sessionId: 'conv-drain',
+    operationId: 'op-drain',
+    tokens: 100,
+    watermark: 100,
+    reserved: 0,
+  } satisfies SettleIntent;
+
+  it('keeps and reschedules a retryable failure', async () => {
+    const stub = env.SESSION.get(env.SESSION.idFromName('user-settle-drain-1'));
+
+    const result = await runInDurableObject(stub, async (instance, state) => {
+      const seam = seams(instance);
+      await state.storage.put('settle-intent:op-drain', intent);
+      seam.settlePort = {
+        post: async () => ({ ok: false, retryable: true, reason: 'http 503' }),
+      };
+
+      const outcome = await seam.settleDrainer.onJob({
+        job: { payload: { operationId: 'op-drain' } },
+      } as unknown as LifecycleJobContext);
+
+      return {
+        intent: await state.storage.get('settle-intent:op-drain'),
+        retry: await state.storage.get<{ attempts: number }>(
+          'settle-retry:op-drain'
+        ),
+        outcome,
+      };
+    });
+
+    // The charge is still owed: the intent stays and the next attempt is scheduled.
+    expect(result.intent).toBeDefined();
+    expect(result.retry?.attempts).toBe(1);
+    expect(result.outcome).toEqual({ rescheduleAt: expect.any(Number) });
+  });
+
+  it('logs and drops a non-retryable refusal instead of retrying it', async () => {
+    const stub = env.SESSION.get(env.SESSION.idFromName('user-settle-drain-2'));
+
+    const result = await runInDurableObject(stub, async (instance, state) => {
+      const seam = seams(instance);
+      await state.storage.put('settle-intent:op-drain', intent);
+      seam.settlePort = {
+        post: async () => ({ ok: false, retryable: false, reason: 'http 403' }),
+      };
+
+      const outcome = await seam.settleDrainer.onJob({
+        job: { payload: { operationId: 'op-drain' } },
+      } as unknown as LifecycleJobContext);
+
+      return {
+        intent: await state.storage.get('settle-intent:op-drain'),
+        retry: await state.storage.get('settle-retry:op-drain'),
+        outcome,
+      };
+    });
+
+    // A refusal is terminal: no state, no intent, no reschedule — so neither the
+    // alarm nor the next `onStart` can retry it forever.
+    expect(result.intent).toBeUndefined();
+    expect(result.retry).toBeUndefined();
+    expect(result.outcome).toBeUndefined();
   });
 });

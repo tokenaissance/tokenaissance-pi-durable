@@ -18,6 +18,15 @@
 
 import type { SessionSummary, StreamFrame, TranscriptEntry } from '../domain';
 
+/**
+ * The per-user budget buckets a caller may claim.
+ *
+ * Closed on purpose: the adapter uses the value as a storage key, and the
+ * request layer maps it to an interval. An arbitrary string would compile
+ * everywhere and silently open an unmetered bucket.
+ */
+export type QuotaKind = 'create' | 'submit' | 'watch' | 'abort' | 'delete';
+
 export interface SessionGateway {
   /**
    * Claim one unit of a per-user budget.
@@ -29,7 +38,7 @@ export interface SessionGateway {
    * `allowed: false` carries the seconds to wait, for the `retry-after` header.
    */
   claimQuota(
-    kind: string,
+    kind: QuotaKind,
     intervalMs: number
   ): Promise<{ allowed: boolean; retryAfterSeconds?: number }>;
 

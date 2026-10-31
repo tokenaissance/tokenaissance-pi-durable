@@ -36,10 +36,28 @@ export interface SettleIntent {
   freeRun?: boolean;
 }
 
+/**
+ * What posting one intent achieved.
+ *
+ * A boolean collapsed three outcomes into two, so the drainer could not tell
+ * "the transport failed, try again" from "the server will never take this".
+ * The failure modes stay apart on purpose:
+ * - `retryable: true` — transport failure, a 5xx, or a 408/429: the same
+ *   intent may be accepted later, so the caller keeps it and the drainer
+ *   retries.
+ * - `retryable: false` — the server refused this intent (any other 4xx):
+ *   posting it again cannot change the answer, so it is logged and dropped
+ *   instead of occupying the retry queue until the deadline.
+ */
+export type SettleResult =
+  | { ok: true }
+  | { ok: false; retryable: boolean; reason: string };
+
 export interface SettlePort {
   /**
-   * Post one intent. Resolves `true` only when the request was accepted, so
-   * the caller can keep the intent and retry; it never throws.
+   * Post one intent. Resolves `{ ok: true }` only when the request was
+   * accepted; a failure says whether it may succeed on a retry, and why it
+   * failed. Never throws.
    */
-  post(intent: SettleIntent): Promise<boolean>;
+  post(intent: SettleIntent): Promise<SettleResult>;
 }

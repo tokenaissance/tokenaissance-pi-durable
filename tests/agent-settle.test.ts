@@ -150,16 +150,28 @@ function bindingThat(reply: () => Promise<Response>) {
 test('the service binding reports accepted only for a 2xx', async () => {
   for (const status of [200, 204, 299]) {
     const { binding } = bindingThat(async () => new Response(null, { status }));
-    assert.equal(
+    assert.deepEqual(
       await new ServiceBindingSettle(binding, 's3cret').post(intent),
-      true
+      { ok: true }
     );
   }
-  for (const status of [300, 400, 403, 500]) {
+});
+
+test('a non-transient refusal is final, a 5xx or 408/429 is retryable', async () => {
+  // The server understood the request and said no: posting it again cannot help.
+  for (const status of [300, 400, 401, 403, 404, 422]) {
     const { binding } = bindingThat(async () => new Response(null, { status }));
-    assert.equal(
+    assert.deepEqual(
       await new ServiceBindingSettle(binding, 's3cret').post(intent),
-      false
+      { ok: false, retryable: false, reason: `http ${status}` }
+    );
+  }
+  // Transient even though they are 4xx, and every 5xx.
+  for (const status of [408, 429, 500, 503]) {
+    const { binding } = bindingThat(async () => new Response(null, { status }));
+    assert.deepEqual(
+      await new ServiceBindingSettle(binding, 's3cret').post(intent),
+      { ok: false, retryable: true, reason: `http ${status}` }
     );
   }
 });
@@ -178,18 +190,24 @@ test('the service binding posts the intent and the shared secret', async () => {
   assert.deepEqual(JSON.parse(String(calls[0].init?.body)), intent);
 });
 
-test('the service binding never throws', async () => {
+test('a transport failure is retryable, not a refusal', async () => {
   const { binding } = bindingThat(async () => {
     throw new Error('service binding unavailable');
   });
-  assert.equal(
+  assert.deepEqual(
     await new ServiceBindingSettle(binding, 's3cret').post(intent),
-    false
+    { ok: false, retryable: true, reason: 'service binding unavailable' }
   );
 });
 
-test('without both bindings the no-op port refuses instead of charging', async () => {
-  assert.equal(await new NoopSettle().post(intent), false);
+test('without both bindings the no-op port keeps the intent instead of charging', async () => {
+  // A redeploy that adds the binding is what fixes this, so it is worth a retry
+  // until the drainer's deadline — unlike a server refusal.
+  assert.deepEqual(await new NoopSettle().post(intent), {
+    ok: false,
+    retryable: true,
+    reason: 'settlement is not configured',
+  });
   assert.ok(createSettlePort({}) instanceof NoopSettle);
   assert.ok(
     createSettlePort({ SELF: { fetch: async () => new Response() } }) instanceof

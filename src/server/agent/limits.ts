@@ -8,6 +8,7 @@
 // flood) and the user id after auth (stops one account sidestepping the IP bucket
 // by switching networks). Both come from `enforceMinIntervalRateLimit`, so the
 // behaviour and the 429 body match the rest of the template.
+import type { QuotaKind } from '@/modules/agent/ports';
 import { enforceMinIntervalRateLimit } from '@/lib/rate-limit';
 
 /** Intervals in ms, chosen per endpoint cost rather than as one blanket value. */
@@ -21,6 +22,34 @@ export const AGENT_QUOTA = {
   /** Abort is a safety valve, so it is allowed to be frequent. */
   abort: 500,
 } as const;
+
+/**
+ * The interval for one budget bucket.
+ *
+ * The switch is the completeness check: `QuotaKind` is a closed union, so
+ * adding a kind fails compilation here until its interval is chosen. Two kinds
+ * may share an interval (`abort` and `delete` are both safety valves) but they
+ * stay separate storage keys, because each is its own bucket in the object.
+ */
+export function agentQuotaInterval(kind: QuotaKind): number {
+  switch (kind) {
+    case 'create':
+      return AGENT_QUOTA.createSession;
+    case 'submit':
+      return AGENT_QUOTA.submit;
+    case 'watch':
+      return AGENT_QUOTA.watch;
+    case 'abort':
+    case 'delete':
+      return AGENT_QUOTA.abort;
+    default:
+      return assertNever(kind);
+  }
+}
+
+function assertNever(value: never): never {
+  throw new Error(`Unhandled agent quota kind: ${String(value)}`);
+}
 
 /**
  * Apply a quota bucket.
@@ -74,15 +103,15 @@ export function quotaResponse(retryAfterSeconds: number): Response {
 export async function claimUserQuota(
   gateway: {
     claimQuota(
-      kind: string,
+      kind: QuotaKind,
       intervalMs: number
     ): Promise<{ allowed: boolean; retryAfterSeconds?: number }>;
   },
   request: Request,
-  kind: string,
-  intervalMs: number,
+  kind: QuotaKind,
   userId: string
 ): Promise<Response | null> {
+  const intervalMs = agentQuotaInterval(kind);
   try {
     const claim = await gateway.claimQuota(kind, intervalMs);
     return claim.allowed ? null : quotaResponse(claim.retryAfterSeconds ?? 1);

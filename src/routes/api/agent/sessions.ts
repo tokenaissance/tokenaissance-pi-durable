@@ -46,7 +46,6 @@ async function POST({ request }: { request: Request }) {
       sessionGatewayFor(session.user.id),
       request,
       'create',
-      AGENT_QUOTA.createSession,
       session.user.id
     );
     if (quotaLimited) return quotaLimited;

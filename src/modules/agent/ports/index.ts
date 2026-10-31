@@ -14,5 +14,5 @@
  * Use-cases depend on these interfaces only, not implementations.
  */
 
-export type { SessionGateway } from './session-gateway';
-export type { SettleIntent, SettlePort } from './settle';
+export type { QuotaKind, SessionGateway } from './session-gateway';
+export type { SettleIntent, SettlePort, SettleResult } from './settle';

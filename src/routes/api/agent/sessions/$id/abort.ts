@@ -41,7 +41,6 @@ async function POST({
       sessionGatewayFor(session.user.id),
       request,
       'abort',
-      AGENT_QUOTA.abort,
       session.user.id
     );
     if (quotaLimited) return quotaLimited;
