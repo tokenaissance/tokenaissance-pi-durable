@@ -23,6 +23,7 @@ const steps = [
   ...(skipInstall
     ? []
     : [['install', 'pnpm', ['install', '--frozen-lockfile']]]),
+  ['money path tests', 'pnpm', ['test:money']],
   ['build', 'pnpm', ['cf:build']],
   ['types', 'npx', ['tsc', '--noEmit', '-p', 'tsconfig.json']],
   ['agent tests', 'pnpm', ['test:agent']],

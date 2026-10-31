@@ -28,6 +28,14 @@ jobs:
       - name: Install
         run: pnpm install --frozen-lockfile
 
+      # The ledger first, and as its own named step: a broken debit, settlement
+      # replay or refund has to read as "Money path tests", not as one of a
+      # hundred-odd agent failures further down. Each suite provisions its own
+      # throwaway SQLite database with `drizzle-kit push`, so this step needs a
+      # build neither for generated files nor a service container for a DB.
+      - name: Money path tests
+        run: pnpm test:money
+
       # The build reads VITE_* through Vite's env loading; nothing here is secret.
       - name: Local env for the build
         run: |
