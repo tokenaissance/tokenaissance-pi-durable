@@ -36,3 +36,49 @@ export function sessionGatewayFor(userId: string): SessionGateway {
 export function agentRuntimeAvailable(): boolean {
   return !!workerEnv()?.SESSION;
 }
+
+/**
+ * Whether a conversation id belongs to this user.
+ *
+ * A conversation id is a small per-user integer (pi numbers sessions per store), so
+ * a foreign id is not distinguishable by shape from the caller's own. The user's
+ * session object is the authority — it holds only that user's conversations — so
+ * "exists in this object" and "belongs to this user" are the same question.
+ *
+ * The probe is `messages()` rather than `list()` on purpose: `list()` folds every
+ * conversation's transcript to build summaries, and this runs for every workspace
+ * listing *and every inline image* the transcript renders. One conversation's read
+ * finds an unknown id just as well: the harness throws `Unknown pi session` (or
+ * `Invalid pi session` for a non-numeric id), and anything else is a real failure,
+ * not a 404. `list()` would also hide archived conversations; those still belong
+ * to the caller, and removing one disposes the container and its R2 prefix, so
+ * there is nothing left to serve.
+ */
+export async function conversationBelongsTo(
+  userId: string,
+  sessionId: string
+): Promise<boolean> {
+  return conversationIn(sessionGatewayFor(userId), sessionId);
+}
+
+/**
+ * The probe itself, over the one gateway method it needs.
+ *
+ * Split out so the "unknown is 404, a dead object is 500" distinction is testable
+ * without a Durable Object — getting it backwards would either hide an outage as a
+ * missing conversation or turn a foreign id into a 500.
+ */
+export async function conversationIn(
+  gateway: Pick<SessionGateway, 'messages'>,
+  sessionId: string
+): Promise<boolean> {
+  try {
+    await gateway.messages(sessionId);
+    return true;
+  } catch (error) {
+    if (/Unknown pi session|Invalid pi session/i.test(String(error))) {
+      return false;
+    }
+    throw error;
+  }
+}

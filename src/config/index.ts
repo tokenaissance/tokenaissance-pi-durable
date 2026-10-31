@@ -97,6 +97,11 @@ export const envConfigs: Record<string, string> = {
   storage_public_domain: procEnv.STORAGE_PUBLIC_DOMAIN ?? '',
   inline_image_max_kb: procEnv.INLINE_IMAGE_MAX_KB ?? '2048',
 
+  // Agent workspace
+  // Per-conversation byte quota enforced by the files route's upload handler.
+  // Unset (or unparseable) falls back to `WORKSPACE_TOTAL_MAX_BYTES` (50 MiB).
+  agent_workspace_max_bytes: procEnv.AGENT_WORKSPACE_MAX_BYTES ?? '',
+
   // AI
   // OpenAI / Anthropic are admin-panel-only (like Gemini/Fal). No env fallback:
   // OPENAI_API_KEY / ANTHROPIC_API_KEY are common ambient vars, and falling back

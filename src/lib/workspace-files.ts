@@ -24,6 +24,41 @@ export const WORKSPACE_PREVIEW_MAX_BYTES = 5 * 1024 * 1024;
 export const WORKSPACE_DOWNLOAD_MAX_BYTES = 25 * 1024 * 1024;
 
 /**
+ * How many bytes one conversation's workspace may hold in total.
+ *
+ * This is a quota on what the route itself may add, not on what the agent writes:
+ * the agent's own ceiling is `MAX_WORKSPACE_BYTES` (1 GiB) in the sandbox and is
+ * checked before a run. 50 MiB matches `MAX_TOTAL_BYTES`, the amount a backup
+ * copies out, so a workspace that stays inside this quota is fully recoverable.
+ * `AGENT_WORKSPACE_MAX_BYTES` overrides it for a deployment.
+ */
+export const WORKSPACE_TOTAL_MAX_BYTES = 50 * 1024 * 1024;
+
+/**
+ * The largest single file an upload may carry.
+ *
+ * One entry buffers in the Worker before it reaches the container, so it is well
+ * under the quota: a 50 MiB body on a Worker with a 128 MiB isolate is how a quota
+ * turns into an out-of-memory 500.
+ */
+export const WORKSPACE_UPLOAD_MAX_BYTES = 10 * 1024 * 1024;
+
+/** The quota in bytes: a positive override, or the built-in default. */
+export function workspaceQuotaBytes(value?: string | number | null): number {
+  const parsed = typeof value === 'number' ? value : Number(value);
+  return Number.isFinite(parsed) && parsed > 0
+    ? Math.floor(parsed)
+    : WORKSPACE_TOTAL_MAX_BYTES;
+}
+
+/** The reason a 413 gives: it carries the numbers the panel needs to act on. */
+export function workspaceQuotaMessage(used: number, limit: number): string {
+  return `This conversation's workspace is using ${formatBytes(used)} of its ${formatBytes(
+    limit
+  )} quota. Delete files to upload more.`;
+}
+
+/**
  * One directory returns at most this many entries.
  *
  * The browser is a reading aid, not a file manager: deeper folders have their own

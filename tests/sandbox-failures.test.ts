@@ -22,6 +22,11 @@ import {
   workspaceKey,
 } from '@/core/agent-runtime/workspace-backup';
 
+// The route's decision layer, run against the real `Sandbox.syncDown`: the restore is
+// the part a fake would paper over, and this file already builds the object without a
+// container.
+import { serveWorkspaceRequest } from '../src/routes/api/agent/sessions/$id/files';
+
 const encoder = new TextEncoder();
 const decoder = new TextDecoder();
 
@@ -747,6 +752,63 @@ test('a backup writes every file before the manifest that lists them', async () 
     ['README.md', 'notes/state.txt']
   );
   assert.match(manifest.savedAt, /^\d{4}-\d{2}-\d{2}T/);
+});
+
+test('the files route restores a cold workspace before it lists it', async () => {
+  // The real `Sandbox.syncDown` over an in-memory bucket: the route's job is to call
+  // it before `readDirectory`, and the fake below makes a cold disk observable.
+  const workspace = 'user-1:7';
+  const backups = bucketWith({
+    [manifestKey(workspace)]: JSON.stringify({
+      version: 1,
+      savedAt: 'then',
+      files: [{ path: 'state.txt', size: 3 }],
+    }),
+    [workspaceKey(workspace, 'state.txt')]: 'ok!',
+  });
+
+  const sandbox = syncSandbox({ bucket: backups.bucket });
+  const disk = new Map<string, Uint8Array>();
+  Object.assign(sandbox, {
+    readDirectory: async () =>
+      [...disk.keys()].map((path) => ({
+        name: path.slice(path.lastIndexOf('/') + 1),
+        type: 'file',
+      })),
+    writeFile: async (
+      _sessionId: string,
+      path: string,
+      content: Uint8Array
+    ) => {
+      disk.set(path, content);
+    },
+    stat: async (_sessionId: string, path: string) => ({
+      type: 'file',
+      size: disk.get(path)?.byteLength ?? 0,
+    }),
+  });
+
+  const response = await serveWorkspaceRequest({
+    method: 'GET',
+    url: new URL('https://app.test/api/agent/sessions/7/files?dir='),
+    body: null,
+    headers: new Headers(),
+    userId: 'user-1',
+    sessionId: '7',
+    ownsConversation: async () => true,
+    openSandbox: () => sandbox,
+  });
+
+  assert.equal(response.status, 200);
+  const json = (await response.json()) as {
+    data: { entries: Array<{ name: string; size?: number }> };
+  };
+  // Without the restore this was `entries: []` on a cold container — indistinguishable
+  // from a conversation that never wrote a file.
+  assert.deepEqual(json.data.entries, [
+    { name: 'state.txt', path: 'state.txt', kind: 'file', size: 3 },
+  ]);
+  assert.equal(new TextDecoder().decode(disk.get('state.txt')), 'ok!');
 });
 
 test('removing a backup deletes every page of the prefix, not just the first', async () => {

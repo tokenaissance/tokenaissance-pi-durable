@@ -1,11 +1,14 @@
 // The rules the workspace browser and its API route share.
 //
-// Two things are pinned here. The caps, because the panel refuses a download the route
-// would also refuse — one number, not two that drift. And the preview allow-list,
-// because it is a security boundary: a file served inline renders on this origin, and
-// an SVG can carry script, so it must never be in the inline set.
+// The caps, because the panel refuses a download the route would also refuse — one
+// number, not two that drift. The preview allow-list, because it is a security
+// boundary: a file served inline renders on this origin, and an SVG can carry script,
+// so it must never be in the inline set. And the route's decisions, because ownership,
+// the upload quota and restore-before-read are the three ways an empty listing used to
+// look like the truth.
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
+import { conversationIn } from '@/server/agent/session-gateway';
 
 import {
   formatBytes,
@@ -14,14 +17,22 @@ import {
   WORKSPACE_MAX_ENTRIES,
   WORKSPACE_PREVIEW_MAX_BYTES,
   WORKSPACE_PREVIEW_TYPES,
+  WORKSPACE_TOTAL_MAX_BYTES,
   workspaceExtension,
   workspaceFileUrl,
   workspaceListUrl,
+  workspaceQuotaBytes,
 } from '@/lib/workspace-files';
 
-// The validator lives with the route it guards; importing it is what keeps this suite
-// about the rule instead of a copy of it.
-import { workspacePathParam } from '../src/routes/api/agent/sessions/$id/files';
+// The validator and the request decisions live with the route they guard; importing
+// them is what keeps this suite about the rule instead of a copy of it.
+import {
+  readBodyAtMost,
+  serveWorkspaceRequest,
+  workspacePathParam,
+  type WorkspaceRequestInput,
+  type WorkspaceSandbox,
+} from '../src/routes/api/agent/sessions/$id/files';
 
 test('only raster images are shown inline', () => {
   for (const ext of ['png', 'jpg', 'jpeg', 'gif', 'webp', 'avif']) {
@@ -108,4 +119,252 @@ test('a path parameter that cannot be a workspace path is refused', () => {
   for (const value of refused) {
     assert.equal(workspacePathParam(value), null, JSON.stringify(value));
   }
+});
+
+// ── The route's decisions ─────────────────────────────────────────────────────
+//
+// A fake Sandbox is the whole point: these tests assert what the route does before it
+// touches a container, which is exactly where the ownership and quota rules live.
+
+const encoder = new TextEncoder();
+
+/** A Sandbox double that records every call, so "did not touch it" is testable. */
+function sandboxDouble(overrides: Partial<WorkspaceSandbox> = {}) {
+  const touched: string[] = [];
+  const sandbox: WorkspaceSandbox = {
+    readFile: async () => ({
+      body: encoder.encode('hi'),
+      size: 2,
+    }),
+    stat: async () => ({ type: 'file', size: 2 }),
+    readDirectory: async () => [{ name: 'a.txt', type: 'file' }],
+    writeFile: async (_sessionId, path, content) => {
+      touched.push(`write:${path}:${content.byteLength}`);
+    },
+    syncDown: async () => ({ files: 0, bytes: 0, reason: 'no-manifest' }),
+    workspaceBytes: async () => 0,
+    ...overrides,
+  };
+  return { sandbox, touched };
+}
+
+/** One call to the route's decision layer, with everything irrelevant defaulted. */
+function serve(overrides: Partial<WorkspaceRequestInput> = {}) {
+  const { sandbox } = sandboxDouble();
+  return serveWorkspaceRequest({
+    method: 'GET',
+    url: new URL('https://app.test/api/agent/sessions/7/files?dir='),
+    body: null,
+    headers: new Headers(),
+    userId: 'user-1',
+    sessionId: '7',
+    ownsConversation: async () => true,
+    openSandbox: () => sandbox,
+    quotaBytes: 1_000,
+    ...overrides,
+  });
+}
+
+test('a conversation the caller does not own is a 404 before the sandbox is opened', async () => {
+  const { sandbox, touched } = sandboxDouble();
+  let opened = 0;
+  const response = await serve({
+    ownsConversation: async () => false,
+    openSandbox: () => {
+      opened += 1;
+      return sandbox;
+    },
+  });
+
+  // 404, not 403: a different status for "unknown" and "someone else's" would confirm
+  // that the id exists. The body is the same for both.
+  assert.equal(response.status, 404);
+  assert.deepEqual(await response.json(), {
+    code: -1,
+    message: 'Conversation not found',
+    data: { reason: 'not_found' },
+  });
+  // Not even a container start, a backup read, or a directory listing.
+  assert.equal(opened, 0);
+  assert.deepEqual(touched, []);
+});
+
+test('an upload over the quota is a 413 and writes nothing, whatever Content-Length claims', async () => {
+  const { sandbox, touched } = sandboxDouble({
+    // 10 bytes left of a 1000-byte quota.
+    workspaceBytes: async () => 990,
+  });
+  const body = encoder.encode('x'.repeat(64));
+
+  const response = await serve({
+    method: 'PUT',
+    url: new URL('https://app.test/api/agent/sessions/7/files?path=big.bin'),
+    // A lie: every proxy would forward 1, and the old code had no other count.
+    headers: new Headers({ 'content-length': '1' }),
+    body: new Response(body).body,
+    openSandbox: () => sandbox,
+  });
+
+  assert.equal(response.status, 413);
+  const json = (await response.json()) as {
+    data: { reason: string; used: number; limit: number };
+  };
+  assert.equal(json.data.reason, 'workspace_full');
+  assert.equal(json.data.used, 990);
+  assert.equal(json.data.limit, 1_000);
+  assert.deepEqual(touched, []);
+});
+
+test('an upload inside the quota writes exactly the bytes it counted', async () => {
+  const { sandbox, touched } = sandboxDouble({
+    workspaceBytes: async () => 100,
+  });
+  const body = encoder.encode('hello');
+
+  const response = await serve({
+    method: 'PUT',
+    url: new URL('https://app.test/api/agent/sessions/7/files?path=notes.txt'),
+    // No declared length at all: a chunked body still has to be counted.
+    body: new Response(body).body,
+    openSandbox: () => sandbox,
+  });
+
+  assert.equal(response.status, 200);
+  const json = (await response.json()) as {
+    data: { path: string; size: number; used: number };
+  };
+  assert.equal(json.data.path, 'notes.txt');
+  assert.equal(json.data.size, 5);
+  assert.equal(json.data.used, 105);
+  assert.deepEqual(touched, ['write:notes.txt:5']);
+});
+
+test('a failed restore is a 500 carrying its reason, not an empty listing', async () => {
+  let listed = false;
+  const { sandbox } = sandboxDouble({
+    syncDown: async () => ({
+      files: 0,
+      bytes: 0,
+      reason: 'restore-list-failed',
+    }),
+    readDirectory: async () => {
+      listed = true;
+      return [];
+    },
+  });
+
+  const response = await serve({ openSandbox: () => sandbox });
+
+  assert.equal(response.status, 500);
+  const json = (await response.json()) as {
+    data: { reason: string; files: number };
+  };
+  assert.equal(json.data.reason, 'restore-list-failed');
+  // The directory was never read: "0 files" cannot stand in for "could not read it".
+  assert.equal(listed, false);
+});
+
+test('a file read also restores first, and a failure does not read as "not found"', async () => {
+  let read = false;
+  const { sandbox } = sandboxDouble({
+    syncDown: async () => ({ files: 0, bytes: 0, reason: 'restore-failed' }),
+    readFile: async () => {
+      read = true;
+      return { body: encoder.encode('hi'), size: 2 };
+    },
+  });
+
+  const response = await serve({
+    url: new URL('https://app.test/api/agent/sessions/7/files?path=state.txt'),
+    openSandbox: () => sandbox,
+  });
+
+  assert.equal(response.status, 500);
+  assert.equal(
+    ((await response.json()) as { data: { reason: string } }).data.reason,
+    'restore-failed'
+  );
+  assert.equal(read, false);
+});
+
+test('the restore runs before the listing, so a cold container shows its files', async () => {
+  let restored = false;
+  const { sandbox } = sandboxDouble({
+    syncDown: async () => {
+      restored = true;
+      return { files: 1, bytes: 3, reason: 'restored' };
+    },
+    readDirectory: async () =>
+      restored ? [{ name: 'state.txt', type: 'file' }] : [],
+  });
+
+  const response = await serve({ openSandbox: () => sandbox });
+
+  assert.equal(response.status, 200);
+  const json = (await response.json()) as {
+    data: { entries: Array<{ name: string }> };
+  };
+  assert.deepEqual(
+    json.data.entries.map((entry) => entry.name),
+    ['state.txt']
+  );
+});
+
+test('the body count, not the declared length, is what the quota sees', async () => {
+  // Under the cap: accepted, with the actual count.
+  const ok = await readBodyAtMost(new Response(encoder.encode('abcd')).body, 4);
+  assert.deepEqual(ok, { ok: true, bytes: encoder.encode('abcd') });
+
+  // One byte over: refused, and it says how much actually arrived.
+  const over = await readBodyAtMost(
+    new Response(encoder.encode('abcde')).body,
+    4
+  );
+  assert.equal(over.ok, false);
+  if (!over.ok) {
+    assert.equal(over.bytes, 5);
+    assert.equal(over.maxBytes, 4);
+  }
+});
+
+test('only a missing conversation is a 404; a broken object stays a 500', async () => {
+  // The object is per-user, so "exists here" is "belongs to this user". The two
+  // harness messages below are the foreign/unknown id; anything else is an outage and
+  // must not be reported as "conversation not found".
+  assert.equal(await conversationIn({ messages: async () => [] }, '7'), true);
+  for (const message of ['Unknown pi session 7', 'Invalid pi session "abc"']) {
+    assert.equal(
+      await conversationIn(
+        {
+          messages: async () => {
+            throw new Error(message);
+          },
+        },
+        '7'
+      ),
+      false,
+      message
+    );
+  }
+  await assert.rejects(
+    () =>
+      conversationIn(
+        {
+          messages: async () => {
+            throw new Error('Durable Object reset');
+          },
+        },
+        '7'
+      ),
+    /Durable Object reset/
+  );
+});
+
+test('the quota is a byte count with a sane default and an override', () => {
+  assert.equal(workspaceQuotaBytes(undefined), WORKSPACE_TOTAL_MAX_BYTES);
+  assert.equal(workspaceQuotaBytes(''), WORKSPACE_TOTAL_MAX_BYTES);
+  assert.equal(workspaceQuotaBytes('not a number'), WORKSPACE_TOTAL_MAX_BYTES);
+  assert.equal(workspaceQuotaBytes('0'), WORKSPACE_TOTAL_MAX_BYTES);
+  assert.equal(workspaceQuotaBytes('1048576'), 1024 * 1024);
+  assert.ok(WORKSPACE_TOTAL_MAX_BYTES >= WORKSPACE_DOWNLOAD_MAX_BYTES);
 });
