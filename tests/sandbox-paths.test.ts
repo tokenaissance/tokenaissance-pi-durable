@@ -22,6 +22,7 @@ import { ContainerExecutionEnv } from '@/core/agent-runtime/sandbox-env';
 
 /** The env only calls the sandbox; these tests never get that far. */
 const stub = {} as never;
+const encoder = new TextEncoder();
 
 function env(): ContainerExecutionEnv {
   return new ContainerExecutionEnv(stub, '7', 'sandbox:probe');
@@ -149,18 +150,41 @@ function containerWith(exec: Container['exec']): Container {
 
 function processWith(
   output: ExecProcess['output'],
-  onKill?: () => void
+  onKill?: () => void,
+  exitCode: Promise<number> = Promise.resolve(0)
 ): ExecProcess {
   return {
     pid: 1,
     stdin: null,
     stdout: new ReadableStream<Uint8Array>(),
     stderr: new ReadableStream<Uint8Array>(),
+    exitCode,
     output,
     kill: () => {
       onKill?.();
     },
   } as unknown as ExecProcess;
+}
+
+/** Read every newline-delimited frame from a stream. */
+async function framesOf(stream: ReadableStream<Uint8Array>) {
+  const reader = stream.getReader();
+  const decoder = new TextDecoder();
+  const frames: Array<Record<string, unknown>> = [];
+  let buffer = '';
+  for (;;) {
+    const { done, value } = await reader.read();
+    if (done) break;
+    buffer += decoder.decode(value, { stream: true });
+    let cut = buffer.indexOf('\n');
+    while (cut >= 0) {
+      const line = buffer.slice(0, cut);
+      buffer = buffer.slice(cut + 1);
+      cut = buffer.indexOf('\n');
+      if (line.trim()) frames.push(JSON.parse(line) as Record<string, unknown>);
+    }
+  }
+  return frames;
 }
 
 /** `ensureWorkspace` walks a live container's file shim; stub it, as above. */
@@ -170,7 +194,7 @@ function execSandbox(container: Container): Sandbox {
   return sandbox;
 }
 
-test('a caller abort ends exec and kills the command', async () => {
+test('a caller abort is reported as cancelled, not as a timeout', async () => {
   let killed = 0;
   let signal: AbortSignal | undefined;
   const container = containerWith(async (_argv, options) => {
@@ -198,9 +222,13 @@ test('a caller abort ends exec and kills the command', async () => {
   assert.equal(signal?.aborted, false);
   caller.abort();
 
-  // The command ends the way a timeout does — the invocation itself is already
-  // cancelled — but the kill is what proves the abort reached the child.
-  assert.equal((await call).exitCode, 124);
+  // The command ends because the caller stopped it; that is not a timeout, even
+  // though both reach the same controller. 130 is the shell's SIGINT status.
+  const result = await call;
+  assert.equal(result.exitCode, 130);
+  assert.equal(result.status, 'cancelled');
+  assert.match(result.stderr, /cancelled/i);
+  assert.doesNotMatch(result.stderr, /timed out/i);
   assert.equal(killed, 1);
   assert.equal(signal?.aborted, true);
 });
@@ -252,6 +280,8 @@ test('the timeout still fires when a caller signal is supplied', async () => {
 
   // Supplying a signal must not disable the per-call timeout.
   assert.equal(result.exitCode, 124);
+  assert.equal(result.status, 'timeout');
+  assert.match(result.stderr, /timed out after 20ms/);
   assert.equal(killed, 1);
   assert.equal(signal?.aborted, true);
   // Only the composed controller aborted; the caller's own signal was never touched.
@@ -278,7 +308,9 @@ test('a signal aborted before the call still ends it as aborted', async () => {
     signal: caller.signal,
   });
 
-  assert.equal(result.exitCode, 124);
+  assert.equal(result.exitCode, 130);
+  assert.equal(result.status, 'cancelled');
+  assert.match(result.stderr, /cancelled/i);
   assert.equal(killed, 1);
 });
 
@@ -326,12 +358,120 @@ test('a caller abort ends execStream with the end frame', async () => {
   const frame = JSON.parse(new TextDecoder().decode(value)) as {
     t: string;
     code: number;
+    status: string;
+    stderr: string;
+    message: string;
   };
-  // The same terminal frame a timeout sends; the kill is the abort's own evidence.
+  // A cancelled command gets its own status and SIGINT status, not the timeout's.
   assert.equal(frame.t, 'end');
-  assert.equal(frame.code, 124);
+  assert.equal(frame.code, 130);
+  assert.equal(frame.status, 'cancelled');
+  assert.match(frame.stderr, /cancelled/i);
+  assert.doesNotMatch(frame.stderr, /timed out/i);
+  assert.match(frame.message, /cancelled/i);
   assert.equal(killed, 1);
   assert.equal(signal?.aborted, true);
+});
+
+test('a command exiting 3 reports failure with its output intact', async () => {
+  // The exit code is the process's own; `output()` failing afterwards must not
+  // turn a failed command into a success, and the bytes already streamed stay.
+  const stdout = new ReadableStream<Uint8Array>({
+    start(stream) {
+      stream.enqueue(encoder.encode('half a line\n'));
+      stream.close();
+    },
+  });
+  const stderr = new ReadableStream<Uint8Array>({
+    start(stream) {
+      stream.enqueue(encoder.encode('boom\n'));
+      stream.close();
+    },
+  });
+  const container = containerWith(async () => ({
+    pid: 1,
+    stdin: null,
+    stdout,
+    stderr,
+    exitCode: Promise.resolve(3),
+    output: async () => {
+      throw new Error('aggregate unavailable');
+    },
+    kill: () => {},
+  }));
+  const sandbox = execSandbox(container);
+  const result = await sandbox.exec('7', ['sh', '-c', 'exit 3']);
+
+  // `exec` never consumed the streams, so `output()` is its source of bytes; the
+  // check here is that its failure still reports the real exit code instead of 0.
+  assert.equal(result.exitCode, 3);
+  assert.equal(result.status, 'failed');
+
+  const frames = await framesOf(
+    await sandbox.execStream('7', ['sh', '-c', 'exit 3'])
+  );
+  const output = frames
+    .filter((frame) => frame.t === 'out')
+    .map((frame) => frame.d)
+    .join('');
+  const end = frames.find((frame) => frame.t === 'end') as {
+    code: number;
+    status: string;
+    stderr: string;
+  };
+  assert.equal(output, 'half a line\n');
+  assert.equal(end.code, 3);
+  assert.equal(end.status, 'failed');
+  assert.equal(end.stderr, 'boom\n');
+});
+
+test('a stderr-only command surfaces its text as stderr', async () => {
+  const stdout = new ReadableStream<Uint8Array>({
+    start(stream) {
+      stream.close();
+    },
+  });
+  const stderr = new ReadableStream<Uint8Array>({
+    start(stream) {
+      stream.enqueue(encoder.encode('warning: only stderr\n'));
+      stream.close();
+    },
+  });
+  const container = containerWith(async () => ({
+    pid: 1,
+    stdin: null,
+    stdout,
+    stderr,
+    exitCode: Promise.resolve(0),
+    output: async () => {
+      throw new Error('streams were already consumed');
+    },
+    kill: () => {},
+  }));
+
+  const frames = await framesOf(
+    await execSandbox(container).execStream('7', ['sh', '-c', 'echo >&2'])
+  );
+  const output = frames
+    .filter((frame) => frame.t === 'out')
+    .map((frame) => frame.d)
+    .join('');
+  const error = frames
+    .filter((frame) => frame.t === 'err')
+    .map((frame) => frame.d)
+    .join('');
+  const end = frames.find((frame) => frame.t === 'end') as {
+    code: number;
+    status: string;
+    stderr: string;
+  };
+
+  // Nothing on stdout, and the text is tagged stderr rather than folded in.
+  assert.equal(output, '');
+  assert.equal(error, 'warning: only stderr\n');
+  assert.equal(end.code, 0);
+  assert.equal(end.status, 'ok');
+  assert.equal(end.stderr, 'warning: only stderr\n');
 });
 
 // ── Cancellation over RPC ───────────────────────────────────────────────────
@@ -368,7 +508,9 @@ test('killCommand stops a running command by id', async () => {
   await delay(0);
 
   assert.equal(await sandbox.killCommand('cmd-running'), true);
-  assert.equal((await call).exitCode, 124);
+  const result = await call;
+  assert.equal(result.exitCode, 130);
+  assert.equal(result.status, 'cancelled');
   assert.equal(signal?.aborted, true);
   assert.ok(killed >= 1);
   // A second stop has nothing left to kill.
@@ -403,7 +545,8 @@ test('a stop that arrives before the command is applied on start', async () => {
     timeoutMs: 5_000,
   });
 
-  assert.equal(result.exitCode, 124);
+  assert.equal(result.exitCode, 130);
+  assert.equal(result.status, 'cancelled');
   assert.equal(signal?.aborted, true);
   assert.ok(killed >= 1);
 });
@@ -413,6 +556,7 @@ test('an aborted run stops its command by id over the stub', async () => {
     exitCode: number;
     stdout: string;
     stderr: string;
+    status: 'cancelled';
   }) => void;
   let started!: () => void;
   const dispatched = new Promise<void>((resolve) => {
@@ -427,15 +571,23 @@ test('an aborted run stops its command by id over the stub', async () => {
     ) {
       seen.push(`exec ${opts?.commandId}`);
       started();
-      return new Promise<{ exitCode: number; stdout: string; stderr: string }>(
-        (resolve) => {
-          finish = resolve;
-        }
-      );
+      return new Promise<{
+        exitCode: number;
+        stdout: string;
+        stderr: string;
+        status: 'cancelled';
+      }>((resolve) => {
+        finish = resolve;
+      });
     },
     async killCommand(commandId: string) {
       seen.push(`kill ${commandId}`);
-      finish({ exitCode: 124, stdout: '', stderr: '' });
+      finish({
+        exitCode: 130,
+        stdout: '',
+        stderr: 'Command cancelled',
+        status: 'cancelled',
+      });
       return true;
     },
   } as unknown as ConstructorParameters<typeof ContainerExecutionEnv>[0];
@@ -451,8 +603,10 @@ test('an aborted run stops its command by id over the stub', async () => {
   const id = seen[0]?.replace('exec ', '');
   assert.ok(id);
   assert.deepEqual(seen, [`exec ${id}`, `kill ${id}`]);
-  assert.equal(result.ok, true);
-  assert.equal(result.ok && result.value.exitCode, 124);
+  // Over the env, a stop is pi's `aborted` error, never a timeout result.
+  assert.equal(result.ok, false);
+  assert.equal(!result.ok && result.error.code, 'aborted');
+  assert.match(!result.ok ? result.error.message : '', /cancelled/i);
 });
 
 test('the abort listener is removed once the command settles', async () => {

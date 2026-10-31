@@ -67,10 +67,62 @@ const DEFAULT_EXEC_TIMEOUT_MS = 30_000;
 /** Workspace root; every session gets a directory under it. */
 const WORKSPACE_ROOT = '/workspace';
 
+/**
+ * What ended a command.
+ *
+ * `exitCode` alone cannot say: a cancelled command and a timed-out one both end
+ * without an exit status of their own, and the old code folded both into 124. The
+ * status is what lets a caller tell "the user pressed Stop" from "the command ran
+ * too long" without reading a message.
+ */
+export type ExecStatus = 'ok' | 'failed' | 'timeout' | 'cancelled';
+
+/** The conventional shell status for a command interrupted by SIGINT. */
+const CANCELLED_EXIT_CODE = 130;
+
+/** The conventional status for a command killed by its own timeout. */
+const TIMEOUT_EXIT_CODE = 124;
+
 export interface ExecResult {
   exitCode: number;
   stdout: string;
   stderr: string;
+  /** Whether the command succeeded, exited non-zero, timed out, or was cancelled. */
+  status: ExecStatus;
+}
+
+/** Why a command's controller was aborted; stored as the signal's reason. */
+type AbortCause = 'timeout' | 'cancelled';
+
+function abortCause(signal: AbortSignal): AbortCause {
+  return signal.reason === 'timeout' ? 'timeout' : 'cancelled';
+}
+
+function statusFor(exitCode: number): ExecStatus {
+  return exitCode === 0 ? 'ok' : 'failed';
+}
+
+function cancelledResult(): ExecResult {
+  return {
+    exitCode: CANCELLED_EXIT_CODE,
+    stdout: '',
+    stderr: 'Command cancelled',
+    status: 'cancelled',
+  };
+}
+
+function timedOutResult(timeoutMs: number): ExecResult {
+  return {
+    exitCode: TIMEOUT_EXIT_CODE,
+    stdout: '',
+    stderr: `Command timed out after ${timeoutMs}ms`,
+    status: 'timeout',
+  };
+}
+
+/** The stderr a terminal frame carries: what the child wrote, then the reason. */
+function stderrWithReason(stderr: string, message: string): string {
+  return stderr ? `${stderr}\n${message}` : message;
 }
 
 /** A command that can still be stopped by its caller's id. */
@@ -238,7 +290,9 @@ export class Sandbox extends DurableObject<SandboxEnv> implements SandboxStub {
       return false;
     }
     this.commands.delete(commandId);
-    command.controller.abort();
+    // A caller's stop is a cancellation, never a timeout: the reason is what
+    // `exec`/`execStream` read when they unwind.
+    command.controller.abort('cancelled');
     try {
       command.process.kill();
     } catch {
@@ -261,7 +315,7 @@ export class Sandbox extends DurableObject<SandboxEnv> implements SandboxStub {
     if (!commandId) return () => {};
     this.commands.set(commandId, { process, controller });
     if (this.stopped.delete(commandId)) {
-      controller.abort();
+      controller.abort('cancelled');
       try {
         process.kill();
       } catch {
@@ -320,10 +374,12 @@ export class Sandbox extends DurableObject<SandboxEnv> implements SandboxStub {
     if (!signal) return () => {};
     // `addEventListener` on an already-aborted signal never fires.
     if (signal.aborted) {
-      controller.abort();
+      controller.abort('cancelled');
       return () => {};
     }
-    const abort = () => controller.abort();
+    // A caller's signal means the run was cancelled, not that the command's own
+    // timeout fired.
+    const abort = () => controller.abort('cancelled');
     signal.addEventListener('abort', abort, { once: true });
     return () => signal.removeEventListener('abort', abort);
   }
@@ -339,7 +395,14 @@ export class Sandbox extends DurableObject<SandboxEnv> implements SandboxStub {
    * and the final status (DO RPC streams bytes only — no objects):
    *
    *   {"t":"out","d":"<stdout chunk>"}
-   *   {"t":"end","code":<exit code>,"stderr":"<stderr>"}
+   *   {"t":"err","d":"<stderr chunk>"}
+   *   {"t":"end","code":<exit code>,"status":"<status>","stderr":"<all stderr>","message":"<reason>"}
+   *
+   * stdout and stderr are separate frame types because the host gives them as
+   * separate streams; folding them into one anonymous channel loses which one a
+   * line came from. `end.stderr` repeats the full stderr for a consumer that did
+   * not keep the `err` frames, and `message` carries why a command ended when it
+   * had no exit status of its own (timeout or cancellation).
    */
   async execStream(
     sessionId: string,
@@ -369,74 +432,147 @@ export class Sandbox extends DurableObject<SandboxEnv> implements SandboxStub {
     const release = this.registerCommand(opts.commandId, process, controller);
 
     const encoder = new TextEncoder();
-    const decoder = new TextDecoder();
     let stderr = '';
+    let settled = false;
 
     const frame = (value: unknown) =>
       encoder.encode(`${JSON.stringify(value)}\n`);
 
     return new ReadableStream<Uint8Array>({
       start: async (stream) => {
-        const timer = setTimeout(() => controller.abort(), timeoutMs);
+        const timer = setTimeout(() => controller.abort('timeout'), timeoutMs);
         // Wired here so the listener lives exactly as long as the timer above, and is
         // removed in the same `finally`.
         const detach = this.linkAbort(controller, opts.signal);
-        try {
-          const errReader = process.stderr?.getReader();
-          const pumpStderr = (async () => {
-            if (!errReader) return;
-            for (;;) {
-              const { done, value } = await errReader.read();
-              if (done) break;
-              stderr += decoder.decode(value, { stream: true });
-            }
-          })();
-
-          const reader = process.stdout.getReader();
-          for (;;) {
-            const { done, value } = await reader.read();
-            if (done) break;
-            stream.enqueue(
-              frame({ t: 'out', d: decoder.decode(value, { stream: true }) })
-            );
-          }
-          await pumpStderr;
-
-          // `output()` is the only source of an exit code here. If consuming the
-          // streams already released it, treat a clean end as success rather than
-          // failing a command that produced correct output.
-          let exitCode = 0;
+        const send = (value: unknown) => {
+          if (settled) return;
           try {
-            const result = await process.output();
-            exitCode = result.exitCode;
-            if (!stderr && result.stderr?.length) {
-              stderr = decoder.decode(result.stderr);
-            }
+            stream.enqueue(frame(value));
           } catch {
-            exitCode = 0;
+            // The consumer closed the stream first; `cancel` owns the teardown.
+            settled = true;
           }
-          stream.enqueue(frame({ t: 'end', code: exitCode, stderr }));
+        };
+        try {
+          const pump = async (
+            source: ReadableStream<Uint8Array> | null,
+            type: 'out' | 'err'
+          ) => {
+            const reader = source?.getReader();
+            if (!reader) return;
+            // One decoder per stream: stdout and stderr are independent byte streams,
+            // and sharing a decoder lets a split character on one pick up the other's
+            // state.
+            const decoder = new TextDecoder();
+            const emit = (text: string) => {
+              if (!text) return;
+              if (type === 'err') stderr += text;
+              send({ t: type, d: text });
+            };
+            for (;;) {
+              const { done, value } = await reader.read();
+              if (done) break;
+              emit(decoder.decode(value, { stream: true }));
+            }
+            // Flush a character that ended exactly on the final chunk boundary.
+            emit(decoder.decode());
+          };
+
+          // An abort can close the streams normally instead of making a read throw.
+          // Race them so a killed command reports its reason promptly, and then
+          // check the controller before trusting the process's signal-derived code.
+          await Promise.race([
+            Promise.all([
+              pump(process.stdout, 'out'),
+              pump(process.stderr, 'err'),
+            ]),
+            new Promise<never>((_resolve, reject) => {
+              if (controller.signal.aborted) {
+                reject(new Error('aborted'));
+                return;
+              }
+              controller.signal.addEventListener(
+                'abort',
+                () => reject(new Error('aborted')),
+                { once: true }
+              );
+            }),
+          ]);
+
+          // The command is over; a timeout firing from here on would mislabel it.
+          clearTimeout(timer);
+          if (controller.signal.aborted) {
+            const cause = abortCause(controller.signal);
+            const message =
+              cause === 'timeout'
+                ? `Command timed out after ${timeoutMs}ms`
+                : 'Command cancelled';
+            send({
+              t: 'end',
+              code:
+                cause === 'timeout' ? TIMEOUT_EXIT_CODE : CANCELLED_EXIT_CODE,
+              status: cause,
+              stderr: stderrWithReason(stderr, message),
+              message,
+            });
+            settled = true;
+            stream.close();
+            return;
+          }
+
+          // The process's own exit code, not an inference from "nothing threw".
+          // `output()` is deliberately not used here: consuming the streams and then
+          // aggregating them again is undefined behaviour in the host, and an
+          // aggregate failure used to be reported as exit 0.
+          let exitCode = 1;
+          try {
+            const reported = await process.exitCode;
+            if (Number.isFinite(reported)) exitCode = reported;
+          } catch {
+            // No exit status means failure; never invent success.
+          }
+          send({
+            t: 'end',
+            code: exitCode,
+            status: statusFor(exitCode),
+            stderr,
+          });
+          settled = true;
           stream.close();
         } catch (error) {
-          const timedOut = controller.signal.aborted;
-          if (timedOut) {
+          const cause = controller.signal.aborted
+            ? abortCause(controller.signal)
+            : undefined;
+          if (cause) {
             try {
               process.kill();
             } catch {
               // Already gone.
             }
           }
-          stream.enqueue(
-            frame({
-              t: 'end',
-              code: timedOut ? 124 : 1,
-              stderr: timedOut
-                ? `Command timed out after ${timeoutMs}ms`
+          const code =
+            cause === 'timeout'
+              ? TIMEOUT_EXIT_CODE
+              : cause === 'cancelled'
+                ? CANCELLED_EXIT_CODE
+                : 1;
+          const status: ExecStatus = cause ?? 'failed';
+          const message =
+            cause === 'timeout'
+              ? `Command timed out after ${timeoutMs}ms`
+              : cause === 'cancelled'
+                ? 'Command cancelled'
                 : error instanceof Error
                   ? error.message
-                  : String(error),
-            })
-          );
+                  : String(error);
+          send({
+            t: 'end',
+            code,
+            status,
+            stderr: stderrWithReason(stderr, message),
+            message,
+          });
+          settled = true;
           stream.close();
         } finally {
           clearTimeout(timer);
@@ -446,6 +582,10 @@ export class Sandbox extends DurableObject<SandboxEnv> implements SandboxStub {
         }
       },
       cancel: () => {
+        settled = true;
+        // The consumer no longer wants the output; stop the child too, or a long
+        // command would keep running with nowhere to write.
+        controller.abort('cancelled');
         untrack();
         release();
         try {
@@ -475,7 +615,7 @@ export class Sandbox extends DurableObject<SandboxEnv> implements SandboxStub {
     // The timeout and the caller's signal share one controller: it is the signal the
     // container was started with, so either one reaches the child.
     const detach = this.linkAbort(controller, opts.signal);
-    const timer = setTimeout(() => controller.abort(), timeoutMs);
+    const timer = setTimeout(() => controller.abort('timeout'), timeoutMs);
     let process: ExecProcess | undefined;
     let untrack: (() => void) | undefined;
     let release: (() => void) | undefined;
@@ -488,10 +628,31 @@ export class Sandbox extends DurableObject<SandboxEnv> implements SandboxStub {
       untrack = this.track(sessionId, process);
       release = this.registerCommand(opts.commandId, process, controller);
       const { exitCode, stdout, stderr } = await process.output();
+      // The command is over; a timeout firing from here on would mislabel it.
+      clearTimeout(timer);
+      const output = new TextDecoder().decode(stdout);
+      const errorOutput = new TextDecoder().decode(stderr);
+      // The abort can also let `output()` resolve with a signal-derived code
+      // instead of rejecting. The controller's reason is still what happened.
+      if (controller.signal.aborted) {
+        const cause = abortCause(controller.signal);
+        const message =
+          cause === 'timeout'
+            ? `Command timed out after ${timeoutMs}ms`
+            : 'Command cancelled';
+        return {
+          exitCode:
+            cause === 'timeout' ? TIMEOUT_EXIT_CODE : CANCELLED_EXIT_CODE,
+          stdout: output,
+          stderr: errorOutput ? `${errorOutput}\n${message}` : message,
+          status: cause,
+        };
+      }
       return {
         exitCode,
-        stdout: new TextDecoder().decode(stdout),
-        stderr: new TextDecoder().decode(stderr),
+        stdout: output,
+        stderr: errorOutput,
+        status: statusFor(exitCode),
       };
     } catch (error) {
       if (controller.signal.aborted) {
@@ -501,11 +662,29 @@ export class Sandbox extends DurableObject<SandboxEnv> implements SandboxStub {
         } catch {
           // Already gone.
         }
-        return {
-          exitCode: 124,
-          stdout: '',
-          stderr: `Command timed out after ${timeoutMs}ms`,
-        };
+        // The controller's reason is the only thing that distinguishes a stop
+        // from a timeout; both used to be reported as 124.
+        return abortCause(controller.signal) === 'timeout'
+          ? timedOutResult(timeoutMs)
+          : cancelledResult();
+      }
+      // `output()` can fail after the child has already exited. The exit code
+      // promise is still the process's own result; a transport error must not
+      // erase a command that actually ran and failed.
+      if (process) {
+        try {
+          const reported = await process.exitCode;
+          if (Number.isFinite(reported)) {
+            return {
+              exitCode: reported,
+              stdout: '',
+              stderr: error instanceof Error ? error.message : String(error),
+              status: statusFor(reported),
+            };
+          }
+        } catch {
+          // No exit status either; the transport failure is the result.
+        }
       }
       throw error;
     } finally {

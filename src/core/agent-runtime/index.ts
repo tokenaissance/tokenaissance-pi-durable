@@ -12,7 +12,7 @@
 
 export { AgentSession } from './agent-session';
 export { Sandbox, OutsideWorkspaceError } from './sandbox';
-export type { ExecResult } from './sandbox';
+export type { ExecResult, ExecStatus } from './sandbox';
 export type { AgentSessionEnv, Env, SandboxEnv } from './env';
 export {
   createWorkerModels,

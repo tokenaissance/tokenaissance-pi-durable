@@ -39,6 +39,7 @@ import {
 } from '@earendil-works/pi-durable/env';
 
 import { looksBinary } from './binary-sniff';
+import type { ExecResult, ExecStatus } from './sandbox';
 
 /** The part of chord's `Context` this adapter reads; the rest stays opaque. */
 type Context = { readonly abortSignal?: AbortSignal };
@@ -55,7 +56,7 @@ export interface SandboxStub {
       env?: Record<string, string>;
       commandId?: string;
     }
-  ): Promise<{ exitCode: number; stdout: string; stderr: string }>;
+  ): Promise<ExecResult>;
   /** Kill the commands this session still has running; returns how many. */
   killAll(sessionId: string): Promise<number>;
   /**
@@ -66,8 +67,9 @@ export interface SandboxStub {
    */
   killCommand(commandId: string): Promise<boolean>;
   /**
-   * Same command, streamed as newline-delimited JSON frames
-   * (`{"t":"out"}` per chunk, then `{"t":"end","code":N}`).
+   * Same command, streamed as newline-delimited JSON frames:
+   * `{"t":"out"}` / `{"t":"err"}` per stdout / stderr chunk, then
+   * `{"t":"end","code":N,"status":"ok|failed|timeout|cancelled"}`.
    */
   execStream(
     sessionId: string,
@@ -437,9 +439,15 @@ export class ContainerExecutionEnv implements ExecutionEnv {
       import('@earendil-works/pi-durable/env').ExecutionError
     >
   > {
-    const { err: execErr } = await import('@earendil-works/pi-durable/env');
+    const { err: execErr, ExecutionError } =
+      await import('@earendil-works/pi-durable/env');
     const argv =
       typeof command === 'string' ? ['bash', '-lc', command] : [...command];
+    // pi's `ShellExecOptions.timeout` is in seconds (its node environment multiplies
+    // by 1000); the Sandbox's `timeoutMs` is milliseconds. Passing the number
+    // straight through made a 10 second request die after 10ms.
+    const timeoutMs =
+      options?.timeout === undefined ? undefined : options.timeout * 1000;
 
     // One command, one id. The Sandbox tracks it, and a stop is an RPC by id because
     // an AbortSignal cannot cross Durable Object RPC. The stop can reach the Sandbox
@@ -462,14 +470,19 @@ export class ContainerExecutionEnv implements ExecutionEnv {
       // show output while it runs instead of looking like a hang.
       if (options?.onOutput) {
         const frames = await this.sandbox.execStream(this.sessionId, argv, {
-          timeoutMs: options?.timeout,
+          timeoutMs,
           env: options?.env,
           commandId,
         });
         const reader = frames.getReader();
         const decoder = new TextDecoder();
         let buffer = '';
-        let exitCode = 0;
+        let exitCode = 1;
+        let status: ExecStatus = 'failed';
+        let ended = false;
+        // `end.stderr` repeats everything already sent as `err` frames; keeping this
+        // flag is what stops the card from showing stderr twice.
+        let sawStderr = false;
         for (;;) {
           const { done, value } = await reader.read();
           if (done) break;
@@ -481,8 +494,14 @@ export class ContainerExecutionEnv implements ExecutionEnv {
             cut = buffer.indexOf('\n');
             if (!line.trim()) continue;
             const frame = JSON.parse(line) as
-              | { t: 'out'; d: string }
-              | { t: 'end'; code: number; stderr?: string };
+              | { t: 'out' | 'err'; d: string }
+              | {
+                  t: 'end';
+                  code: number;
+                  status?: ExecStatus;
+                  stderr?: string;
+                  message?: string;
+                };
             if (frame.t === 'out' && frame.d) {
               options.onOutput(
                 frame.d,
@@ -492,35 +511,97 @@ export class ContainerExecutionEnv implements ExecutionEnv {
                   bytes: frame.d.length,
                 } as never
               );
+            } else if (frame.t === 'err' && frame.d) {
+              sawStderr = true;
+              options.onOutput(
+                frame.d,
+                undefined as never,
+                {
+                  stream: 'stderr',
+                  bytes: frame.d.length,
+                } as never
+              );
             } else if (frame.t === 'end') {
+              ended = true;
               exitCode = frame.code;
-              if (frame.stderr) {
+              status = frame.status ?? (frame.code === 0 ? 'ok' : 'failed');
+              const terminalStderr = frame.stderr ?? '';
+              if (terminalStderr && !sawStderr) {
                 options.onOutput(
-                  frame.stderr,
+                  terminalStderr,
                   undefined as never,
                   {
                     stream: 'stderr',
-                    bytes: frame.stderr.length,
+                    bytes: terminalStderr.length,
+                  } as never
+                );
+              }
+              // The synthetic reason (timeout / cancellation / transport error) is
+              // not part of what the child wrote, so it is delivered separately
+              // unless `stderr` above already carried it.
+              const reasonAlreadyShown =
+                !sawStderr &&
+                terminalStderr !== '' &&
+                frame.message !== undefined &&
+                terminalStderr.includes(frame.message);
+              if (frame.message && !reasonAlreadyShown) {
+                options.onOutput(
+                  frame.message,
+                  undefined as never,
+                  {
+                    stream: 'stderr',
+                    bytes: frame.message.length,
                   } as never
                 );
               }
             }
           }
         }
+        if (!ended) status = 'failed';
+        if (status === 'cancelled') {
+          return execErr(new ExecutionError('aborted', 'Command cancelled'));
+        }
+        if (status === 'timeout') {
+          return execErr(
+            new ExecutionError(
+              'timeout',
+              `Command timed out after ${options?.timeout ?? 30}s`
+            )
+          );
+        }
         return ok({ exitCode });
       }
 
       const result = await this.sandbox.exec(this.sessionId, argv, {
-        timeoutMs: options?.timeout,
+        timeoutMs,
         env: options?.env,
         commandId,
       });
+      // A cancelled command and a timed-out one both lack an exit status of their
+      // own; pi has distinct error codes for them. A non-zero exit stays a result:
+      // pi's bash tool marks the call failed and keeps the output.
+      if (result.status === 'cancelled') {
+        return execErr(
+          new ExecutionError('aborted', result.stderr || 'Command cancelled')
+        );
+      }
+      if (result.status === 'timeout') {
+        return execErr(
+          new ExecutionError(
+            'timeout',
+            result.stderr ||
+              `Command timed out after ${options?.timeout ?? 30}s`
+          )
+        );
+      }
       return ok({ exitCode: result.exitCode });
     } catch (error) {
-      return execErr({
-        code: 'unknown',
-        message: error instanceof Error ? error.message : String(error),
-      } as never);
+      return execErr(
+        new ExecutionError(
+          'unknown',
+          error instanceof Error ? error.message : String(error)
+        )
+      );
     } finally {
       signal?.removeEventListener('abort', stop);
     }

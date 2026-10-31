@@ -261,6 +261,7 @@ test('exec reports a timeout as exit 124 and kills the process', async () => {
     exitCode: 124,
     stdout: '',
     stderr: 'Command timed out after 20ms',
+    status: 'timeout',
   });
   // 124 is pi's timeout convention. The kill is explicit because aborting the signal does
   // not necessarily stop the child.
@@ -290,10 +291,10 @@ test('exec clears its timer, so nothing aborts after the call settles', async ()
   assert.equal(signal?.aborted, false);
 });
 
-test('a non-zero exit is a result, not an exception', async () => {
+test('a command exiting 3 reports failure with its output intact', async () => {
   const container = containerWith(async () =>
     processWith(async () => ({
-      exitCode: 2,
+      exitCode: 3,
       stdout: encoder.encode('half a line\n'),
       stderr: encoder.encode('npm: command failed\n'),
     }))
@@ -302,11 +303,12 @@ test('a non-zero exit is a result, not an exception', async () => {
   // pi turns this into a tool result. Throwing here would read to the model as a broken
   // tool instead of a command that exited non-zero.
   assert.deepEqual(
-    await execSandbox(container).exec('7', ['sh', '-c', 'exit 2']),
+    await execSandbox(container).exec('7', ['sh', '-c', 'exit 3']),
     {
-      exitCode: 2,
+      exitCode: 3,
       stdout: 'half a line\n',
       stderr: 'npm: command failed\n',
+      status: 'failed',
     }
   );
 });

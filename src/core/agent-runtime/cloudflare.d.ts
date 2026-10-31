@@ -58,8 +58,11 @@ declare module 'cloudflare:workers' {
   export interface ExecProcess {
     readonly pid: number | undefined;
     readonly stdin: WritableStream<Uint8Array> | null;
-    readonly stdout: ReadableStream<Uint8Array>;
-    readonly stderr: ReadableStream<Uint8Array>;
+    /** Null when the host was asked to ignore that stream. */
+    readonly stdout: ReadableStream<Uint8Array> | null;
+    readonly stderr: ReadableStream<Uint8Array> | null;
+    /** The process's own exit status, resolved when it exits. */
+    readonly exitCode: Promise<number>;
     output(): Promise<{
       exitCode: number;
       stdout: Uint8Array;
