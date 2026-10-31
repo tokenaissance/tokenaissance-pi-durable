@@ -81,6 +81,27 @@ export interface AgentSessionEnv extends SandboxEnv {
       webSocket: unknown;
     }>;
   };
+
+  /**
+   * Worker Loader, the isolated runtime for the (not yet registered) `exec`
+   * tool — docs/IMPLEMENTATION.md §6, phase ②.
+   *
+   * `get()` returns a loaded-worker stub. The platform's own signature is
+   * synchronous; it is declared as a promise here because that is how this
+   * module consumes it (`await` accepts either) and because a test stub is
+   * easier to write that way. The loaded worker never receives this `env`:
+   * `exec-worker.ts` builds a fresh one containing only `CTX`.
+   */
+  readonly LOADER?: {
+    get(name: string | null, loader: () => unknown): Promise<unknown>;
+  };
+
+  /**
+   * The only outbound a loaded `exec` worker may use, passed as its
+   * `globalOutbound`. Unset means no internet at all (`null`), not the
+   * runtime's default unfiltered outbound.
+   */
+  readonly EGRESS?: Fetcher;
 }
 
 /**

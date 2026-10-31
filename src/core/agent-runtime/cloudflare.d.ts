@@ -114,6 +114,15 @@ interface R2ObjectBody {
   text(): Promise<string>;
 }
 
+/**
+ * A service/Worker binding. Declared here rather than imported: this repo
+ * deliberately does not pull in the global Workers types (see the note at the
+ * top of this file), and `EGRESS` is the only fetcher-shaped binding read.
+ */
+interface Fetcher {
+  fetch(input: Request | string | URL, init?: RequestInit): Promise<Response>;
+}
+
 interface DurableObjectNamespace<D = unknown> {
   idFromName(name: string): DurableObjectId;
   idFromString(id: string): DurableObjectId;

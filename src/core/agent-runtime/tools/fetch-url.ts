@@ -13,30 +13,21 @@
 import { defineTool, type ToolRegistration } from '@earendil-works/pi-durable';
 import TurndownService from 'turndown';
 
+import { assertEgressUrl } from '../egress';
+
 /** Hard cap on what one call may return; a page is context, not a download. */
 export const MAX_CHARS = 20_000;
 /** Navigation budget. Browser Rendering closes an idle session after 60s. */
 const NAV_TIMEOUT_MS = 20_000;
 
-/** Localhost, link-local and RFC1918 targets are not the model's to read. */
-const PRIVATE_HOST =
-  /^(localhost|127\.|0\.0\.0\.0|\[::1\]|10\.|192\.168\.|169\.254\.|172\.(1[6-9]|2\d|3[01])\.)/i;
-
-export function assertReadableUrl(raw: string): URL {
-  let url: URL;
-  try {
-    url = new URL(raw.trim());
-  } catch {
-    throw new Error(`Not a URL: ${raw}`);
-  }
-  if (url.protocol !== 'http:' && url.protocol !== 'https:') {
-    throw new Error(`Only http(s) URLs can be fetched, got ${url.protocol}`);
-  }
-  if (PRIVATE_HOST.test(url.hostname)) {
-    throw new Error(`Refusing to fetch a private address: ${url.hostname}`);
-  }
-  return url;
-}
+/**
+ * The tool-local name for the shared policy in `egress.ts`.
+ *
+ * @deprecated Import `assertEgressUrl` from `../egress` instead: the loaded
+ * exec worker's `globalOutbound` has to obey exactly the same rule, and one
+ * implementation is the only way that stays true.
+ */
+export const assertReadableUrl = assertEgressUrl;
 
 /** Markdown, trimmed to the cap, with a note when the cap was hit. */
 export function toMarkdown(html: string, limit = MAX_CHARS): string {
@@ -66,7 +57,7 @@ export function createFetchUrlTool(browser: unknown): ToolRegistration {
       required: ['url'],
     },
     async execute(args: { url: string }) {
-      const url = assertReadableUrl(args.url);
+      const url = assertEgressUrl(args.url);
       if (!browser) {
         throw new Error(
           'Browser Rendering is not configured on this deployment (no BROWSER binding), so this page cannot be rendered.'

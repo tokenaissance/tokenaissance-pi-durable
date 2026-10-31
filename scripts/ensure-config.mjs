@@ -27,6 +27,10 @@ const REQUIRED = (name) => ({
   browser: { binding: 'BROWSER' },
   // Workers AI, the keyless gateway route (`AI_PROVIDER=gateway-binding`).
   ai: { binding: 'AI' },
+  // Worker Loader, the isolated runtime the `exec` tool will load code into
+  // (docs/IMPLEMENTATION.md §6, ②). The binding carries no value; the loader id,
+  // the inline module and the sub-worker's env are chosen in `exec-worker.ts`.
+  worker_loaders: [{ binding: 'LOADER' }],
   // Workspace backups: one bucket, one prefix per conversation.
   r2_buckets: [{ binding: 'BACKUPS', bucket_name: 'tokenaissance-workspaces' }],
   // The Worker itself, bound as a service: a Durable Object cannot write the

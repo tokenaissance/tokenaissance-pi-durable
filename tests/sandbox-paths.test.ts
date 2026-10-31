@@ -84,6 +84,8 @@ test('the CI config patcher adds value-free bindings and is idempotent', () => {
   });
   assert.deepEqual(patched.browser, { binding: 'BROWSER' });
   assert.deepEqual(patched.ai, { binding: 'AI' });
+  // The exec runtime's loader: value-free, so a stale config secret cannot drop it.
+  assert.deepEqual(patched.worker_loaders, [{ binding: 'LOADER' }]);
   assert.deepEqual(
     patched.durable_objects.bindings.map(
       (binding: { name: string }) => binding.name
