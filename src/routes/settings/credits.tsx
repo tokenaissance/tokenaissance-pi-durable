@@ -9,6 +9,7 @@ import { apiGet, type PageResult } from '@/lib/api-client';
 import { cn } from '@/lib/utils';
 import { m } from '@/paraglide/messages.js';
 import { DataTable, type Column } from '@/components/data-table';
+import { SettingsTabPanel, SettingsTabs } from '@/components/settings-tabs';
 import { Badge } from '@/components/ui/badge';
 import { buttonVariants } from '@/components/ui/button';
 import { Card, CardContent, CardHeader, CardTitle } from '@/components/ui/card';
@@ -138,7 +139,9 @@ function CreditsPage() {
   return (
     <div className="space-y-6 p-4 md:p-6">
       <div>
-        <h1 className="text-2xl font-bold">{m['settings.credits.title']()}</h1>
+        <h1 className="font-serif text-3xl font-normal tracking-tight md:text-4xl">
+          {m['settings.credits.title']()}
+        </h1>
         <p className="text-muted-foreground">
           {m['settings.credits.description']()}
         </p>
@@ -167,41 +170,36 @@ function CreditsPage() {
         </CardContent>
       </Card>
 
-      <div className="border-border flex gap-1 overflow-x-auto overflow-y-hidden border-b">
-        {TABS.map((tb) => (
-          <button
-            key={tb}
-            onClick={() => setTab(tb)}
-            className={cn(
-              '-mb-px border-b-2 px-4 py-2 text-sm font-medium whitespace-nowrap transition-colors',
-              tab === tb
-                ? 'border-primary text-foreground'
-                : 'text-muted-foreground hover:text-foreground border-transparent'
-            )}
-          >
-            {tDynamic(`settings.credits.tab_${tb}`)}
-          </button>
-        ))}
-      </div>
+      <SettingsTabs
+        tabs={TABS}
+        value={tab}
+        onChange={setTab}
+        ariaLabel={m['settings.credits.title']()}
+        getLabel={(tb) => tDynamic(`settings.credits.tab_${tb}`)}
+      />
 
-      <Card>
-        <CardContent>
-          <DataTable
-            columns={columns}
-            data={rows}
-            total={total}
-            page={page}
-            pageSize={PAGE_SIZE}
-            onPageChange={setPage}
-            rowKey={(r) => r.id}
-            emptyText={m['settings.credits.no_records']()}
-            search={search}
-            onSearchChange={setSearch}
-            onRefresh={() => query.refetch()}
-            loading={query.isFetching || query.isPending}
-          />
-        </CardContent>
-      </Card>
+      <SettingsTabPanel tab={tab}>
+        <Card>
+          <CardContent>
+            <DataTable
+              columns={columns}
+              data={rows}
+              total={total}
+              page={page}
+              pageSize={PAGE_SIZE}
+              onPageChange={setPage}
+              rowKey={(r) => r.id}
+              emptyText={m['settings.credits.no_records']()}
+              search={search}
+              onSearchChange={setSearch}
+              onRefresh={() => query.refetch()}
+              error={query.isError}
+              onRetry={() => query.refetch()}
+              loading={query.isFetching || query.isPending}
+            />
+          </CardContent>
+        </Card>
+      </SettingsTabPanel>
     </div>
   );
 }

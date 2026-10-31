@@ -9,6 +9,9 @@
 :root {
   --font-sans: 'Inter Variable', 'Inter', sans-serif;
   --font-serif-display: 'Libre Baskerville', serif;
+  /* Night surface for the footer (DESIGN.md: night / night-ink). */
+  --night: oklch(0.145 0 0);
+  --night-ink: oklch(0.985 0 0);
 }
 
 @theme inline {
@@ -31,6 +34,8 @@
   --color-border: var(--border);
   --color-input: var(--input);
   --color-ring: var(--ring);
+  --color-night: var(--night);
+  --color-night-ink: var(--night-ink);
   --color-chart-1: var(--chart-1);
   --color-chart-2: var(--chart-2);
   --color-chart-3: var(--chart-3);
@@ -522,4 +527,31 @@
 .agent-markdown th {
   background: var(--muted);
   font-weight: 600;
+}
+
+/* Design-system overrides for generated primitives. */
+[data-slot='badge'] {
+  border-radius: var(--radius-sm);
+  transition: none;
+}
+
+/* The default inset shell is a paper surface, not an overlay. */
+[data-slot='sidebar-inset'] {
+  box-shadow: none;
+}
+
+/* Touch floor: PRODUCT.md commits to 44 px controls below `sm`; the shadcn
+   primitives ship 32/36 px. Raise the hit area on small screens without
+   editing the generated primitives. */
+@media (max-width: 639px) {
+  [data-slot='button'],
+  [data-slot='input'],
+  [data-slot='select-trigger'],
+  [data-slot='textarea'] {
+    min-height: 2.75rem;
+  }
+
+  [data-slot='button'] {
+    min-width: 2.75rem;
+  }
 }

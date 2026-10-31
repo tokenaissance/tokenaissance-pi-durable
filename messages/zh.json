@@ -1352,5 +1352,15 @@
       "confirm_action": "确认全部删除",
       "cancel": "取消"
     }
-  }
+  },
+  "common.table.error": "无法加载列表。",
+  "common.table.retry": "重试",
+  "admin.invite_codes.copy": "复制邀请码",
+  "admin.invite_codes.delete": "删除邀请码",
+  "admin.users.open_actions": "打开用户操作",
+  "admin.payments.edit": "编辑订单",
+  "settings.apikeys.copy": "复制 API key",
+  "settings.apikeys.delete": "删除 API key",
+  "settings.tickets.view": "查看工单",
+  "settings.billing.open_actions": "打开操作"
 }

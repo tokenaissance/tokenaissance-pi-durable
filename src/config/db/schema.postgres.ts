@@ -737,3 +737,112 @@ export const userEvent = table(
 
 export type UserEvent = typeof userEvent.$inferSelect;
 export type NewUserEvent = typeof userEvent.$inferInsert;
+
+// ─── OAuth (user-facing lore access) ─────────────────────────────────────────
+//
+// The user plane is OAuth-only; the admin Agent API keeps its own `apikey`
+// table. These tables hold only the authorization server's state.
+
+export const oauthClient = table(
+  'oauth_client',
+  {
+    id: text('id').primaryKey(),
+    clientId: text('client_id').notNull().unique(),
+    name: text('name').notNull(),
+    redirectUris: text('redirect_uris').notNull(), // JSON array
+    grantTypes: text('grant_types').notNull(), // JSON array
+    scopes: text('scopes').notNull(), // JSON array
+    public: boolean('public').default(true).notNull(),
+    clientSecretHash: text('client_secret_hash'),
+    privateKeyJwk: text('private_key_jwk'),
+    serviceAccountId: text('service_account_id'),
+    createdBy: text('created_by'),
+    createdAt: timestamp('created_at').defaultNow().notNull(),
+    updatedAt: timestamp('updated_at')
+      .defaultNow()
+      .$onUpdate(() => new Date())
+      .notNull(),
+  },
+  (table) => [index('idx_oauth_client_client_id').on(table.clientId)]
+);
+
+export const oauthConsent = table(
+  'oauth_consent',
+  {
+    id: text('id').primaryKey(),
+    userId: text('user_id').notNull(),
+    clientId: text('client_id').notNull(),
+    scopes: text('scopes').notNull(), // JSON array
+    createdAt: timestamp('created_at').defaultNow().notNull(),
+    revokedAt: timestamp('revoked_at'),
+  },
+  (table) => [
+    index('idx_oauth_consent_user_client').on(table.userId, table.clientId),
+  ]
+);
+
+export const oauthCode = table(
+  'oauth_code',
+  {
+    id: text('id').primaryKey(),
+    codeHash: text('code_hash').notNull().unique(),
+    clientId: text('client_id').notNull(),
+    userId: text('user_id').notNull(),
+    redirectUri: text('redirect_uri').notNull(),
+    codeChallenge: text('code_challenge').notNull(),
+    codeChallengeMethod: text('code_challenge_method')
+      .notNull()
+      .default('S256'),
+    scope: text('scope').notNull(),
+    audience: text('audience').notNull().default('mcp'),
+    expiresAt: timestamp('expires_at').notNull(),
+    usedAt: timestamp('used_at'),
+    createdAt: timestamp('created_at').defaultNow().notNull(),
+  },
+  (table) => [index('idx_oauth_code_hash').on(table.codeHash)]
+);
+
+export const oauthRefreshToken = table(
+  'oauth_refresh_token',
+  {
+    id: text('id').primaryKey(),
+    clientId: text('client_id').notNull(),
+    userId: text('user_id').notNull(),
+    refreshHash: text('refresh_hash').notNull().unique(),
+    scope: text('scope').notNull(),
+    audience: text('audience').notNull(),
+    env: text('env').notNull(),
+    expiresAt: timestamp('expires_at').notNull(),
+    rotatedFrom: text('rotated_from'),
+    revokedAt: timestamp('revoked_at'),
+    createdAt: timestamp('created_at').defaultNow().notNull(),
+  },
+  (table) => [
+    index('idx_oauth_refresh_hash').on(table.refreshHash),
+    index('idx_oauth_refresh_client').on(table.clientId),
+  ]
+);
+
+export const oauthDeviceCode = table(
+  'oauth_device_code',
+  {
+    id: text('id').primaryKey(),
+    deviceCodeHash: text('device_code_hash').notNull().unique(),
+    userCode: text('user_code').notNull().unique(),
+    clientId: text('client_id').notNull(),
+    userId: text('user_id'),
+    scope: text('scope').notNull(),
+    audience: text('audience').notNull().default('mcp'),
+    status: text('status').notNull().default('pending'), // pending | approved | denied | consumed
+    expiresAt: timestamp('expires_at').notNull(),
+    approvedAt: timestamp('approved_at'),
+    deniedAt: timestamp('denied_at'),
+    lastPolledAt: timestamp('last_polled_at'),
+    pollInterval: integer('poll_interval').notNull().default(5),
+    createdAt: timestamp('created_at').defaultNow().notNull(),
+  },
+  (table) => [
+    index('idx_oauth_device_hash').on(table.deviceCodeHash),
+    index('idx_oauth_device_user_code').on(table.userCode),
+  ]
+);

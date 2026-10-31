@@ -237,6 +237,7 @@ function PostsPage() {
             variant="ghost"
             size="icon"
             className="size-7"
+            aria-label={m['admin.posts.edit_title']()}
             onClick={() => openEdit(p)}
           >
             <Pencil className="size-3" />
@@ -245,6 +246,7 @@ function PostsPage() {
             variant="ghost"
             size="icon"
             className="size-7"
+            aria-label={m['admin.posts.delete_title']()}
             onClick={() => setDeletingPost(p)}
           >
             <Trash2 className="size-3" />
@@ -357,16 +359,18 @@ function PostsPage() {
   }
 
   return (
-    <div className="space-y-6 p-6">
+    <div className="space-y-6 p-4 md:p-6">
       <div className="flex items-center justify-between">
         <div>
-          <h1 className="text-2xl font-bold">{m['admin.posts.title']()}</h1>
+          <h1 className="font-serif text-3xl font-normal tracking-tight md:text-4xl">
+            {m['admin.posts.title']()}
+          </h1>
           <p className="text-muted-foreground">
             {m['admin.posts.description']()}
           </p>
         </div>
         <Dialog open={createOpen} onOpenChange={setCreateOpen}>
-          <DialogTrigger className="bg-primary text-primary-foreground hover:bg-primary/80 inline-flex h-8 items-center justify-center gap-1.5 rounded-lg px-2.5 text-sm font-medium transition-colors">
+          <DialogTrigger render={<Button />}>
             <Plus className="size-4" />
             {m['admin.posts.create']()}
           </DialogTrigger>
@@ -433,6 +437,8 @@ function PostsPage() {
             search={search}
             onSearchChange={setSearch}
             onRefresh={() => listQuery.refetch()}
+            error={listQuery.isError}
+            onRetry={() => listQuery.refetch()}
             loading={listQuery.isFetching || listQuery.isPending}
           />
         </CardContent>

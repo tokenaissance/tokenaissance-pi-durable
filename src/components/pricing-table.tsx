@@ -112,15 +112,15 @@ export function PricingTable({
       {/* Group tabs — pill toggle */}
       {groups.length > 1 && (
         <div className="flex justify-center">
-          <div className="border-border bg-muted/40 inline-flex items-center rounded-full border p-1">
+          <div className="border-border bg-muted/40 flex max-w-full flex-wrap items-center justify-center rounded-lg border p-1">
             {groups.map((group) => (
               <button
                 key={group.key}
                 onClick={() => setActiveGroup(group.key)}
                 className={cn(
-                  'rounded-full px-5 py-1.5 text-sm font-medium transition-colors',
+                  'min-h-11 rounded-md px-5 py-1.5 text-sm font-medium transition-colors sm:min-h-0',
                   activeGroup === group.key
-                    ? 'bg-background text-foreground shadow-sm'
+                    ? 'bg-background text-foreground ring-border ring-1'
                     : 'text-muted-foreground hover:text-foreground'
                 )}
               >
@@ -146,9 +146,9 @@ export function PricingTable({
           <div
             key={plan.id}
             className={cn(
-              'border-border relative flex flex-col rounded-2xl border p-8 transition-all',
+              'border-border relative flex flex-col rounded-xl border p-8 transition-colors',
               plan.featured
-                ? 'bg-card ring-foreground/10 shadow-md ring-1'
+                ? 'bg-card ring-foreground/20 ring-1'
                 : 'bg-background hover:border-foreground/30'
             )}
           >
@@ -161,7 +161,7 @@ export function PricingTable({
 
             {/* Price */}
             <div className="mb-2 flex items-baseline gap-1">
-              <span className="font-serif text-5xl tracking-tight">
+              <span className="text-5xl font-normal tracking-tight tabular-nums">
                 {plan.price}
               </span>
               {plan.interval && (
@@ -186,7 +186,7 @@ export function PricingTable({
             {/* CTA — full-width pill */}
             <Button
               variant={plan.featured ? 'default' : 'outline'}
-              className="h-10 w-full rounded-full text-sm font-medium"
+              className="w-full"
               onClick={() => handleCheckout(plan)}
               disabled={loadingId === plan.id}
             >

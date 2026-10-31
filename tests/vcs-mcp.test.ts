@@ -9,8 +9,9 @@ import { after, before, test } from 'node:test';
 
 // Isolated environment first: config reads process.env at import time.
 const directory = await mkdtemp(join(tmpdir(), 'tokenaissance-vcs-test-'));
-// The deployment signs the VCS token itself; the test holds the private half and
-// verifies with the public half the VCS would fetch.
+// The deployment signs both the user access token and the lore token itself;
+// the test holds the private half and verifies with the public half the VCS
+// would fetch from the JWKS.
 const { privateKey } = generateKeyPairSync('rsa', { modulusLength: 2048 });
 const TEST_JWK = {
   ...privateKey.export({ format: 'jwk' }),
@@ -79,22 +80,6 @@ const bridge: Server = createServer(async (request, response) => {
     authorization: String(request.headers.authorization ?? ''),
   });
   response.writeHead(200, { 'content-type': 'application/json' });
-  if (body.op === 'auth.token') {
-    response.end(
-      JSON.stringify({
-        ok: true,
-        data: {
-          token: 'identity-token-from-cli',
-          token_type: 'Bearer',
-          user_id: 'writer@example.test',
-          resource: '',
-          expires_at: '2026-10-27T01:00:00.000Z',
-          auth_url: 'https://vcs.example.test',
-        },
-      })
-    );
-    return;
-  }
   response.end(
     JSON.stringify({
       ok: true,
@@ -112,8 +97,7 @@ const listen = (server: Server): Promise<number> =>
 
 const bridgePort = await listen(bridge);
 Object.assign(process.env, {
-  VCS_BRIDGE_URL: `http://127.0.0.1:${bridgePort}`,
-  VCS_BRIDGE_TOKEN: 'test-service-token',
+  VCS_AUTHZ_URL: `http://127.0.0.1:${bridgePort}`,
 });
 
 const { db } = await import('../src/core/db');
@@ -121,71 +105,52 @@ const schema = await import('../src/config/db/schema');
 const adminAccess = await import('../src/modules/admin-access/service');
 const { handleVcsMcp } = await import('../src/server/vcs/mcp');
 const { protectedResourceMetadata } = await import('../src/server/vcs/policy');
+const { oauthSigner } = await import('../src/server/oauth/signing');
+const { oauthDeps } = await import('../src/server/oauth/deps');
+const { authorize, exchangeCode } =
+  await import('../src/server/oauth/use-cases');
 
-let readerKey: string;
-let writerKey: string;
-let readerId: string;
-let writerId: string;
+const USER_ID = 'user-lore-writer';
+const CLIENT_ID = 'vcs-test-client';
+const REDIRECT_URI = 'http://127.0.0.1:7777/callback';
 
-const permission = (id: string, code: string) => ({
-  id,
-  code,
-  resource: code.split('.')[0],
-  action: code.split('.')[1],
-  title: code,
-});
+let agentKey: string;
 
 before(async () => {
+  // The OAuth subject: a real user, not an agent service account.
+  await db().insert(schema.user).values({
+    id: USER_ID,
+    name: 'Lore Writer',
+    email: 'lore-writer@example.test',
+    emailVerified: true,
+  });
+  // The public PKCE client the authorization-code flow uses.
   await db()
-    .insert(schema.permission)
-    .values([permission('p-vcs-auth', 'vcs.auth')]);
-  await db()
-    .insert(schema.role)
-    .values([
-      {
-        id: 'role-reader',
-        name: 'vcs-reader',
-        title: 'Reader',
-        status: 'active',
-      },
-      {
-        id: 'role-writer',
-        name: 'vcs-writer',
-        title: 'Writer',
-        status: 'active',
-      },
-    ]);
-  await db()
-    .insert(schema.rolePermission)
-    .values([
-      // The reader role gets nothing on purpose: health must answer anyway.
-      { id: 'rp-4', roleId: 'role-writer', permissionId: 'p-vcs-auth' },
-    ]);
-  // Agents are `user.type = 'api'` service accounts; their keys are
-  // `apikey.type = 'admin'`, which is what authenticateAdmin accepts.
-  const reader = await adminAccess.createAgent({
-    name: 'vcs reader',
-    roleIds: ['role-reader'],
+    .insert(schema.oauthClient)
+    .values({
+      id: 'oauth-client-1',
+      clientId: CLIENT_ID,
+      name: 'VCS test client',
+      redirectUris: JSON.stringify([REDIRECT_URI]),
+      grantTypes: JSON.stringify(['authorization_code']),
+      scopes: JSON.stringify(['lore:read', 'lore:write']),
+      public: true,
+      clientSecretHash: null,
+      serviceAccountId: null,
+      createdBy: USER_ID,
+    });
+
+  // An admin agent key still exists for the admin plane; it must not
+  // authenticate the user MCP any more.
+  const agent = await adminAccess.createAgent({
+    name: 'vcs admin automation',
+    roleIds: [],
     operatorPermissions: ['*'],
   });
-  const writer = await adminAccess.createAgent({
-    name: 'vcs writer',
-    roleIds: ['role-writer'],
-    operatorPermissions: ['*'],
-  });
-  readerId = reader.id;
-  writerId = writer.id;
-  readerKey = (
+  agentKey = (
     await adminAccess.createAgentKey({
-      agentId: reader.id,
-      name: 'reader key',
-      expiresAt: null,
-    })
-  ).token;
-  writerKey = (
-    await adminAccess.createAgentKey({
-      agentId: writer.id,
-      name: 'writer key',
+      agentId: agent.id,
+      name: 'admin key',
       expiresAt: null,
     })
   ).token;
@@ -194,6 +159,16 @@ before(async () => {
 after(() => {
   bridge.close();
 });
+
+/** Mint a user access token (`aud=mcp`) the way the AS would. */
+async function mintAccess(
+  scope: string,
+  sub = USER_ID,
+  aud: 'mcp' | 'lore-service' = 'mcp'
+): Promise<string> {
+  return (await oauthSigner.signAccess({ sub, azp: CLIENT_ID, scope, aud }))
+    .token;
+}
 
 interface McpResult {
   status: number;
@@ -204,16 +179,17 @@ interface McpResult {
 /** POST one JSON-RPC message and unwrap either a JSON or an SSE body. */
 async function callMcp(
   body: unknown,
-  key?: string,
-  url = 'http://localhost:3000/api/mcp/vcs'
+  token?: string,
+  init: { url?: string; headers?: Record<string, string> } = {}
 ): Promise<McpResult> {
   const response = await handleVcsMcp(
-    new Request(url, {
+    new Request(init.url ?? 'http://localhost:3000/api/mcp/vcs', {
       method: 'POST',
       headers: {
-        'content-type': 'application/json',
         accept: 'application/json, text/event-stream',
-        ...(key ? { authorization: `Bearer ${key}` } : {}),
+        ...(body ? { 'content-type': 'application/json' } : {}),
+        ...(token ? { authorization: `Bearer ${token}` } : {}),
+        ...init.headers,
       },
       body: JSON.stringify(body),
     })
@@ -264,19 +240,45 @@ test('anonymous calls are refused with a discovery challenge', async () => {
     result.headers.get('www-authenticate') ?? '',
     /resource_metadata="http:\/\/localhost:3000\/\.well-known\/oauth-protected-resource"/
   );
+  assert.equal(result.headers.get('cache-control'), 'no-store');
+});
+
+test('a malformed bearer token is refused with the same challenge', async () => {
+  const result = await callMcp(initialize, 'not-a-jwt');
+  assert.equal(result.status, 401);
+  assert.match(
+    result.headers.get('www-authenticate') ?? '',
+    /resource_metadata="/
+  );
+});
+
+test('an admin agent key no longer authenticates the user MCP', async () => {
+  assert.match(agentKey, /^sa_admin_/);
+  const result = await callMcp(initialize, agentKey);
+  assert.equal(result.status, 401);
+});
+
+test('a cross-origin request is refused', async () => {
+  const result = await callMcp(initialize, await mintAccess('lore:read'), {
+    headers: { origin: 'http://evil.example.test' },
+  });
+  assert.equal(result.status, 403);
+  assert.equal(result.json.error, 'Origin not allowed');
 });
 
 test('initialize answers as vcs, not as the backend', async () => {
-  const result = await callMcp(initialize, readerKey);
+  const result = await callMcp(initialize, await mintAccess('lore:read'));
   assert.equal(result.status, 200);
   assert.equal(result.json.result.serverInfo.name, 'vcs');
+  assert.equal(result.headers.get('cache-control'), 'no-store');
+  assert.ok(result.headers.get('x-request-id'));
   assert.ok(!JSON.stringify(result.json).includes('lore'));
 });
 
 test('tools/list exposes the vcs surface', async () => {
   const result = await callMcp(
     { jsonrpc: '2.0', id: 3, method: 'tools/list', params: {} },
-    readerKey
+    await mintAccess('lore:read')
   );
   const names = (result.json.result.tools as { name: string }[]).map(
     (tool) => tool.name
@@ -284,16 +286,37 @@ test('tools/list exposes the vcs surface', async () => {
   assert.deepEqual(names.sort(), ['vcs_auth', 'vcs_health']);
 });
 
-test('vcs_auth returns a token this deployment signed', async () => {
+test('vcs_auth exchanges an authorization-code token for a lore JWT', async () => {
+  // Walk the real AS flow: PKCE authorize → code → token. The result is an
+  // `aud=mcp` access token, exactly what a client sends to this endpoint.
+  const deps = oauthDeps();
+  const codeVerifier = 'v'.repeat(64);
+  const codeChallenge = await deps.secrets.sha256(codeVerifier);
+  const { code } = await authorize(deps, {
+    clientId: CLIENT_ID,
+    redirectUri: REDIRECT_URI,
+    scope: 'lore:write',
+    codeChallenge,
+    userId: USER_ID,
+  });
+  const { access_token: accessToken } = await exchangeCode(deps, {
+    code,
+    clientId: CLIENT_ID,
+    redirectUri: REDIRECT_URI,
+    codeVerifier,
+  });
+  assert.ok(accessToken);
+
   bridgeCalls.length = 0;
-  const result = await callMcp(toolCall('vcs_auth', {}), writerKey);
+  const result = await callMcp(toolCall('vcs_auth', {}), accessToken);
+  assert.equal(result.status, 200);
   const payload = toolPayload(result);
   assert.equal(payload.token_type, 'Bearer');
-  assert.equal(payload.user_id, writerId);
+  assert.equal(payload.user_id, USER_ID);
   assert.equal(payload.auth_url, 'http://localhost:3000');
   assert.ok(Date.parse(payload.expires_at) > Date.now());
 
-  // Nothing is exchanged through the bridge any more: no /rpc call happens.
+  // No credential is exchanged through the bridge: the Worker signs locally.
   assert.equal(bridgeCalls.length, 0);
 
   const [header, claims, signature] = String(payload.token).split('.');
@@ -303,7 +326,9 @@ test('vcs_auth returns a token this deployment signed', async () => {
   assert.equal(decodedHeader.kid, 'test-vcs');
   assert.equal(decodedClaims.iss, 'http://localhost:3000');
   assert.equal(decodedClaims.aud, 'lore-service');
-  assert.equal(decodedClaims.sub, writerId);
+  assert.equal(decodedClaims.sub, USER_ID);
+  assert.equal(decodedClaims.azp, CLIENT_ID);
+  assert.equal(decodedClaims.scope, 'lore:write');
   assert.deepEqual(decodedClaims.permissions, ['read', 'write']);
   assert.equal(decodedClaims.env, 'development');
   assert.deepEqual(decodedClaims.root_domains, ['example.test']);
@@ -326,6 +351,84 @@ test('vcs_auth returns a token this deployment signed', async () => {
     new TextEncoder().encode(`${header}.${claims}`)
   );
   assert.equal(valid, true);
+});
+
+test('vcs_auth accepts the legacy vcs.auth scope', async () => {
+  const result = await callMcp(
+    toolCall('vcs_auth', {}),
+    await mintAccess('vcs.auth')
+  );
+  assert.equal(result.status, 200);
+  const payload = toolPayload(result);
+  assert.equal(payload.user_id, USER_ID);
+  const claims = JSON.parse(
+    Buffer.from(String(payload.token).split('.')[1], 'base64url').toString()
+  );
+  assert.equal(claims.aud, 'lore-service');
+  assert.deepEqual(claims.permissions, ['read', 'write']);
+});
+
+test('vcs_auth refuses a token without the write scope', async () => {
+  const result = await callMcp(
+    toolCall('vcs_auth', {}),
+    await mintAccess('lore:read')
+  );
+  assert.equal(result.status, 403);
+  assert.equal(result.json.code, 'insufficient_scope');
+  assert.match(
+    result.headers.get('www-authenticate') ?? '',
+    /error="insufficient_scope", scope="lore:write"/
+  );
+});
+
+test('vcs_auth refuses a token minted for another audience', async () => {
+  const result = await callMcp(
+    toolCall('vcs_auth', {}),
+    await mintAccess('lore:write', USER_ID, 'lore-service')
+  );
+  assert.equal(result.status, 401);
+  assert.match(
+    result.headers.get('www-authenticate') ?? '',
+    /resource_metadata/
+  );
+});
+
+test('vcs_health answers with a valid token and no scope at all', async () => {
+  const result = await callMcp(
+    toolCall('vcs_health', {}),
+    await mintAccess('')
+  );
+  assert.equal(result.status, 200);
+  const payload = toolPayload(result);
+  assert.equal(result.json.result.isError, undefined);
+  assert.equal(payload.ok, true);
+  assert.equal(payload.worker, 'up');
+  assert.equal(payload.authz.reachable, true);
+  assert.equal(payload.authz.backend, 'up');
+  assert.ok(
+    typeof payload.request_id === 'string' && payload.request_id.length > 0
+  );
+});
+
+test('vcs_health reports an unreachable authz edge instead of throwing', async () => {
+  // config snapshots env at import time, so point fetch itself at a dead end:
+  // the point is that a refused connection is reported, not raised.
+  const originalFetch = globalThis.fetch;
+  globalThis.fetch = (async () => {
+    throw new TypeError('fetch failed');
+  }) as typeof fetch;
+  try {
+    const result = await callMcp(
+      toolCall('vcs_health', {}),
+      await mintAccess('')
+    );
+    const payload = toolPayload(result);
+    assert.equal(payload.ok, false);
+    assert.equal(payload.authz.reachable, false);
+    assert.equal(payload.worker, 'up');
+  } finally {
+    globalThis.fetch = originalFetch;
+  }
 });
 
 test('the JWKS publishes the public half only', async () => {
@@ -353,42 +456,12 @@ test('discovery names the issuer and the JWKS', async () => {
   );
 });
 
-test('vcs_health reports the bridge and the backend without any permission', async () => {
-  // A reader key is enough, and in fact no vcs.* permission is required at all:
-  // liveness must answer even for a caller that can do nothing else.
-  const result = await callMcp(toolCall('vcs_health', {}), readerKey);
-  const payload = toolPayload(result);
-  assert.equal(payload.ok, true);
-  assert.equal(payload.worker, 'up');
-  assert.equal(payload.bridge.reachable, true);
-  assert.equal(payload.bridge.backend, 'up');
-  assert.ok(
-    typeof payload.request_id === 'string' && payload.request_id.length > 0
-  );
-});
-
-test('vcs_health reports an unreachable bridge instead of throwing', async () => {
-  // config snapshots env at import time, so point fetch itself at a dead end:
-  // the point is that a refused connection is reported, not raised.
-  const originalFetch = globalThis.fetch;
-  globalThis.fetch = (async () => {
-    throw new TypeError('fetch failed');
-  }) as typeof fetch;
-  try {
-    const result = await callMcp(toolCall('vcs_health', {}), readerKey);
-    const payload = toolPayload(result);
-    assert.equal(payload.ok, false);
-    assert.equal(payload.bridge.reachable, false);
-    assert.equal(payload.worker, 'up');
-  } finally {
-    globalThis.fetch = originalFetch;
-  }
-});
-
-test('the metadata names one scope and no authorization server', () => {
+test('the metadata names the lore scopes and this issuer as the AS', () => {
   const metadata = protectedResourceMetadata('https://app.example.test');
   assert.equal(metadata.resource, 'https://app.example.test');
-  assert.deepEqual(metadata.scopes_supported, ['vcs.auth']);
-  // No authorization_servers: the VCS never issues tokens to our clients.
-  assert.equal('authorization_servers' in metadata, false);
+  assert.deepEqual(metadata.scopes_supported, ['lore:read', 'lore:write']);
+  assert.deepEqual(metadata.authorization_servers, [
+    'https://app.example.test',
+  ]);
+  assert.deepEqual(metadata.bearer_methods_supported, ['header']);
 });

@@ -229,16 +229,19 @@ function VerifyEmailPage() {
   };
 
   return (
-    <div className="bg-muted flex min-h-svh flex-col items-center justify-center gap-6 p-6 md:p-10">
+    <div className="bg-background flex min-h-svh flex-col items-center justify-center gap-6 p-6 md:p-10">
       <div className="flex w-full max-w-sm flex-col gap-6">
-        <Link href="/" className="self-center font-serif text-lg italic">
+        <Link href="/" className="self-center font-serif text-lg">
           {envConfigs.app_name}
         </Link>
         <Card>
           <CardHeader>
-            <CardTitle className="text-lg md:text-xl">
+            <h1
+              data-slot="card-title"
+              className="text-lg leading-snug font-medium md:text-xl"
+            >
               {m['common.sign.verify_email_page_title']()}
-            </CardTitle>
+            </h1>
             <CardDescription className="text-xs md:text-sm">
               {m['common.sign.verify_email_page_description']()}
               {email ? ` ${email}` : ''}

@@ -79,10 +79,10 @@ export function SupportWidget() {
         aria-label={m['common.support.open_label']()}
         onClick={() => setOpen(true)}
         className={cn(
-          'fixed right-6 bottom-6 z-50 size-12 rounded-full',
+          'fixed right-6 bottom-6 z-50 size-12 rounded-xl',
           'bg-primary text-primary-foreground shadow-lg',
           'flex items-center justify-center',
-          'transition-all hover:scale-105 hover:shadow-xl'
+          'hover:bg-primary/90 transition-colors'
         )}
       >
         {open ? <X className="size-5" /> : <LifeBuoy className="size-5" />}

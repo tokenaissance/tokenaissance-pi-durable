@@ -47,6 +47,8 @@ interface DataTableProps<T> {
   rowKey: (row: T) => string;
   onRefresh?: () => void | Promise<unknown>;
   loading?: boolean;
+  error?: boolean;
+  onRetry?: () => void;
 }
 
 export function DataTable<T>({
@@ -64,6 +66,8 @@ export function DataTable<T>({
   rowKey,
   onRefresh,
   loading,
+  error = false,
+  onRetry,
 }: DataTableProps<T>) {
   const [refreshing, setRefreshing] = useState(false);
 
@@ -110,9 +114,9 @@ export function DataTable<T>({
   return (
     <div className="space-y-4">
       {showHeader && (
-        <div className="flex items-center gap-2">
+        <div className="flex flex-wrap items-center gap-2">
           {onSearchChange && (
-            <div className="relative max-w-sm">
+            <div className="relative w-full min-w-0 sm:max-w-sm">
               <Search className="text-muted-foreground absolute top-2.5 left-2.5 size-4" />
               <Input
                 value={search || ''}
@@ -129,12 +133,26 @@ export function DataTable<T>({
             <Button
               variant="outline"
               size="icon"
-              className="ml-auto size-9"
+              className="ml-auto size-9 max-sm:ml-auto"
               onClick={handleRefresh}
               disabled={busy}
               aria-label={m['common.table.refresh']()}
             >
               <RefreshCw className={cn('size-4', busy && 'animate-spin')} />
+            </Button>
+          )}
+        </div>
+      )}
+
+      {error && (
+        <div
+          role="alert"
+          className="bg-destructive/10 text-destructive flex flex-wrap items-center gap-3 rounded-lg p-3 text-sm"
+        >
+          <span className="min-w-0 flex-1">{m['common.table.error']()}</span>
+          {onRetry && (
+            <Button variant="outline" size="sm" onClick={onRetry}>
+              {m['common.table.retry']()}
             </Button>
           )}
         </div>
@@ -208,28 +226,34 @@ export function DataTable<T>({
         </Table>
       </div>
 
-      <div className="flex items-center justify-between px-2">
+      <div className="flex flex-col gap-2 px-2 sm:flex-row sm:items-center sm:justify-between">
         <p className="text-muted-foreground text-sm">
           {initialLoading ? '' : m['common.table.total']({ count: total })}
         </p>
         {total > pageSize && (
-          <div className="flex items-center gap-2">
+          <div className="flex items-center justify-end gap-2">
             <Button
               variant="outline"
               size="sm"
               onClick={() => onPageChange(page - 1)}
               disabled={page <= 1}
+              aria-label={m['common.table.previous']()}
             >
               <ChevronLeft className="size-4" />
-              {m['common.table.previous']()}
+              <span className="hidden sm:inline">
+                {m['common.table.previous']()}
+              </span>
             </Button>
             <Button
               variant="outline"
               size="sm"
               onClick={() => onPageChange(page + 1)}
               disabled={page >= totalPages}
+              aria-label={m['common.table.next']()}
             >
-              {m['common.table.next']()}
+              <span className="hidden sm:inline">
+                {m['common.table.next']()}
+              </span>
               <ChevronRight className="size-4" />
             </Button>
           </div>

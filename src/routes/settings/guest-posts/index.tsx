@@ -155,7 +155,9 @@ function GuestPostsPage() {
     <div className="space-y-6 p-4 md:p-6">
       <div className="flex items-start justify-between gap-4">
         <div>
-          <h1 className="text-2xl font-bold">{m['guest_posts.title']()}</h1>
+          <h1 className="font-serif text-3xl font-normal tracking-tight md:text-4xl">
+            {m['guest_posts.title']()}
+          </h1>
           <p className="text-muted-foreground">
             {m['guest_posts.description']()}
           </p>
@@ -212,6 +214,8 @@ function GuestPostsPage() {
               </Select>
             }
             onRefresh={() => listQuery.refetch()}
+            error={listQuery.isError}
+            onRetry={() => listQuery.refetch()}
             loading={listQuery.isFetching || listQuery.isPending}
           />
         </CardContent>

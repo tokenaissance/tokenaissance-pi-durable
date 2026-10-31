@@ -27,9 +27,10 @@ export const Route = createFileRoute('/pricing')({
 
 function PricingPage() {
   return (
-    <div className="bg-background text-foreground flex min-h-screen flex-col">
+    <div className="bg-background text-foreground flex min-h-svh flex-col">
       <Header />
       <main className="flex-1">
+        <h1 className="sr-only">{m['landing.pricing.title']()}</h1>
         <Pricing />
       </main>
       <Footer />

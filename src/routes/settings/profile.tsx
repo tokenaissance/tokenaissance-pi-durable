@@ -32,7 +32,7 @@ function SettingsPage() {
   }
 
   return (
-    <div className="space-y-6">
+    <div className="space-y-6 p-4 md:p-6">
       <SettingsForm name={user.name} email={user.email} image={user.image} />
       <DangerZone />
     </div>

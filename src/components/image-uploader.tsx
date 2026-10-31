@@ -439,8 +439,8 @@ export function ImageUploader({
       onDrop={handleDrop}
     >
       {isDragActive && (
-        <div className="pointer-events-none absolute inset-0 z-30 flex items-center justify-center bg-black/10 backdrop-blur-sm">
-          <div className="bg-background/80 text-foreground rounded-full px-4 py-2 text-sm font-medium shadow-sm">
+        <div className="pointer-events-none absolute inset-0 z-30 flex items-center justify-center bg-black/20">
+          <div className="bg-background text-foreground rounded-lg px-4 py-2 text-sm font-medium">
             Drop to upload
           </div>
         </div>
@@ -473,7 +473,7 @@ export function ImageUploader({
         {items.map((item) => (
           <div
             key={item.id}
-            className="group border-border bg-muted/50 hover:border-border hover:bg-muted relative overflow-hidden rounded-xl border p-1 shadow-sm transition"
+            className="group border-border bg-muted/50 hover:border-border hover:bg-muted relative overflow-hidden rounded-xl border p-1 transition-colors"
           >
             <div className="relative overflow-hidden rounded-lg">
               <img
@@ -492,7 +492,7 @@ export function ImageUploader({
                     type="button"
                     size="icon"
                     variant="secondary"
-                    className="bg-background/50 text-foreground hover:bg-background/50 h-10 w-10 rounded-full shadow-sm backdrop-blur focus-visible:ring-2 focus-visible:ring-white/70"
+                    className="bg-background/50 text-foreground hover:bg-background/50 focus-visible:ring-ring/70 h-10 w-10 rounded-lg focus-visible:ring-2"
                     onClick={() => openReplacePicker(item.id)}
                     aria-label="Replace image"
                   >
@@ -501,12 +501,12 @@ export function ImageUploader({
                 </div>
               )}
               {item.status === 'uploading' && (
-                <div className="absolute inset-0 z-10 flex items-center justify-center bg-black/60 text-xs font-medium text-white">
+                <div className="text-background absolute inset-0 z-10 flex items-center justify-center bg-black/60 text-xs font-medium">
                   Uploading...
                 </div>
               )}
               {item.status === 'error' && (
-                <div className="absolute inset-0 z-10 flex items-center justify-center bg-red-500/70 text-xs font-medium text-white">
+                <div className="bg-destructive/80 text-background absolute inset-0 z-10 flex items-center justify-center text-xs font-medium">
                   Failed
                 </div>
               )}
@@ -525,14 +525,14 @@ export function ImageUploader({
         ))}
 
         {items.length < maxCount && (
-          <div className="group border-border bg-muted/50 hover:border-border hover:bg-muted relative overflow-hidden rounded-xl border border-dashed p-1 shadow-sm transition">
+          <div className="group border-border bg-muted/50 hover:border-border hover:bg-muted relative overflow-hidden rounded-xl border border-dashed p-1 transition-colors">
             <div className="relative overflow-hidden rounded-lg">
               <button
                 type="button"
                 className="flex h-32 w-32 flex-col items-center justify-center gap-2"
                 onClick={openFilePicker}
               >
-                <div className="border-border flex h-10 w-10 items-center justify-center rounded-full border border-dashed">
+                <div className="border-border flex h-10 w-10 items-center justify-center rounded-lg border border-dashed">
                   <Upload className="h-5 w-5" />
                 </div>
                 <span className="text-xs font-medium">Upload</span>

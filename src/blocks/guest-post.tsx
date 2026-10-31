@@ -35,7 +35,7 @@ export function GuestPostLanding() {
           <>
             <ol className="mt-14 grid gap-4 sm:grid-cols-3">
               {steps.map((s, i) => (
-                <li key={i} className="rounded-2xl border p-5">
+                <li key={i} className="rounded-xl border p-5">
                   <s.icon className="text-muted-foreground size-5" />
                   <p className="mt-3 text-sm">
                     <span className="font-medium">{i + 1}. </span>
@@ -49,10 +49,10 @@ export function GuestPostLanding() {
               {(info?.packages ?? []).map((p) => (
                 <div
                   key={p.productId}
-                  className="flex flex-col rounded-2xl border p-6"
+                  className="flex flex-col rounded-xl border p-6"
                 >
                   <p className="font-medium">{p.planName}</p>
-                  <p className="mt-2 text-3xl font-semibold">
+                  <p className="mt-2 text-3xl font-semibold tabular-nums">
                     {formatPrice(p.priceInCents, p.currency)}
                   </p>
                   <ul className="text-muted-foreground mt-4 space-y-2 text-sm">

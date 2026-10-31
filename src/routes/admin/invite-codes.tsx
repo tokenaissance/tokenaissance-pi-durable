@@ -164,6 +164,7 @@ function InviteCodesPage() {
             variant="ghost"
             size="icon"
             className="size-6"
+            aria-label={m['admin.invite_codes.copy']()}
             onClick={() => copyCode(r.code)}
           >
             <Copy className="size-3" />
@@ -215,6 +216,7 @@ function InviteCodesPage() {
           variant="ghost"
           size="icon"
           className="size-7"
+          aria-label={m['admin.invite_codes.delete']()}
           onClick={() => setDeletingId(r.id)}
         >
           <Trash2 className="text-destructive size-4" />
@@ -224,10 +226,10 @@ function InviteCodesPage() {
   ];
 
   return (
-    <div className="space-y-6 p-6">
+    <div className="space-y-6 p-4 md:p-6">
       <div className="flex items-start justify-between gap-4">
         <div>
-          <h1 className="text-2xl font-bold">
+          <h1 className="font-serif text-3xl font-normal tracking-tight md:text-4xl">
             {m['admin.invite_codes.title']()}
           </h1>
           <p className="text-muted-foreground">
@@ -272,6 +274,8 @@ function InviteCodesPage() {
             onSearchChange={setSearch}
             searchPlaceholder={m['admin.invite_codes.search_placeholder']()}
             onRefresh={() => listQuery.refetch()}
+            error={listQuery.isError}
+            onRetry={() => listQuery.refetch()}
             loading={listQuery.isFetching || listQuery.isPending}
           />
         </CardContent>

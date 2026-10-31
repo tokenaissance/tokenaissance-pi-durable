@@ -164,6 +164,7 @@ function ApiKeysPage() {
               variant="ghost"
               size="icon"
               className="size-7"
+              aria-label={m['settings.apikeys.copy']()}
               onClick={() => handleCopyKey(k.key!)}
             >
               <Copy className="size-3" />
@@ -173,6 +174,7 @@ function ApiKeysPage() {
             variant="ghost"
             size="icon"
             className="size-7"
+            aria-label={m['settings.apikeys.delete']()}
             onClick={() => setKeyToDelete(k)}
           >
             <Trash2 className="size-3" />
@@ -186,7 +188,7 @@ function ApiKeysPage() {
     <div className="space-y-6 p-4 md:p-6">
       <div className="flex items-center justify-between">
         <div>
-          <h1 className="text-2xl font-bold">
+          <h1 className="font-serif text-3xl font-normal tracking-tight md:text-4xl">
             {m['settings.apikeys.title']()}
           </h1>
           <p className="text-muted-foreground">
@@ -194,7 +196,7 @@ function ApiKeysPage() {
           </p>
         </div>
         <Dialog open={open} onOpenChange={setOpen}>
-          <DialogTrigger className="bg-primary text-primary-foreground hover:bg-primary/80 inline-flex h-8 items-center justify-center gap-1.5 rounded-lg px-2.5 text-sm font-medium transition-colors">
+          <DialogTrigger render={<Button />}>
             <Plus className="size-4" />
             {m['settings.apikeys.create_key']()}
           </DialogTrigger>
@@ -265,6 +267,7 @@ function ApiKeysPage() {
               variant="outline"
               size="icon"
               className="shrink-0"
+              aria-label={m['settings.apikeys.copy']()}
               onClick={handleCopyCreatedKey}
             >
               {copied ? (
@@ -336,6 +339,8 @@ function ApiKeysPage() {
             search={search}
             onSearchChange={setSearch}
             onRefresh={() => listQuery.refetch()}
+            error={listQuery.isError}
+            onRetry={() => listQuery.refetch()}
             loading={listQuery.isFetching || listQuery.isPending}
           />
         </CardContent>

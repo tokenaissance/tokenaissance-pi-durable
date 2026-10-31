@@ -27,7 +27,7 @@ export const Route = createFileRoute('/guest-post')({
 
 function GuestPostPage() {
   return (
-    <div className="bg-background text-foreground flex min-h-screen flex-col">
+    <div className="bg-background text-foreground flex min-h-svh flex-col">
       <Header />
       <main className="flex-1">
         <GuestPostLanding />

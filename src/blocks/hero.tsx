@@ -30,7 +30,7 @@ export function Hero() {
             href="/pricing"
             className={cn(
               buttonVariants({ size: 'lg' }),
-              'h-12 gap-2 rounded-full px-8'
+              'min-h-11 gap-2 sm:min-h-0'
             )}
           >
             {m['landing.hero.cta']()}

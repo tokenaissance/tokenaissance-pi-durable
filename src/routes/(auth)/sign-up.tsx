@@ -167,16 +167,19 @@ function SignUpPage() {
   }
 
   return (
-    <div className="bg-muted flex min-h-svh flex-col items-center justify-center gap-6 p-6 md:p-10">
+    <div className="bg-background flex min-h-svh flex-col items-center justify-center gap-6 p-6 md:p-10">
       <div className="flex w-full max-w-sm flex-col gap-6">
-        <Link href="/" className="self-center font-serif text-lg italic">
+        <Link href="/" className="self-center font-serif text-lg">
           {configs.app_name || envConfigs.app_name}
         </Link>
         <Card>
           <CardHeader className="text-center">
-            <CardTitle className="text-xl">
+            <h1
+              data-slot="card-title"
+              className="text-xl leading-snug font-medium"
+            >
               {m['common.sign.sign_up_title']()}
-            </CardTitle>
+            </h1>
           </CardHeader>
           <CardContent>
             {configsLoaded && !hasAnyMethod ? (
@@ -197,7 +200,10 @@ function SignUpPage() {
               >
                 <FieldGroup>
                   {error && (
-                    <div className="bg-destructive/10 text-destructive rounded-lg p-3 text-sm">
+                    <div
+                      role="alert"
+                      className="bg-destructive/10 text-destructive rounded-lg p-3 text-sm"
+                    >
                       {error}
                     </div>
                   )}
@@ -260,6 +266,7 @@ function SignUpPage() {
                             label={m['common.sign.name_title']()}
                             type="text"
                             required
+                            autoComplete="name"
                             placeholder={m['common.sign.name_placeholder']()}
                           />
                         )}
@@ -271,6 +278,7 @@ function SignUpPage() {
                             label={m['common.sign.email_title']()}
                             type="email"
                             required
+                            autoComplete="email"
                             placeholder={m['common.sign.email_placeholder']()}
                           />
                         )}
@@ -282,6 +290,7 @@ function SignUpPage() {
                             label={m['common.sign.password_title']()}
                             type="password"
                             required
+                            autoComplete="new-password"
                             placeholder={m[
                               'common.sign.password_placeholder'
                             ]()}
@@ -295,6 +304,7 @@ function SignUpPage() {
                             label={m['common.sign.confirm_password_title']()}
                             type="password"
                             required
+                            autoComplete="new-password"
                             placeholder={m[
                               'common.sign.confirm_password_placeholder'
                             ]()}

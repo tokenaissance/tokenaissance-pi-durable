@@ -323,6 +323,7 @@ function PaymentsPage() {
             variant="ghost"
             size="icon"
             className="size-7"
+            aria-label={m['admin.payments.edit']()}
             onClick={() => openEdit(o)}
           >
             <Pencil className="size-4" />
@@ -333,9 +334,11 @@ function PaymentsPage() {
   ];
 
   return (
-    <div className="space-y-6 p-6">
+    <div className="space-y-6 p-4 md:p-6">
       <div>
-        <h1 className="text-2xl font-bold">{m['admin.payments.title']()}</h1>
+        <h1 className="font-serif text-3xl font-normal tracking-tight md:text-4xl">
+          {m['admin.payments.title']()}
+        </h1>
         <p className="text-muted-foreground">
           {m['admin.payments.description']()}
         </p>
@@ -393,6 +396,8 @@ function PaymentsPage() {
               </Select>
             }
             onRefresh={() => query.refetch()}
+            error={query.isError}
+            onRetry={() => query.refetch()}
             loading={query.isFetching || query.isPending}
           />
         </CardContent>

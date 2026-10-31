@@ -188,6 +188,7 @@ function PermissionsPage() {
             variant="ghost"
             size="icon"
             className="size-7"
+            aria-label={m['admin.permissions.edit_title']()}
             onClick={() => openEdit(p)}
           >
             <Pencil className="size-3" />
@@ -196,6 +197,7 @@ function PermissionsPage() {
             variant="ghost"
             size="icon"
             className="size-7"
+            aria-label={m['admin.permissions.delete_title']()}
             onClick={() => setDeletingPerm(p)}
           >
             <Trash2 className="size-3" />
@@ -248,10 +250,10 @@ function PermissionsPage() {
   }
 
   return (
-    <div className="space-y-6 p-6">
+    <div className="space-y-6 p-4 md:p-6">
       <div className="flex items-center justify-between">
         <div>
-          <h1 className="text-2xl font-bold">
+          <h1 className="font-serif text-3xl font-normal tracking-tight md:text-4xl">
             {m['admin.permissions.title']()}
           </h1>
           <p className="text-muted-foreground">
@@ -259,7 +261,7 @@ function PermissionsPage() {
           </p>
         </div>
         <Dialog open={createOpen} onOpenChange={setCreateOpen}>
-          <DialogTrigger className="bg-primary text-primary-foreground hover:bg-primary/80 inline-flex h-8 items-center justify-center gap-1.5 rounded-lg px-2.5 text-sm font-medium transition-colors">
+          <DialogTrigger render={<Button />}>
             <Plus className="size-4" />
             {m['admin.permissions.create_permission']()}
           </DialogTrigger>
@@ -309,6 +311,8 @@ function PermissionsPage() {
             search={search}
             onSearchChange={setSearch}
             onRefresh={() => query.refetch()}
+            error={query.isError}
+            onRetry={() => query.refetch()}
             loading={query.isFetching || query.isPending}
           />
         </CardContent>

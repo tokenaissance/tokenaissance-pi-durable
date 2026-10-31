@@ -60,18 +60,17 @@ without leaving the page, seeing what it cost, and paying for it.
 under version control.** The repository is part-way there, and which part
 matters:
 
-- **Shipped — version control as a credential.** `/api/mcp/vcs` runs on dev: a
-  caller with an agent key and the `vcs.auth` permission receives a short-lived
-  RS256 token this Worker signs, which the VCS verifies against
-  `/.well-known/jwks.json`; `vcs_health` reports edge, bridge and VCS separately.
-  `tests/vcs-mcp.test.ts` covers the signature and permission, `pnpm rbac:init`
-  seeds `vcs.auth`, and the dev deploy wires the bridge from repository secrets.
-  The Worker never touches a repository: `clone` and `push` do not cross it — the
-  agent's client speaks to the VCS directly with that token (docs/vcs-mcp.md).
-- **Building — the VCS behind that bridge.** The bridge and the VCS it fronts are
-  separate deployments. The dev workflow wires them; the production workflow has
-  no equivalent step, and the VCS's own production state is not visible from this
-  repository.
+- **Shipped — version control as a credential.** `/api/mcp/vcs` runs in dev and
+  production: a caller with an OAuth access token (`aud=mcp`) exchanges it for a
+  short-lived RS256 lore JWT; ingress-nginx sends the request to `vcs-authz`,
+  which verifies it against the Worker JWKS before `lore:41337` sees the call.
+  `vcs_health` reports the Worker, vcs-authz, and the VCS separately.
+  `tests/vcs-mcp.test.ts` covers the exchange and health contract. The Worker
+  never touches a repository: `clone` and `push` go directly from the client to
+  the VCS with that JWT (docs/vcs-mcp.md).
+- **Shipped — the VCS edge.** `vcs-authz` is deployed next to the single shared
+  lore server; ingress-nginx is the PEP and vcs-authz is the PDP. The bridge is
+  gone; there is no second VCS or public 41337.
 - **Shipped, in miniature — branching.** A conversation forks from a checkpoint
   (`forkSession`, `src/modules/agent/use-cases/fork-session.ts`), and a fork is
   still one person's conversation.

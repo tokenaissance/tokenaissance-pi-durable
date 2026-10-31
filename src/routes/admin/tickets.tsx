@@ -210,7 +210,8 @@ function AdminTicketsPage() {
       header: m['admin.tickets.title_col'](),
       cell: (r) => (
         <button
-          className="text-left font-medium hover:underline"
+          className="focus-visible:ring-ring/50 block max-w-full truncate text-left font-medium hover:underline focus-visible:ring-3"
+          title={r.title}
           onClick={() => openDetail(r)}
         >
           {r.title}
@@ -271,9 +272,11 @@ function AdminTicketsPage() {
   ];
 
   return (
-    <div className="space-y-6 p-6">
+    <div className="space-y-6 p-4 md:p-6">
       <div>
-        <h1 className="text-2xl font-bold">{m['admin.tickets.title']()}</h1>
+        <h1 className="font-serif text-3xl font-normal tracking-tight md:text-4xl">
+          {m['admin.tickets.title']()}
+        </h1>
         <p className="text-muted-foreground">
           {m['admin.tickets.description']()}
         </p>
@@ -311,6 +314,8 @@ function AdminTicketsPage() {
             onSearchChange={setSearch}
             searchPlaceholder={m['admin.tickets.search_placeholder']()}
             onRefresh={() => listQuery.refetch()}
+            error={listQuery.isError}
+            onRetry={() => listQuery.refetch()}
             loading={listQuery.isFetching || listQuery.isPending}
           />
         </CardContent>

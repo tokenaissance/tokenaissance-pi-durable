@@ -388,7 +388,7 @@ function DownloadAction({
       href={workspaceFileUrl(sessionId, entry.path, { download: true })}
       aria-label={label}
       title={label}
-      className="text-muted-foreground hover:text-foreground focus-visible:ring-ring/50 inline-flex size-8 shrink-0 items-center justify-center rounded-md transition-colors outline-none focus-visible:ring-3"
+      className="text-muted-foreground hover:text-foreground focus-visible:ring-ring/50 inline-flex size-11 shrink-0 items-center justify-center rounded-md transition-colors outline-none focus-visible:ring-3 sm:size-8"
     >
       <Download className="size-4" aria-hidden />
     </a>

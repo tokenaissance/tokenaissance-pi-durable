@@ -28,10 +28,10 @@ export function LocaleSelector({
     <DropdownMenu>
       <DropdownMenuTrigger
         className={cn(
-          'inline-flex items-center transition-colors outline-none',
+          'focus-visible:ring-ring/50 inline-flex items-center transition-colors outline-none focus-visible:ring-3',
           variant === 'icon'
-            ? 'text-muted-foreground hover:bg-accent hover:text-accent-foreground size-8 justify-center rounded-md'
-            : 'h-9 gap-2 rounded-full border px-4 text-sm',
+            ? 'text-muted-foreground hover:bg-accent hover:text-accent-foreground size-11 justify-center rounded-md sm:size-8'
+            : 'min-h-11 gap-2 rounded-lg border px-4 text-sm sm:h-9 sm:min-h-0',
           className
         )}
       >

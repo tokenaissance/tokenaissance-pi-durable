@@ -189,6 +189,7 @@ function CategoriesPage() {
             variant="ghost"
             size="icon"
             className="size-7"
+            aria-label={m['admin.categories.edit_title']()}
             onClick={() => openEdit(c)}
           >
             <Pencil className="size-3" />
@@ -197,6 +198,7 @@ function CategoriesPage() {
             variant="ghost"
             size="icon"
             className="size-7"
+            aria-label={m['admin.categories.delete_title']()}
             onClick={() => setDeletingCat(c)}
           >
             <Trash2 className="size-3" />
@@ -207,10 +209,10 @@ function CategoriesPage() {
   ];
 
   return (
-    <div className="space-y-6 p-6">
+    <div className="space-y-6 p-4 md:p-6">
       <div className="flex items-center justify-between">
         <div>
-          <h1 className="text-2xl font-bold">
+          <h1 className="font-serif text-3xl font-normal tracking-tight md:text-4xl">
             {m['admin.categories.title']()}
           </h1>
           <p className="text-muted-foreground">
@@ -218,7 +220,7 @@ function CategoriesPage() {
           </p>
         </div>
         <Dialog open={createOpen} onOpenChange={setCreateOpen}>
-          <DialogTrigger className="bg-primary text-primary-foreground hover:bg-primary/80 inline-flex h-8 items-center justify-center gap-1.5 rounded-lg px-2.5 text-sm font-medium transition-colors">
+          <DialogTrigger render={<Button />}>
             <Plus className="size-4" />
             {m['admin.categories.create']()}
           </DialogTrigger>
@@ -298,6 +300,8 @@ function CategoriesPage() {
             search={search}
             onSearchChange={setSearch}
             onRefresh={() => listQuery.refetch()}
+            error={listQuery.isError}
+            onRetry={() => listQuery.refetch()}
             loading={listQuery.isFetching || listQuery.isPending}
           />
         </CardContent>

@@ -134,9 +134,11 @@ function CreditsPage() {
   ];
 
   return (
-    <div className="space-y-6 p-6">
+    <div className="space-y-6 p-4 md:p-6">
       <div>
-        <h1 className="text-2xl font-bold">{m['admin.credits.title']()}</h1>
+        <h1 className="font-serif text-3xl font-normal tracking-tight md:text-4xl">
+          {m['admin.credits.title']()}
+        </h1>
         <p className="text-muted-foreground">
           {m['admin.credits.description']()}
         </p>
@@ -174,6 +176,8 @@ function CreditsPage() {
             onSearchChange={setSearch}
             searchPlaceholder={m['admin.credits.search_placeholder']()}
             onRefresh={() => query.refetch()}
+            error={query.isError}
+            onRetry={() => query.refetch()}
             loading={query.isFetching || query.isPending}
           />
         </CardContent>

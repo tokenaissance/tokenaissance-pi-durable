@@ -1,0 +1,27 @@
+# Example only: apply after the DNS name and TLS issuer exist.
+# ingress-nginx terminates TLS and forwards HTTP/2 gRPC to lore:41337.
+apiVersion: networking.k8s.io/v1
+kind: Ingress
+metadata:
+  name: lore-grpc
+  namespace: production
+  annotations:
+    nginx.ingress.kubernetes.io/backend-protocol: GRPC
+    cert-manager.io/cluster-issuer: letsencrypt-prod
+spec:
+  ingressClassName: nginx
+  tls:
+    - hosts:
+        - vcs-grpc.tokenaissance.com
+      secretName: lore-grpc-tls
+  rules:
+    - host: vcs-grpc.tokenaissance.com
+      http:
+        paths:
+          - path: /
+            pathType: Prefix
+            backend:
+              service:
+                name: lore
+                port:
+                  number: 41337

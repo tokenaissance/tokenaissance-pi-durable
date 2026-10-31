@@ -87,23 +87,22 @@ jobs:
           fi
           exit $missing
 
-      - name: Wire the shared VCS bridge and token claims
-        # The bridge sits next to the VCS in production. The dev Worker reads it
-        # for vcs_health; vcs_auth signs its own tokens and does not use it.
+      - name: Wire the shared VCS authz and token claims
+        # The Worker reads vcs-authz for vcs_health; vcs_auth signs its own
+        # tokens and does not use the health endpoint.
         # The signing key itself is set once, by hand: it is a private key.
         # These run before the deploy so a failed upload cannot strand them.
         run: |
-          printf '%s' "$VCS_BRIDGE_URL" | npx wrangler secret put VCS_BRIDGE_URL --name tokenaissance-pi-durable-dev
-          printf '%s' "$VCS_BRIDGE_TOKEN" | npx wrangler secret put VCS_BRIDGE_TOKEN --name tokenaissance-pi-durable-dev
-          printf '%s' "$VCS_JWT_ROOT_DOMAINS" | npx wrangler secret put VCS_JWT_ROOT_DOMAINS --name tokenaissance-pi-durable-dev
+          printf '%s' 'https://vcs.tokenaissance.com' | npx wrangler secret put VCS_AUTHZ_URL --name tokenaissance-pi-durable-dev
+          printf '%s' 'vcs-grpc.tokenaissance.com' | npx wrangler secret put VCS_JWT_ROOT_DOMAINS --name tokenaissance-pi-durable-dev
           printf '%s' "$VCS_JWT_ENV" | npx wrangler secret put VCS_JWT_ENV --name tokenaissance-pi-durable-dev
           printf '%s' "$VCS_JWT_ISSUER" | npx wrangler secret put VCS_JWT_ISSUER --name tokenaissance-pi-durable-dev
           # Settlement calls the Worker back over the SELF binding; without this
           # secret every settlement attempt is refused and the agent is free.
           printf '%s' "$AGENT_SETTLE_SECRET" | npx wrangler secret put AGENT_SETTLE_SECRET --name tokenaissance-pi-durable-dev
-          # The exec tool's only network path: the loaded worker's globalOutbound
-          # is the EGRESS service binding, and this secret is what the proxy
-          # accepts. Unset, /api/agent/egress answers 503 and exec has no network.
+          # exec reaches the network through `ctx.exports.ExecEgressGateway`, not a
+          # binding, so this value now only feeds /api/health's legacy `egress`
+          # flag (and the smoke script's assertion on it).
           printf '%s' "$AGENT_EGRESS_SECRET" | npx wrangler secret put AGENT_EGRESS_SECRET --name tokenaissance-pi-durable-dev
           printf '%s' "$VCS_JWT_EXTRA_JWKS" | npx wrangler secret put VCS_JWT_EXTRA_JWKS --name tokenaissance-pi-durable-dev
         env:
@@ -111,8 +110,6 @@ jobs:
           CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
           AGENT_SETTLE_SECRET: ${{ secrets.AGENT_SETTLE_SECRET }}
           AGENT_EGRESS_SECRET: ${{ secrets.AGENT_EGRESS_SECRET }}
-          VCS_BRIDGE_URL: ${{ secrets.VCS_BRIDGE_URL }}
-          VCS_BRIDGE_TOKEN: ${{ secrets.VCS_BRIDGE_TOKEN }}
           VCS_JWT_ROOT_DOMAINS: ${{ secrets.VCS_JWT_ROOT_DOMAINS }}
           VCS_JWT_ENV: development
           VCS_JWT_ISSUER: https://dev-new.tokenaissance.com

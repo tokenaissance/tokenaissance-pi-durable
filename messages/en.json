@@ -1352,5 +1352,15 @@
       "confirm_action": "Yes, delete everything",
       "cancel": "Cancel"
     }
-  }
+  },
+  "common.table.error": "Could not load this list.",
+  "common.table.retry": "Retry",
+  "admin.invite_codes.copy": "Copy invite code",
+  "admin.invite_codes.delete": "Delete invite code",
+  "admin.users.open_actions": "Open user actions",
+  "admin.payments.edit": "Edit order",
+  "settings.apikeys.copy": "Copy API key",
+  "settings.apikeys.delete": "Delete API key",
+  "settings.tickets.view": "View ticket",
+  "settings.billing.open_actions": "Open actions"
 }

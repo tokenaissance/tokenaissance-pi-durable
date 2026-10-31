@@ -660,3 +660,109 @@ export const userEvent = table(
 
 export type UserEvent = typeof userEvent.$inferSelect;
 export type NewUserEvent = typeof userEvent.$inferInsert;
+
+// ─── OAuth (user-facing lore access) ─────────────────────────────────────────
+//
+// The user plane is OAuth-only; the admin Agent API keeps its own `apikey`
+// table. These tables hold only the authorization server's state.
+
+export const oauthClient = table(
+  'oauth_client',
+  {
+    id: varchar191('id').primaryKey(),
+    clientId: varchar191('client_id').notNull().unique(),
+    name: varchar191('name').notNull(),
+    redirectUris: longtext('redirect_uris').notNull(), // JSON array
+    grantTypes: longtext('grant_types').notNull(), // JSON array
+    scopes: longtext('scopes').notNull(), // JSON array
+    public: boolean('public').default(true).notNull(),
+    clientSecretHash: varchar191('client_secret_hash'),
+    privateKeyJwk: longtext('private_key_jwk'),
+    serviceAccountId: varchar191('service_account_id'),
+    createdBy: varchar191('created_by'),
+    createdAt: timestamp('created_at').defaultNow().notNull(),
+    updatedAt: timestamp('updated_at').defaultNow().onUpdateNow().notNull(),
+  },
+  (table) => [index('idx_oauth_client_client_id').on(table.clientId)]
+);
+
+export const oauthConsent = table(
+  'oauth_consent',
+  {
+    id: varchar191('id').primaryKey(),
+    userId: varchar191('user_id').notNull(),
+    clientId: varchar191('client_id').notNull(),
+    scopes: longtext('scopes').notNull(), // JSON array
+    createdAt: timestamp('created_at').defaultNow().notNull(),
+    revokedAt: timestamp('revoked_at'),
+  },
+  (table) => [
+    index('idx_oauth_consent_user_client').on(table.userId, table.clientId),
+  ]
+);
+
+export const oauthCode = table(
+  'oauth_code',
+  {
+    id: varchar191('id').primaryKey(),
+    codeHash: varchar191('code_hash').notNull().unique(),
+    clientId: varchar191('client_id').notNull(),
+    userId: varchar191('user_id').notNull(),
+    redirectUri: varchar('redirect_uri', { length: 2048 }).notNull(),
+    codeChallenge: varchar('code_challenge', { length: 128 }).notNull(),
+    codeChallengeMethod: varchar('code_challenge_method', { length: 20 })
+      .notNull()
+      .default('S256'),
+    scope: varchar('scope', { length: 500 }).notNull(),
+    audience: varchar('audience', { length: 20 }).notNull().default('mcp'),
+    expiresAt: timestamp('expires_at').notNull(),
+    usedAt: timestamp('used_at'),
+    createdAt: timestamp('created_at').defaultNow().notNull(),
+  },
+  (table) => [index('idx_oauth_code_hash').on(table.codeHash)]
+);
+
+export const oauthRefreshToken = table(
+  'oauth_refresh_token',
+  {
+    id: varchar191('id').primaryKey(),
+    clientId: varchar191('client_id').notNull(),
+    userId: varchar191('user_id').notNull(),
+    refreshHash: varchar191('refresh_hash').notNull().unique(),
+    scope: varchar('scope', { length: 500 }).notNull(),
+    audience: varchar('audience', { length: 20 }).notNull(),
+    env: varchar('env', { length: 20 }).notNull(),
+    expiresAt: timestamp('expires_at').notNull(),
+    rotatedFrom: varchar191('rotated_from'),
+    revokedAt: timestamp('revoked_at'),
+    createdAt: timestamp('created_at').defaultNow().notNull(),
+  },
+  (table) => [
+    index('idx_oauth_refresh_hash').on(table.refreshHash),
+    index('idx_oauth_refresh_client').on(table.clientId),
+  ]
+);
+
+export const oauthDeviceCode = table(
+  'oauth_device_code',
+  {
+    id: varchar191('id').primaryKey(),
+    deviceCodeHash: varchar191('device_code_hash').notNull().unique(),
+    userCode: varchar('user_code', { length: 32 }).notNull().unique(),
+    clientId: varchar191('client_id').notNull(),
+    userId: varchar191('user_id'),
+    scope: varchar('scope', { length: 500 }).notNull(),
+    audience: varchar('audience', { length: 20 }).notNull().default('mcp'),
+    status: varchar('status', { length: 50 }).notNull().default('pending'), // pending | approved | denied | consumed
+    expiresAt: timestamp('expires_at').notNull(),
+    approvedAt: timestamp('approved_at'),
+    deniedAt: timestamp('denied_at'),
+    lastPolledAt: timestamp('last_polled_at'),
+    pollInterval: int('poll_interval').notNull().default(5),
+    createdAt: timestamp('created_at').defaultNow().notNull(),
+  },
+  (table) => [
+    index('idx_oauth_device_hash').on(table.deviceCodeHash),
+    index('idx_oauth_device_user_code').on(table.userCode),
+  ]
+);

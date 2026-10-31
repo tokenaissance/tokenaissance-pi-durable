@@ -149,9 +149,9 @@ function SubscriptionsPage() {
   ];
 
   return (
-    <div className="space-y-6 p-6">
+    <div className="space-y-6 p-4 md:p-6">
       <div>
-        <h1 className="text-2xl font-bold">
+        <h1 className="font-serif text-3xl font-normal tracking-tight md:text-4xl">
           {m['admin.subscriptions.title']()}
         </h1>
         <p className="text-muted-foreground">
@@ -191,6 +191,8 @@ function SubscriptionsPage() {
             onSearchChange={setSearch}
             searchPlaceholder={m['admin.subscriptions.search_placeholder']()}
             onRefresh={() => query.refetch()}
+            error={query.isError}
+            onRetry={() => query.refetch()}
             loading={query.isFetching || query.isPending}
           />
         </CardContent>

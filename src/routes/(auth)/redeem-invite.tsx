@@ -95,29 +95,35 @@ function RedeemInvitePage() {
 
   if (isPending || checking) {
     return (
-      <div className="bg-muted flex min-h-svh items-center justify-center">
+      <div className="bg-background flex min-h-svh items-center justify-center">
         <div className="border-primary size-6 animate-spin rounded-full border-2 border-t-transparent" />
       </div>
     );
   }
 
   return (
-    <div className="bg-muted flex min-h-svh flex-col items-center justify-center gap-6 p-6 md:p-10">
+    <div className="bg-background flex min-h-svh flex-col items-center justify-center gap-6 p-6 md:p-10">
       <div className="flex w-full max-w-sm flex-col gap-6">
-        <span className="self-center font-serif text-lg italic">
+        <span className="self-center font-serif text-lg">
           {envConfigs.app_name}
         </span>
         <Card>
           <CardHeader className="text-center">
-            <CardTitle className="text-xl">
+            <h1
+              data-slot="card-title"
+              className="text-xl leading-snug font-medium"
+            >
               {m['common.sign.redeem_title']()}
-            </CardTitle>
+            </h1>
           </CardHeader>
           <CardContent>
             <form onSubmit={handleSubmit}>
               <FieldGroup>
                 {error && (
-                  <div className="bg-destructive/10 text-destructive rounded-lg p-3 text-sm">
+                  <div
+                    role="alert"
+                    className="bg-destructive/10 text-destructive rounded-lg p-3 text-sm"
+                  >
                     {error}
                   </div>
                 )}

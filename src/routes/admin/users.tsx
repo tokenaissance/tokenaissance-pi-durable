@@ -377,7 +377,12 @@ function UsersPage() {
         <DropdownMenu>
           <DropdownMenuTrigger
             render={
-              <Button variant="ghost" size="icon" className="size-7">
+              <Button
+                variant="ghost"
+                size="icon"
+                className="size-7"
+                aria-label={m['admin.users.open_actions']()}
+              >
                 <MoreHorizontal className="size-4" />
               </Button>
             }
@@ -411,9 +416,11 @@ function UsersPage() {
   ];
 
   return (
-    <div className="space-y-6 p-6">
+    <div className="space-y-6 p-4 md:p-6">
       <div>
-        <h1 className="text-2xl font-bold">{m['admin.users.title']()}</h1>
+        <h1 className="font-serif text-3xl font-normal tracking-tight md:text-4xl">
+          {m['admin.users.title']()}
+        </h1>
         <p className="text-muted-foreground">
           {m['admin.users.description']()}
         </p>
@@ -461,6 +468,8 @@ function UsersPage() {
               </Select>
             }
             onRefresh={() => listQuery.refetch()}
+            error={listQuery.isError}
+            onRetry={() => listQuery.refetch()}
             loading={listQuery.isFetching || listQuery.isPending}
           />
         </CardContent>

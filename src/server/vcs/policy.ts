@@ -1,18 +1,20 @@
 import { envConfigs } from '@/config';
 
 /**
- * The authorities this endpoint understands. They double as the RBAC
- * permission codes (`vcs.auth`) and as the OAuth scopes advertised in the
- * protected-resource metadata, so there is one vocabulary instead of two.
+ * The scopes this resource understands, advertised in the protected-resource
+ * metadata and checked by the MCP tools. They are the lore data-plane scopes,
+ * not an RBAC permission code: the user plane is OAuth-only.
  */
 export const VCS_SCOPES = {
-  /** The only authority this resource serves: authenticate and hand out a credential. */
-  auth: 'vcs.auth',
+  /** Read repositories through the data plane. */
+  read: 'lore:read',
+  /** Write repositories through the data plane (implies read). */
+  write: 'lore:write',
 } as const;
 
 export type VcsScope = (typeof VCS_SCOPES)[keyof typeof VCS_SCOPES];
 
-export const SUPPORTED_SCOPES: VcsScope[] = [VCS_SCOPES.auth];
+export const SUPPORTED_SCOPES: VcsScope[] = [VCS_SCOPES.read, VCS_SCOPES.write];
 
 /** The origin clients call; every URL in a challenge is built from it. */
 export function issuerOf(request: Request): string {
@@ -23,14 +25,15 @@ export function issuerOf(request: Request): string {
 /**
  * RFC 9728 metadata.
  *
- * No `authorization_servers`: there is no OAuth authorization server for this
- * resource. Callers authenticate with an agent key this application issued, and
- * the VCS credential is obtained server-side by the bridge — naming the VCS
- * here would send a client to an issuer that has never heard of our keys.
+ * This resource is served by the same Worker that is its OAuth authorization
+ * server, so `authorization_servers` names that issuer and a client can discover
+ * `/oauth/authorize` and `/oauth/token` from there. Admin credentials (agent
+ * keys, sessions) never reach this resource.
  */
 export function protectedResourceMetadata(issuer: string) {
   return {
     resource: issuer,
+    authorization_servers: [issuer],
     scopes_supported: SUPPORTED_SCOPES,
     bearer_methods_supported: ['header'],
   };
