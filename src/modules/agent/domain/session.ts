@@ -223,7 +223,13 @@ export interface SnapshotData {
   usage?: Usage;
 }
 
-/** Why the SSE stream closed. `rotate` and `lag` are ours and mean "reconnect". */
+/**
+ * Why the SSE stream closed.
+ *
+ * `rotate`, `lag` and `host_lost` are ours and mean "reconnect". `retired` is
+ * the host's own "this incarnation is gone" reason (a deploy restarts the
+ * object), so it also reconnects rather than ending the page.
+ */
 export type StreamEndReason =
   | 'stop'
   | 'session_closed'
@@ -231,6 +237,7 @@ export type StreamEndReason =
   | 'error'
   | 'rotate'
   | 'lag'
+  | 'host_lost'
   | 'timeout';
 
 /**
@@ -274,8 +281,8 @@ export type StreamFrame =
       /**
        * `stop` / `session_closed` / `retired` / `error` mirror the host's
        * `WatchEnd.reason` (stopped, cancelled, session_closed, retired,
-       * listener_error). `rotate`, `lag` and `timeout` are ours — reasons the
-       * SSE layer adds and the host never emits.
+       * listener_error). `rotate`, `lag`, `host_lost` and `timeout` are ours —
+       * reasons the SSE layer adds and the host never emits.
        */
       reason: StreamEndReason;
     };

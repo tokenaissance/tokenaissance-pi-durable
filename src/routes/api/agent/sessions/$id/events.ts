@@ -17,6 +17,23 @@ import { respErr } from '@/lib/resp';
 const ROTATE_MS = 15 * 60 * 1000;
 
 /**
+ * An idle stream still speaks. A comment frame every 15s keeps proxies, load
+ * balancers and the browser from treating a quiet conversation as a dead
+ * connection; SSE clients ignore it (it carries no `data:` field), so it never
+ * reaches the reducer.
+ */
+const HEARTBEAT_MS = 15 * 1000;
+
+/**
+ * How long the host may go without forwarding a byte before this stream is
+ * treated as detached. Closing with `rotate` makes the client reconnect into a
+ * fresh snapshot instead of holding a pipe that will never speak again. This is
+ * the backstop for an eviction whose transport has not noticed yet; `pull`
+ * reports a broken pipe as `host_lost` as soon as it sees one.
+ */
+const IDLE_ROTATE_MS = 5 * 60 * 1000;
+
+/**
  * Backlog guard: this many host chunks inside one second means the consumer is
  * not draining (slow network, backgrounded tab), so we end with `lag` and let it
  * reconnect into a fresh snapshot instead of buffering without bound.
@@ -25,6 +42,7 @@ const LAG_WINDOW_MS = 1_000;
 const LAG_MAX_CHUNKS = 500;
 
 const encoder = new TextEncoder();
+const keepalive = encoder.encode(': keepalive\n\n');
 
 function endFrame(reason: string): Uint8Array {
   return encoder.encode(
@@ -40,11 +58,17 @@ function endFrame(reason: string): Uint8Array {
  * never parses or rewrites frames: the client still treats `snapshot` as a
  * rebuild, `batch` as an append and `end` as the close signal.
  *
- * Two end reasons originate *here* rather than in the host (which only emits
+ * Three end reasons originate *here* rather than in the host (which only emits
  * stopped/cancelled/session_closed/retired/listener_error):
- * - `rotate` — the connection hit ROTATE_MS.
+ * - `rotate` — the connection hit ROTATE_MS, or the host went idle for
+ *   IDLE_ROTATE_MS.
  * - `lag` — chunks arrived faster than the consumer drained them.
- * The client reconnects on both and treats every host reason as final.
+ * - `host_lost` — the host pipe ended or threw without forwarding its own end.
+ *   That is an eviction or a deploy, not a failed run: the client reconnects
+ *   into a fresh snapshot. It must not read as a terminal `error`.
+ * The client reconnects on all three, and on the host's `retired` (the document
+ * incarnation is gone, which is what a deploy looks like from the host side).
+ * Every other host reason is final.
  *
  * Same-origin cookie auth: `EventSource` cannot send credentials headers, so the
  * browser uses `fetch(..., { credentials: 'include' })` and reads the body.
@@ -90,21 +114,58 @@ async function GET({
   // Whether the host's own `end` frame already went downstream. A second,
   // fabricated end after it would overwrite the real reason on the client.
   let forwardedEnd = false;
+  /** Last time a *host* chunk went downstream. Heartbeats do not count. */
+  let lastForwardedAt = startedAt;
+  let heartbeat: ReturnType<typeof setInterval> | undefined;
   const decoder = new TextDecoder();
   let tail = '';
+
+  const stopHeartbeat = () => {
+    if (heartbeat === undefined) return;
+    clearInterval(heartbeat);
+    heartbeat = undefined;
+  };
 
   const closeWith = (
     controller: ReadableStreamDefaultController<Uint8Array>,
     reason: string,
     fabricate = true
   ) => {
+    // `pull`, the heartbeat and `cancel` all race to close; the first one wins
+    // and later attempts must not enqueue into an already-closed controller.
+    if (closed) return;
     closed = true;
+    stopHeartbeat();
     if (fabricate) controller.enqueue(endFrame(reason));
     controller.close();
     void reader.cancel();
   };
 
   const body = new ReadableStream<Uint8Array>({
+    start(controller) {
+      // `pull` only runs while the consumer wants more, so it cannot notice a
+      // host that has stopped speaking: the timer is what keeps the connection
+      // warm and what bounds a stream that has gone quiet for good.
+      heartbeat = setInterval(() => {
+        if (closed) return;
+        const now = Date.now();
+        if (
+          now - startedAt >= ROTATE_MS ||
+          now - lastForwardedAt >= IDLE_ROTATE_MS
+        ) {
+          closeWith(controller, 'rotate', !forwardedEnd);
+          return;
+        }
+        try {
+          controller.enqueue(keepalive);
+        } catch {
+          // The consumer went away between ticks without cancelling us. Stop
+          // writing: there is nothing left to keep alive.
+          closed = true;
+          stopHeartbeat();
+        }
+      }, HEARTBEAT_MS);
+    },
     async pull(controller) {
       if (closed) return;
 
@@ -118,9 +179,10 @@ async function GET({
         if (closed) return;
         if (done) {
           // If the host's `end` already went through, close silently: the
-          // client has the real reason. Otherwise tell it the host died rather
-          // than leaving it waiting on a stream that will never speak again.
-          closeWith(controller, 'error', !forwardedEnd);
+          // client has the real reason. Otherwise the pipe died — an eviction or
+          // a deploy — and `host_lost` tells the client to reconnect instead of
+          // blaming the run.
+          closeWith(controller, 'host_lost', !forwardedEnd);
           return;
         }
 
@@ -140,17 +202,24 @@ async function GET({
         const window = tail + text;
         tail = text.slice(-16);
         controller.enqueue(value);
+        lastForwardedAt = now;
         // Only once the chunk is downstream: an enqueue that throws is a host
         // failure, and the catch below still has to tell the client about it.
-        if (/(?:^|\n\n)event: end\r?\n/.test(window)) forwardedEnd = true;
+        if (/(?:^|\n\n)event: end\r?\n/.test(window)) {
+          forwardedEnd = true;
+          // The host is closing; a heartbeat between its `end` and `done` has
+          // nothing left to keep alive.
+          stopHeartbeat();
+        }
       } catch {
         if (closed) return;
-        closeWith(controller, 'error', !forwardedEnd);
+        closeWith(controller, 'host_lost', !forwardedEnd);
       }
     },
     async cancel(reason) {
       // A dropped browser must stop the host listener, not leak it.
       closed = true;
+      stopHeartbeat();
       await reader.cancel(reason);
     },
   });
@@ -158,6 +227,8 @@ async function GET({
   // Defence in depth: if the request is aborted while `pull` awaits the host,
   // cancel the reader so the DO stops producing.
   request.signal.addEventListener('abort', () => {
+    closed = true;
+    stopHeartbeat();
     void reader.cancel('client aborted');
   });
 

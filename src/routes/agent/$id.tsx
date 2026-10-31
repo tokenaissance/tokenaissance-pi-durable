@@ -4,6 +4,10 @@ import { ArrowLeft, FolderTree, TriangleAlert } from 'lucide-react';
 import { toast } from 'sonner';
 
 import { Link } from '@/core/i18n/navigation';
+import {
+  browserOperationStorage,
+  forgetSubmission,
+} from '@/lib/agent-operation';
 import { cn } from '@/lib/utils';
 import { m } from '@/paraglide/messages.js';
 import { useAbortSession, useSubmitPrompt } from '@/hooks/use-agent-mutations';
@@ -54,7 +58,27 @@ function AgentSessionPage() {
     onLimitReached: useCallback(() => setLimitHit(true), []),
   });
 
-  const running = view.running || Boolean(view.live) || submit.isPending;
+  // A terminal stream end clears the view's `running`, but a cut-off partial can
+  // still sit in `live`. The composer follows the view, not that leftover text:
+  // once the transport is gone, Send (and the error banner) is the honest action.
+  const running =
+    (view.streamError ? false : view.running || Boolean(view.live)) ||
+    submit.isPending;
+
+  // A submission's operationId is its retry key only while the run it started
+  // is still being watched. Once the host reports that run ended, the next send
+  // is a new request: keeping the key would make the host dedupe a later
+  // identical prompt (e.g. "continue") into the old receipt.
+  const sawRunning = useRef(false);
+  useEffect(() => {
+    if (view.running) {
+      sawRunning.current = true;
+      return;
+    }
+    if (!sawRunning.current) return;
+    sawRunning.current = false;
+    forgetSubmission(browserOperationStorage(), id);
+  }, [id, view.running]);
 
   // 2. A rejected submit (quota, auth, a dead object) must say so: without this
   //    the composer clears the text and nothing appears to happen.
@@ -173,6 +197,12 @@ function AgentSessionPage() {
   const send = () => {
     const prompt = text.trim();
     if (!prompt) return;
+    // A retry (the turn action prefills, the reader sends) must not start a
+    // second run while the host is still working on the first: Stop is the only
+    // meaningful action then. `submit.isPending` is part of `running`, so this
+    // also absorbs a double click on Send.
+    if (running) return;
+    // The hook persists/reuses the operationId per conversation; nothing to pass.
     submit.mutate({ sessionId: id, text: prompt });
     setText('');
   };

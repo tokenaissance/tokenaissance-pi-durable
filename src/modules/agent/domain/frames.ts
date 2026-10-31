@@ -30,7 +30,9 @@ export interface AgentView {
    *
    * Taken from `run_start` / `run_end` (and the snapshot's `run`), not from local
    * optimistic state: the client's own `isPending` clears the moment the 202 comes
-   * back, which made Stop vanish while the agent was still working.
+   * back, which made Stop vanish while the agent was still working. A terminal
+   * `end` clears it too (the page can no longer watch that run); a reconnect
+   * reason leaves it alone.
    */
   running: boolean;
   /** The current tool round, rebuilt by a snapshot. */
@@ -43,8 +45,8 @@ export interface AgentView {
    * Why the stream ended for good, when it did.
    *
    * The cached view keeps this so a remount shows the failure instead of
-   * spinning forever. A new snapshot clears it; a reconnect (`rotate`/`lag`)
-   * never sets it.
+   * spinning forever. A new snapshot clears it; a reconnect (`rotate` / `lag` /
+   * `host_lost` / `retired`) never sets it.
    */
   streamError?: string;
 }
@@ -375,11 +377,23 @@ export function toSnapshotFrame(input: SnapshotSource): StreamFrame {
 }
 
 /**
- * `rotate` and `lag` are ours and mean "reconnect into a fresh snapshot".
+ * The reasons that ask the client to reconnect into a fresh snapshot.
+ *
+ * `rotate` and `lag` are our transport policy. `host_lost` is the route saying
+ * the host pipe died (an eviction or a deploy), and `retired` is the host
+ * saying the document incarnation it watched is gone — the same event seen from
+ * the other side. None of them is terminal: reconnecting is how the viewer
+ * recovers.
+ *
  * Every other reason is final: retrying would only replay the same failure.
  */
 export function shouldReconnect(reason: string): boolean {
-  return reason === 'rotate' || reason === 'lag';
+  return (
+    reason === 'rotate' ||
+    reason === 'lag' ||
+    reason === 'host_lost' ||
+    reason === 'retired'
+  );
 }
 
 /** Bounded exponential backoff for a reconnect: 0.5s doubling to 8s. */
@@ -392,11 +406,12 @@ export function nextBackoff(attempt: number): number {
 const TERMINAL_STREAM_ERROR: Record<StreamEndReason, string> = {
   stop: 'The stream stopped.',
   session_closed: 'This conversation is closed.',
-  retired: 'The stream was replaced.',
   error: 'The stream ended unexpectedly.',
   timeout: 'The stream timed out.',
   rotate: '',
   lag: '',
+  host_lost: '',
+  retired: '',
 };
 
 /**
@@ -435,8 +450,8 @@ function toUsage(usage: unknown) {
  * One frame applied to the view.
  *
  * `snapshot` rebuilds from scratch (that is what makes reconnect safe),
- * `batch` appends, and `end` records a terminal failure — the stream is closed
- * by the caller, not by this reducer.
+ * `batch` appends, and `end` records a terminal failure and releases the
+ * composer — the stream is closed by the caller, not by this reducer.
  */
 export function applyFrame(view: AgentView, frame: StreamFrame): AgentView {
   switch (frame.kind) {
@@ -549,8 +564,15 @@ export function applyFrame(view: AgentView, frame: StreamFrame): AgentView {
       // The first terminal reason wins: a transport that fabricates `error`
       // after forwarding the host's own end must not overwrite it.
       if (view.streamError) return view;
-      // `running` is left alone: `end` closes the transport, not the run.
-      return { ...view, streamError: TERMINAL_STREAM_ERROR[frame.reason] };
+      // A terminal end also releases the composer. The run may still exist on the
+      // host, but this page can no longer watch it, so offering Stop would be an
+      // action whose outcome the page could not show. `streamError` keeps the
+      // reason visible; a reconnect's snapshot rebuilds both fields.
+      return {
+        ...view,
+        running: false,
+        streamError: TERMINAL_STREAM_ERROR[frame.reason],
+      };
     }
   }
 }

@@ -1,6 +1,7 @@
 // One conversation's view: the transcript plus the text still streaming into
 // it. The SSE hook writes into this same key, so the page keeps no local copy.
-import { queryOptions, useQuery } from '@tanstack/react-query';
+import { useEffect } from 'react';
+import { queryOptions, useQuery, useQueryClient } from '@tanstack/react-query';
 
 import {
   emptyView,
@@ -13,9 +14,13 @@ import { agentKeys } from '@/hooks/agent-keys';
 export const agentViewQueryOptions = (id: string) =>
   queryOptions({
     queryKey: agentKeys.messages(id),
-    queryFn: async (): Promise<AgentView> => {
+    // The signal is consumed by `fetch`: leaving the page or switching
+    // conversations aborts the GET instead of letting a slow transcript land
+    // in a cache nobody is looking at any more.
+    queryFn: async ({ signal }): Promise<AgentView> => {
       const entries = await apiGet<TranscriptEntry[]>(
-        `/api/agent/sessions/${id}/messages`
+        `/api/agent/sessions/${id}/messages`,
+        { signal }
       );
       // A cold load has no run information; the stream's first snapshot carries it.
       return { entries, live: '', liveThinking: '', running: false };
@@ -30,6 +35,18 @@ export const agentViewQueryOptions = (id: string) =>
   });
 
 export function useAgentView(id: string): AgentView {
+  const queryClient = useQueryClient();
   const { data } = useQuery({ ...agentViewQueryOptions(id), enabled: !!id });
+
+  // Unmount and a conversation change both unsubscribe this observer, and the
+  // consumer above turns that into an abort. Cancelling explicitly keeps the
+  // intent visible here and covers a query that another observer keeps alive.
+  useEffect(() => {
+    if (!id) return;
+    return () => {
+      void queryClient.cancelQueries({ queryKey: agentKeys.messages(id) });
+    };
+  }, [id, queryClient]);
+
   return data ?? emptyView;
 }

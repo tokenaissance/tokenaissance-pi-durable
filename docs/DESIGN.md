@@ -238,11 +238,11 @@ Accept: text/event-stream
 
 ### 8.2 帧格式（与宿主事件一一对应）
 
-| SSE event  | data                                                                      | 来源                                                                                     |
-| ---------- | ------------------------------------------------------------------------- | ---------------------------------------------------------------------------------------- |
-| `snapshot` | `{entries, run, generation, tools, compactions, inbox, agent, usage}`     | `AgentEventStream.snapshot`                                                              |
-| `batch`    | `AgentEvent[]`（`message_update`、`tool_execution_*`、`entry_appended`…） | `start(listener)`                                                                        |
-| `end`      | `{reason}`                                                                | `stop()` / `rotate` / `lag` / 超时（**`run_end` 不是 end 原因**，它是 `batch` 里的事件） |
+| SSE event  | data                                                                      | 来源                                                                                                   |
+| ---------- | ------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------ |
+| `snapshot` | `{entries, run, generation, tools, compactions, inbox, agent, usage}`     | `AgentEventStream.snapshot`                                                                            |
+| `batch`    | `AgentEvent[]`（`message_update`、`tool_execution_*`、`entry_appended`…） | `start(listener)`                                                                                      |
+| `end`      | `{reason}`                                                                | `stop()` / `rotate` / `lag` / `host_lost` / 超时（**`run_end` 不是 end 原因**，它是 `batch` 里的事件） |
 
 客户端规则：收到 `snapshot` **丢弃并重建**本地视图；`batch` 增量追加；`end` 收尾。
 
@@ -250,6 +250,8 @@ Accept: text/event-stream
 
 - 一个 `ReadableStream`，`start()` 里挂 listener；`cancel()` 调 `stream.stop()`。
 - 15 分钟轮换（**我方策略**）：到点发自定义 `end{reason:"rotate"}`，客户端重连。
+- 空闲保活（**我方策略**）：15 秒发一条 SSE 注释 `: keepalive`；宿主 5 分钟没有转发任何字节则以 `end{reason:"rotate"}` 关闭，让客户端重连拿新 snapshot。
+- 宿主管道断了（驱逐 / 部署）而没转发宿主自己的 `end` 时，路线层补 `end{reason:"host_lost"}`；客户端的重连原因是 `rotate / lag / host_lost / retired`，其余收尾。
 - 宿主侧 `WatchEnd.reason` 只有 `stopped | cancelled | session_closed | retired | listener_error`；`run_end` 是流里的**事件**，不是 end 原因。
 - 每用户最多 2 条并发 SSE；超出返回 `429` + `Retry-After`。
 - 背压：listener 里只做 `enqueue`，不做 JSON 之外的加工；队列超过 1MB 直接 `end{reason:"lag"}` 让客户端重连拿 snapshot。

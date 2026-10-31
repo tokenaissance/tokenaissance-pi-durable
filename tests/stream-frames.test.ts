@@ -16,22 +16,86 @@ import {
   toSnapshotFrame,
   type SnapshotSource,
 } from '@/modules/agent/domain/frames';
-import type { StreamFrame } from '@/modules/agent/domain/session';
+import type {
+  StreamEndReason,
+  StreamFrame,
+} from '@/modules/agent/domain/session';
 
-test('only rotate and lag ask for a reconnect', () => {
-  const reconnect = new Set(['rotate', 'lag']);
-  const reasons = [
-    'stop',
-    'session_closed',
-    'retired',
-    'error',
-    'rotate',
-    'lag',
-    'timeout',
-  ] as const;
+/**
+ * The end-reason contract in one table.
+ *
+ * `reconnect: true` means the transport policy says "open a fresh snapshot",
+ * so the reducer must leave the view untouched (the run may still be live on the
+ * host). A terminal reason must set the message and release the composer, or
+ * Stop survives an answer that has already finished.
+ */
+const END_REASONS: Array<{
+  reason: StreamEndReason;
+  reconnect: boolean;
+  error?: string;
+}> = [
+  { reason: 'stop', reconnect: false, error: 'The stream stopped.' },
+  {
+    reason: 'session_closed',
+    reconnect: false,
+    error: 'This conversation is closed.',
+  },
+  {
+    reason: 'error',
+    reconnect: false,
+    error: 'The stream ended unexpectedly.',
+  },
+  { reason: 'timeout', reconnect: false, error: 'The stream timed out.' },
+  { reason: 'rotate', reconnect: true },
+  { reason: 'lag', reconnect: true },
+  // The route's own "the pipe died" reason (eviction/deploy), and the host's
+  // "this incarnation is gone" reason: both recover by reconnecting.
+  { reason: 'host_lost', reconnect: true },
+  { reason: 'retired', reconnect: true },
+];
 
-  for (const reason of reasons) {
-    assert.equal(shouldReconnect(reason), reconnect.has(reason), reason);
+/** Every member, so adding a reason without a table row fails this test. */
+const EVERY_REASON: Record<StreamEndReason, true> = {
+  stop: true,
+  session_closed: true,
+  retired: true,
+  error: true,
+  rotate: true,
+  lag: true,
+  host_lost: true,
+  timeout: true,
+};
+
+test('the end-reason table covers every reason', () => {
+  assert.deepEqual(
+    [...new Set(END_REASONS.map((row) => row.reason))].sort(),
+    Object.keys(EVERY_REASON).sort()
+  );
+});
+
+test('end reasons: reconnect or release the composer, per the table', () => {
+  const running = {
+    ...emptyView,
+    running: true,
+    live: 'half an answer',
+    liveThinking: 'still thinking',
+  };
+
+  for (const row of END_REASONS) {
+    assert.equal(shouldReconnect(row.reason), row.reconnect, row.reason);
+
+    const ended = applyFrame(running, { kind: 'end', reason: row.reason });
+    if (row.reconnect) {
+      // Policy, not failure: the page keeps the run and its partial output
+      // while the transport reconnects into a snapshot.
+      assert.deepEqual(ended, running, row.reason);
+      assert.equal(ended.streamError, undefined, row.reason);
+    } else {
+      assert.equal(ended.streamError, row.error, row.reason);
+      assert.equal(ended.running, false, row.reason);
+      // The partial stays readable under the error banner.
+      assert.equal(ended.live, 'half an answer', row.reason);
+    }
   }
 });
 
@@ -169,25 +233,28 @@ test('the view seeds live text, reasoning and tool slots from a snapshot', () =>
   assert.deepEqual(view.deferred, snapshot.generation.deferred);
 });
 
-test('a terminal end records why, keeps running, and the first reason wins', () => {
+test('a terminal end records why, releases the composer, and the first reason wins', () => {
   const running = { ...emptyView, running: true };
 
   const ended = applyFrame(running, { kind: 'end', reason: 'error' });
   assert.equal(ended.streamError, 'The stream ended unexpectedly.');
-  // `end` closes the transport, not the host's run.
-  assert.equal(ended.running, true);
+  // A terminal end means this page can no longer watch the run: Stop must go.
+  assert.equal(ended.running, false);
 
   // A fabricated `error` after the host's own end must not overwrite it.
   const afterStop = applyFrame(ended, { kind: 'end', reason: 'stop' });
   assert.equal(afterStop.streamError, ended.streamError);
+  assert.equal(afterStop.running, false);
 
-  // Reconnect reasons are policy, not failures.
-  const rotated = applyFrame(running, { kind: 'end', reason: 'rotate' });
+  // A reconnect reason is policy, not failure: the run stays live.
+  const rotated = applyFrame(running, { kind: 'end', reason: 'host_lost' });
   assert.equal(rotated.streamError, undefined);
+  assert.equal(rotated.running, true);
 
   // A fresh snapshot is a fresh view.
   const reconnected = applyFrame(ended, toSnapshotFrame(snapshot));
   assert.equal(reconnected.streamError, undefined);
+  assert.equal(reconnected.running, true);
 });
 
 test('the SDK snapshot type fits toSnapshotFrame without an SDK type in the domain', () => {
