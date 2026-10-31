@@ -37,6 +37,44 @@ export function planSettlement(input: {
 }
 
 /**
+ * Read back the plan a settlement recorded in its ledger row.
+ *
+ * `settleKey` is the claim: if the row exists, the run was already priced, and
+ * the plan in `metadata` is the only answer a replay may give. Pricing again
+ * against the live balance would charge a different amount for the same
+ * operation (and record a shortfall the first settlement never saw).
+ *
+ * Returns null for a row written before the plan was persisted, or for
+ * metadata that is not a plan; the caller must then echo the row rather than
+ * re-price it.
+ */
+export function settlementPlanFromMetadata(
+  raw: string | null | undefined
+): SettlementPlan | null {
+  if (!raw) return null;
+  try {
+    const parsed = JSON.parse(raw) as Record<string, unknown> | null;
+    if (!parsed || typeof parsed !== 'object') return null;
+    const fields = [parsed.owed, parsed.charged, parsed.shortfall];
+    if (
+      !fields.every(
+        (value) =>
+          typeof value === 'number' && Number.isFinite(value) && value >= 0
+      )
+    ) {
+      return null;
+    }
+    return {
+      owed: parsed.owed as number,
+      charged: parsed.charged as number,
+      shortfall: parsed.shortfall as number,
+    };
+  } catch {
+    return null;
+  }
+}
+
+/**
  * The ledger key for one settlement.
  *
  * Stable across retries and replays: a second POST for the same operation finds

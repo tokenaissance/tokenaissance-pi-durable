@@ -40,6 +40,7 @@ export {
   refundKey,
   reservationKey,
   settleKey,
+  settlementPlanFromMetadata,
   type SettlementPlan,
 } from './settlement';
 export * from './errors';

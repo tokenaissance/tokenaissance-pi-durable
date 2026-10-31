@@ -13,18 +13,50 @@
  * is never cut off mid-run.
  *
  * Idempotent by `operationId`: the ledger's unique `transaction_no`
- * (`agent_settle:<operationId>`) makes a retried or replayed POST debit once.
+ * (`agent_settle:<userId>:<sessionId>:<operationId>`) makes a retried or
+ * replayed POST debit once. A replay returns the plan the first POST recorded
+ * rather than pricing the run again: the balance may have moved since, and
+ * charging a different amount for the same operation (plus a shortfall the
+ * first settlement never saw) is not idempotency.
  */
 import { createFileRoute } from '@tanstack/react-router';
+import { logAgentError } from '@/server/agent/telemetry';
 import { eq } from 'drizzle-orm';
 
 import { db } from '@/core/db';
 import { user } from '@/config/db/schema';
-import { planSettlement, settleKey } from '@/modules/agent/domain/settlement';
+import {
+  planSettlement,
+  settleKey,
+  settlementPlanFromMetadata,
+} from '@/modules/agent/domain/settlement';
 import { getAllConfigs } from '@/modules/config/service';
-import { consume, getBalance } from '@/modules/credits/service';
+import {
+  consume,
+  getBalance,
+  getCreditByTransactionNo,
+  recordSettlement,
+} from '@/modules/credits/service';
 import { recordEvent } from '@/modules/events/service';
 import { respData, respErr } from '@/lib/resp';
+
+/**
+ * The plan a settlement row already recorded.
+ *
+ * Rows written before the plan was persisted still prove the debit happened, so
+ * the response echoes the row instead of pricing the run again with today's
+ * balance.
+ */
+function recordedPlan(row: { metadata: string | null; credits: number }): {
+  owed: number;
+  charged: number;
+  shortfall: number;
+} {
+  const plan = settlementPlanFromMetadata(row.metadata);
+  if (plan) return plan;
+  const charged = Math.max(0, -row.credits);
+  return { owed: charged, charged, shortfall: 0 };
+}
 
 export const Route = createFileRoute('/api/agent/settle')({
   server: {
@@ -57,6 +89,18 @@ export const Route = createFileRoute('/api/agent/settle')({
           );
         }
 
+        // A replay must echo the plan the first POST recorded. `settleKey` is
+        // unique, so a row here means the operation was already priced; the
+        // balance may have moved since, and re-planning would charge a
+        // different amount and record a shortfall nothing actually created.
+        const transactionNo = settleKey(
+          body.userId,
+          body.sessionId,
+          body.operationId
+        );
+        const settled = await getCreditByTransactionNo(transactionNo);
+        if (settled) return respData(recordedPlan(settled));
+
         const configs = await getAllConfigs();
         const perThousand = Number(configs.agent_credits_per_1k_tokens ?? '1');
         const rate =
@@ -79,35 +123,48 @@ export const Route = createFileRoute('/api/agent/settle')({
           balance,
         });
 
-        let charged = 0;
-        if (plan.charged > 0) {
-          // The reservation row carries the customer's email; a settlement row
-          // must too, or the ledger reads as a decrement with no matching record
-          // when it is filtered by email (which is how the admin timeline reads
-          // it).
+        // The reservation row carries the customer's email; a settlement row
+        // must too, or the ledger reads as a decrement with no matching record
+        // when it is filtered by email (which is how the admin timeline reads
+        // it). Fetched once: both a charge and a shortfall marker need it.
+        let userEmail: string | undefined;
+        if (plan.owed > reserved) {
           const [owner] = await db()
             .select({ email: user.email })
             .from(user)
             .where(eq(user.id, body.userId))
             .limit(1);
+          userEmail = owner?.email ?? undefined;
+        }
 
+        // The plan travels with the debit's metadata: that is what a replay
+        // reads back, instead of pricing the run against a later balance.
+        const planMetadata = JSON.stringify({
+          operationId: body.operationId,
+          sessionId: body.sessionId,
+          watermark,
+          owed: plan.owed,
+          charged: plan.charged,
+          shortfall: plan.shortfall,
+        });
+
+        let charged = 0;
+        if (plan.charged > 0) {
           const result = await consume({
             userId: body.userId,
-            userEmail: owner?.email ?? undefined,
+            userEmail,
             credits: plan.charged,
             scene: 'agent_prompt',
             description: `Agent tokens (${body.tokens})`,
-            transactionNo: settleKey(
-              body.userId,
-              body.sessionId,
-              body.operationId
-            ),
-            metadata: JSON.stringify({
-              operationId: body.operationId,
-              sessionId: body.sessionId,
-              watermark,
-            }),
+            transactionNo,
+            metadata: planMetadata,
           });
+          // A concurrent settlement won the unique key: its plan is the
+          // recorded one, so echo it rather than the plan priced here.
+          if (result.duplicate) {
+            const raced = await getCreditByTransactionNo(transactionNo);
+            if (raced) return respData(recordedPlan(raced));
+          }
           // A failed consume (a concurrent spend took the balance between the
           // read and the write) charges nothing; the shortfall below records the
           // rest. An unchecked consume is how a customer was charged for credits
@@ -117,6 +174,30 @@ export const Route = createFileRoute('/api/agent/settle')({
 
         const shortfall = Math.max(0, plan.owed - reserved - charged);
         if (shortfall > 0) {
+          // Charges that moved nothing leave no ledger row. Record the plan as
+          // a zero-credit settlement anyway, so a retry cannot price the same
+          // operation against credits the customer topped up in between.
+          if (charged === 0) {
+            await recordSettlement({
+              userId: body.userId,
+              userEmail,
+              transactionNo,
+              scene: 'agent_prompt',
+              description: `Agent tokens (${body.tokens})`,
+              metadata: JSON.stringify({
+                operationId: body.operationId,
+                sessionId: body.sessionId,
+                watermark,
+                owed: plan.owed,
+                charged,
+                shortfall,
+              }),
+            }).catch((error: unknown) => {
+              logAgentError('settle.marker_failed', error, {
+                operationId: body.operationId,
+              });
+            });
+          }
           // A debt marker rather than a blocked run: the customer already has
           // the answer, and the next prompt is refused by the reservation. A
           // zero-credit grant row would corrupt the ledger, so this is an event.

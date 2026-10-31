@@ -31,7 +31,7 @@ execFileSync(
 );
 const { db } = await import('../src/core/db');
 const { credit, user } = await import('../src/config/db/schema');
-const { consume, getBalance, grant, revoke } =
+const { consume, getBalance, grant, revokeConsumption } =
   await import('../src/modules/credits/service');
 
 after(async () => {
@@ -70,8 +70,8 @@ test('a consume spanning several grants deducts exactly once', async () => {
 
 test('revoking the same consumption twice restores it once', async () => {
   const [record] = await consumeRecords();
-  await revoke(record.id);
-  await revoke(record.id);
+  await revokeConsumption(record.id);
+  await revokeConsumption(record.id);
   assert.equal(await getBalance(userId), 50);
 });
 

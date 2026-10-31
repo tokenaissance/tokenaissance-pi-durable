@@ -97,7 +97,7 @@ export async function getBalance(userId: string): Promise<number> {
  * `transaction_no` is unique, so a caller that supplies a stable key makes a
  * replay find the first write instead of granting or debiting twice.
  */
-async function creditByTransactionNo(transactionNo: string) {
+export async function getCreditByTransactionNo(transactionNo: string) {
   const [row] = await db()
     .select()
     .from(credit)
@@ -119,7 +119,7 @@ export async function grant(params: {
   transactionNo?: string;
 }): Promise<NewCredit> {
   if (params.transactionNo) {
-    const existing = await creditByTransactionNo(params.transactionNo);
+    const existing = await getCreditByTransactionNo(params.transactionNo);
     if (existing) return existing;
   }
 
@@ -146,7 +146,7 @@ export async function grant(params: {
     // slip between them. The unique key is the real claim — the loser reads the
     // winner's row and reports success without touching the balance twice.
     if (params.transactionNo) {
-      const existing = await creditByTransactionNo(params.transactionNo);
+      const existing = await getCreditByTransactionNo(params.transactionNo);
       if (existing) return existing;
     }
     throw error;
@@ -289,7 +289,7 @@ export async function consume(params: {
   duplicate?: boolean;
 }> {
   if (params.transactionNo) {
-    const existing = await creditByTransactionNo(params.transactionNo);
+    const existing = await getCreditByTransactionNo(params.transactionNo);
     if (existing) return { success: true, duplicate: true };
   }
 
@@ -305,7 +305,7 @@ export async function consume(params: {
       // loses here; reading the winner's row proves the debit already happened,
       // and the failed batch wrote nothing.
       if (params.transactionNo) {
-        const existing = await creditByTransactionNo(params.transactionNo);
+        const existing = await getCreditByTransactionNo(params.transactionNo);
         if (existing) return { success: true, duplicate: true };
       }
       throw error;
@@ -396,7 +396,8 @@ export async function planDeductForRefund(params: {
 
 // --- Revoke (restore credits from a consumed record) ---
 
-export async function revoke(consumeCreditId: string) {
+/** Reverse a consumption identified by its own row id (e.g. a failed AI task). */
+export async function revokeConsumption(consumeCreditId: string) {
   const [consumeRecord] = await db()
     .select()
     .from(credit)
@@ -444,6 +445,202 @@ export async function revoke(consumeCreditId: string) {
     if (error instanceof AtomicGuardError) return; // already revoked
     throw error;
   }
+}
+
+/** One entry of a consumption row's `consumed_detail`: a grant and what left it. */
+interface ConsumedItem {
+  creditId: string;
+  creditsConsumed: number;
+}
+
+/**
+ * Parse `consumed_detail` defensively. The column is written by this module, but
+ * a corrupt row must fall back to a plain refund grant, never throw and never
+ * restore credits to a grant it cannot name.
+ */
+function parseConsumedItems(raw: string | null | undefined): ConsumedItem[] {
+  if (!raw) return [];
+  try {
+    const parsed: unknown = JSON.parse(raw);
+    if (!Array.isArray(parsed)) return [];
+    return parsed.filter(
+      (item): item is ConsumedItem =>
+        !!item &&
+        typeof item === 'object' &&
+        typeof (item as ConsumedItem).creditId === 'string' &&
+        Number.isFinite((item as ConsumedItem).creditsConsumed) &&
+        (item as ConsumedItem).creditsConsumed > 0
+    );
+  } catch {
+    return [];
+  }
+}
+
+/**
+ * Reverse a debit, at most once.
+ *
+ * `transactionNo` is the refund's own ledger key; `debitTransactionNo` names
+ * the debit being reversed. When that row is readable, still active and
+ * completely reversed, the grants it consumed get exactly their credits back
+ * and the debit row is marked revoked as the claim — so a refund never invents
+ * credits without a debit behind them. When the debit's detail is unavailable
+ * (or only part of it is being reversed), a refund `grant` row under
+ * `transactionNo` credits the same amount instead.
+ *
+ * `credits` never exceeds the original debit: a readable debit row caps it at
+ * its own amount. A replay is a no-op, whether it finds the refund row or an
+ * already-revoked debit.
+ */
+export async function revoke(params: {
+  userId: string;
+  credits: number;
+  transactionNo: string;
+  /** Ledger key of the debit being reversed, when the caller knows it. */
+  debitTransactionNo?: string;
+  userEmail?: string;
+  description?: string;
+}): Promise<{ revoked: number; duplicate?: boolean }> {
+  const requested = Number.isFinite(params.credits)
+    ? Math.max(0, Math.floor(params.credits))
+    : 0;
+  if (requested <= 0) return { revoked: 0 };
+
+  // The refund's own key: a replay reads the first refund instead of writing a
+  // second one. Checked before the debit, so a recorded refund survives a debit
+  // row that later becomes unreadable.
+  const refundRow = await getCreditByTransactionNo(params.transactionNo);
+  if (refundRow) {
+    return { revoked: Math.max(0, refundRow.credits), duplicate: true };
+  }
+
+  const debit = params.debitTransactionNo
+    ? await getCreditByTransactionNo(params.debitTransactionNo)
+    : undefined;
+  if (params.debitTransactionNo) {
+    // A named debit that is missing, belongs to someone else, or is not a
+    // consumption cannot be reversed: refusing beats minting credits.
+    if (
+      !debit ||
+      debit.userId !== params.userId ||
+      debit.transactionType !== CreditTransactionType.CONSUME
+    ) {
+      return { revoked: 0 };
+    }
+    // Already revoked by an earlier call (or a concurrent one that committed
+    // first): there is nothing left to restore.
+    if (debit.status !== CreditStatus.ACTIVE) {
+      return { revoked: 0, duplicate: true };
+    }
+  }
+
+  const debitTotal = debit ? Math.abs(debit.credits) : requested;
+  const amount = Math.min(requested, debitTotal);
+  if (amount <= 0) return { revoked: 0 };
+
+  const items = parseConsumedItems(debit?.consumedDetail);
+  const consumed = items.reduce((sum, item) => sum + item.creditsConsumed, 0);
+  // Only a full, readable reversal restores the source grants in place; a
+  // partial one (or a detail that does not add up to the debit) falls through
+  // to the refund row, which returns exactly `amount` and never more.
+  if (debit && items.length > 0 && consumed === amount) {
+    try {
+      await atomic((q) => [
+        // Claim the debit first: the status guard is what makes a replay (or a
+        // concurrent duplicate) restore nothing.
+        guard({
+          table: credit,
+          column: 'userId',
+          where: eq(credit.id, debit.id),
+          require: eq(credit.status, CreditStatus.ACTIVE),
+          message: 'Already revoked',
+        }),
+        q
+          .update(credit)
+          .set({ status: CreditStatus.DELETED })
+          .where(eq(credit.id, debit.id)),
+        // Relative increments: no read-modify-write on the balances.
+        ...items.map((item) =>
+          q
+            .update(credit)
+            .set({
+              remainingCredits: sql`${credit.remainingCredits} + ${item.creditsConsumed}`,
+            })
+            .where(
+              and(
+                eq(credit.id, item.creditId),
+                eq(credit.userId, params.userId)
+              )
+            )
+        ),
+      ]);
+      return { revoked: consumed };
+    } catch (error) {
+      if (error instanceof AtomicGuardError) {
+        return { revoked: 0, duplicate: true }; // already revoked
+      }
+      throw error;
+    }
+  }
+
+  // No readable detail (or a partial reversal): record the refund as its own
+  // grant, keyed by `transactionNo`, so the ledger shows where the credits came
+  // from and a repeat cannot add them twice.
+  await grant({
+    userId: params.userId,
+    userEmail: params.userEmail,
+    credits: amount,
+    scene: CreditTransactionScene.REFUND,
+    description: params.description || 'Refund',
+    transactionNo: params.transactionNo,
+  });
+  return { revoked: amount };
+}
+
+/**
+ * Record a settlement that charged nothing but still has a plan to echo.
+ *
+ * A run that cannot pay its remainder records a shortfall instead of a debit,
+ * and a retry must read that same plan back: pricing it again against a
+ * balance the customer may have topped up since would charge one operation
+ * twice. The row is a zero-credit consumption — it cannot move the balance —
+ * and its unique `transaction_no` is the settlement's claim.
+ */
+export async function recordSettlement(params: {
+  userId: string;
+  userEmail?: string;
+  transactionNo: string;
+  scene?: string;
+  description?: string;
+  metadata?: string;
+}): Promise<NewCredit> {
+  const existing = await getCreditByTransactionNo(params.transactionNo);
+  if (existing) return existing;
+
+  const row: NewCredit = {
+    id: getUuid(),
+    userId: params.userId,
+    userEmail: params.userEmail || '',
+    transactionNo: params.transactionNo,
+    transactionType: CreditTransactionType.CONSUME,
+    transactionScene: params.scene || '',
+    status: CreditStatus.ACTIVE,
+    description: params.description || '',
+    credits: 0,
+    remainingCredits: 0,
+    consumedDetail: '[]',
+    metadata: params.metadata || '',
+  };
+
+  try {
+    await db().insert(credit).values(row);
+  } catch (error) {
+    // The unique key is the claim: a concurrent settlement wrote first, and
+    // its plan is the one a replay must echo.
+    const raced = await getCreditByTransactionNo(params.transactionNo);
+    if (raced) return raced;
+    throw error;
+  }
+  return row;
 }
 
 // --- Auto-grant for new user ---

@@ -11,8 +11,12 @@ import { logAgentError } from '@/server/agent/telemetry';
 
 import { WorkspaceFullError } from '@/core/agent-runtime/workspace-backup';
 import { getAuth } from '@/core/auth';
-import { ArchivedConversationError, refundKey } from '@/modules/agent/domain';
-import { grant } from '@/modules/credits/service';
+import {
+  ArchivedConversationError,
+  refundKey,
+  reservationKey,
+} from '@/modules/agent/domain';
+import { revoke } from '@/modules/credits/service';
 import { recordEvent } from '@/modules/events/service';
 import { respData, respErr, respJson } from '@/lib/resp';
 
@@ -132,13 +136,16 @@ async function POST({
       // belongs to the earlier attempt, and returning it would credit a refund for
       // a charge that attempt may still be running against.
       if (charge?.ok && charge.reserved > 0 && charge.created) {
-        await grant({
+        await revoke({
           userId: session.user.id,
           userEmail: session.user.email,
           credits: charge.reserved,
-          scene: 'refund',
-          description: `Agent prompt refund (${operationId})`,
+          // The refund's own key makes a repeat a no-op; the debit's key lets
+          // the ledger adapter restore the exact grants the reservation
+          // consumed, rather than minting unrelated credits.
           transactionNo: refundKey(session.user.id, operationId),
+          debitTransactionNo: reservationKey(session.user.id, operationId),
+          description: `Agent prompt refund (${operationId})`,
         }).catch((refundError: unknown) => {
           logAgentError('billing.refund_failed', refundError, { operationId });
         });

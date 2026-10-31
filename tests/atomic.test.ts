@@ -78,7 +78,7 @@ const { atomic, AtomicGuardError, guard, setAtomicModeForTests } =
 const schema = await import('@/config/db/schema');
 const { settleCheckoutOrder, handleSubscriptionRenewal } =
   await import('../src/modules/payment/service');
-const { consume, revoke, getBalance } =
+const { consume, revokeConsumption, getBalance } =
   await import('../src/modules/credits/service');
 const { createTask } = await import('../src/modules/ai-tasks/service');
 const { redeemInviteCode } =
@@ -341,9 +341,9 @@ for (const mode of MODES) {
     await grantCredits(u, 50);
     const { consumedCredit } = await consume({ userId: u, credits: 20 });
     await Promise.all([
-      revoke(consumedCredit!.id!),
-      revoke(consumedCredit!.id!),
-      revoke(consumedCredit!.id!),
+      revokeConsumption(consumedCredit!.id!),
+      revokeConsumption(consumedCredit!.id!),
+      revokeConsumption(consumedCredit!.id!),
     ]);
     assert.equal(await getBalance(u), 50);
   });

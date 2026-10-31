@@ -3,7 +3,7 @@ import { and, desc, eq, isNull } from 'drizzle-orm';
 import { db } from '@/core/db';
 import { atomic, AtomicGuardError } from '@/core/db/atomic';
 import { aiTask } from '@/config/db/schema';
-import { planConsume, revoke } from '@/modules/credits/service';
+import { planConsume, revokeConsumption } from '@/modules/credits/service';
 import { getUuid } from '@/lib/hash';
 
 export enum AITaskStatus {
@@ -113,7 +113,7 @@ export async function updateTask(params: {
     try {
       const info = JSON.parse(task.taskInfo as string);
       if (info.creditId) {
-        await revoke(info.creditId);
+        await revokeConsumption(info.creditId);
       }
     } catch {
       // Ignore parse errors
