@@ -20,6 +20,7 @@
  * `replay: 'unsafe'` because the code runs. A retried call must not execute
  * twice; pi surfaces it as "may have partially run".
  */
+import { logAgent } from '@/server/agent/telemetry';
 import {
   defineTool,
   type Extension,
@@ -106,6 +107,7 @@ export function createExecTool(host: ExecToolHost): ToolRegistration {
       }
 
       try {
+        logAgent('exec.start', { conversationId: String(api.conversationId) });
         // The code is part of the loaded module's source: a deployed Worker
         // refuses `new Function`, so the loader compiles each program instead.
         const output = (await runExec(
@@ -114,6 +116,7 @@ export function createExecTool(host: ExecToolHost): ToolRegistration {
           code,
           args.input
         )) as JsonValue;
+        logAgent('exec.done', { conversationId: String(api.conversationId) });
         const serialized = JSON.stringify({ output });
         if (serialized.length > EXEC_OUTPUT_MAX_CHARS) {
           // Say so rather than returning a truncated document: a half JSON
@@ -127,6 +130,7 @@ export function createExecTool(host: ExecToolHost): ToolRegistration {
           details: { output },
         };
       } catch (error) {
+        logAgent('exec.failed', { message: errorMessage(error) });
         return errorResult(errorMessage(error));
       }
     },

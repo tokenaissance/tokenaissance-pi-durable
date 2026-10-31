@@ -240,10 +240,11 @@ test('a blocked URL fails inside the loaded worker', async () => {
     token: 'v1.1.abc',
   });
 
-  await assert.rejects(
-    proxied('http://169.254.169.254/latest/meta-data/'),
-    /blocked.*169\.254\.169\.254/
-  );
+  // A refusal is returned, not thrown: an exception inside the loaded worker
+  // does not survive the RPC back to the parent, a Response does.
+  const refused = await proxied('http://169.254.169.254/latest/meta-data/');
+  assert.equal(refused.status, 502);
+  assert.match(await refused.text(), /blocked.*169\.254\.169\.254/);
 });
 
 test('without the proxy config, fetch fails closed', async () => {

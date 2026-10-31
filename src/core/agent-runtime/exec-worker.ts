@@ -311,17 +311,27 @@ function execEgressFetch(nativeFetch, config) {
       }),
       redirect: 'manual'
     });
-    var payload = await response.json().catch(function () {
-      return null;
-    });
+    var raw = await response.text();
+    var payload = null;
+    try {
+      payload = JSON.parse(raw);
+    } catch (ignored) {
+      payload = null;
+    }
     if (!response.ok || !payload || typeof payload.status !== 'number') {
       var kind = payload && payload.error;
       var reason = payload && payload.reason;
-      throw new Error(
+      // Return the failure instead of throwing it: an exception raised inside
+      // the loaded worker does not survive the RPC back to the parent (the call
+      // is recorded as "history ends before this call completed"), while a
+      // Response is a normal value the program can inspect.
+      return new Response(
         'egress refused ' +
           request.url +
           (kind ? ' (' + kind + ')' : '') +
-          (reason ? ': ' + reason : ' (HTTP ' + response.status + ')')
+          (reason ? ': ' + reason : ' (HTTP ' + response.status + ')') +
+          (raw ? ' body=' + raw.slice(0, 200) : ''),
+        { status: 502 }
       );
     }
     return new Response(payload.body == null ? '' : payload.body, {
