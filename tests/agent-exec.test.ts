@@ -70,10 +70,18 @@ function deployment() {
     EGRESS: { fetch: async () => new Response('') },
     LOADER: {
       get(name: string | null, loader: () => unknown) {
-        calls.push({ name, code: loader() });
+        const workerCode = loader() as { modules: Record<string, string> };
+        calls.push({ name, code: workerCode });
+        // The program now lives in the module source (a deployed Worker refuses
+        // `new Function`), so the fake entrypoint evaluates the spliced body.
+        const source = workerCode.modules['exec.js'];
+        const marker = 'async function __execMain(input) {';
+        const from = source.indexOf(marker) + marker.length;
+        const to = source.lastIndexOf('\n}\n\nexport class ExecWorker');
+        const body = source.slice(from, to);
         return Promise.resolve({
           getEntrypoint: () => ({
-            run: (code: string, input?: unknown) => runCode(code, input),
+            run: (input?: unknown) => runCode(body, input),
           }),
         });
       },
@@ -472,5 +480,8 @@ test('the loaded module ships the proxy call, not a bare fetch', () => {
   assert.match(EXEC_MODULE, /x-agent-egress/);
   // The endpoint itself comes from CTX, not from a constant in the module.
   assert.match(EXEC_MODULE, /config\.endpoint/);
-  assert.match(EXEC_MODULE, /new AsyncFunction\('input', code\)/);
+  // The program is spliced into the module source; a deployed Worker refuses
+  // `new Function`/`eval` ("Code generation from strings disallowed").
+  assert.match(EXEC_MODULE, /async function __execMain\(input\)/);
+  assert.doesNotMatch(EXEC_MODULE, /new AsyncFunction/);
 });

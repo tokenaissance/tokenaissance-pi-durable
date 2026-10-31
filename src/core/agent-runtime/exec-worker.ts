@@ -26,7 +26,10 @@ import { mintEgressToken } from './egress-token';
 import type { AgentSessionEnv } from './env';
 
 /**
- * Stable loader name. `v1` is the runtime contract, not a code version.
+ * Stable loader name. The version is part of the contract: the loader caches a
+ * compiled worker by ID across redeploys, so a module change that keeps the same
+ * ID would keep serving the old program. `v2` carries the program in the module
+ * source (v1 evaluated it with `new Function`, which a deployed Worker refuses).
  *
  * The conversation is appended by `execWorkerName()`. The loader caches an
  * isolate by ID and only calls the code callback when it needs a new one, so
@@ -34,11 +37,14 @@ import type { AgentSessionEnv } from './env';
  * `env` carries the conversation. A constant ID would hand the second
  * conversation the first one's `CTX`.
  */
-export const EXEC_WORKER_ID = 'tokenaissance-exec-v1';
+export const EXEC_WORKER_ID = 'tokenaissance-exec-v2';
 
 /** Loader ID for one conversation: stable, and distinct per conversation. */
-export function execWorkerName(conversationId: string): string {
-  return `${EXEC_WORKER_ID}:${conversationId}`;
+export function execWorkerName(
+  conversationId: string,
+  codeHash = 'default'
+): string {
+  return `${EXEC_WORKER_ID}:${conversationId}:${codeHash}`;
 }
 
 /**
@@ -93,6 +99,20 @@ export interface ExecContext {
  * A rejected load is deleted, so the next call retries instead of caching a
  * failure for the isolate's lifetime.
  */
+const MAX_CACHED_PROGRAMS = 8;
+
+/** Short content hash: the loader needs a different id per program. */
+async function codeHash(code: string): Promise<string> {
+  const digest = await crypto.subtle.digest(
+    'SHA-256',
+    new TextEncoder().encode(code)
+  );
+  return [...new Uint8Array(digest)]
+    .slice(0, 8)
+    .map((byte) => byte.toString(16).padStart(2, '0'))
+    .join('');
+}
+
 const execWorkers = new WeakMap<
   AgentSessionEnv,
   Map<string, Promise<ExecWorkerStub>>
@@ -106,18 +126,21 @@ const execWorkers = new WeakMap<
  * — the `exec` tool is not registered on such a deployment, so this is the
  * second line of defence rather than the first.
  */
-export function openExecWorker(
+export async function openExecWorker(
   env: AgentSessionEnv,
   conversationId: string,
+  code: string = 'return input;',
   cpuMs: number = DEFAULT_CPU_MS
 ): Promise<ExecWorkerStub> {
+  const hash = await codeHash(code);
+  const key = `${conversationId}:${hash}`;
   let perInstance = execWorkers.get(env);
   if (!perInstance) {
     perInstance = new Map();
     execWorkers.set(env, perInstance);
   }
 
-  const cached = perInstance.get(conversationId);
+  const cached = perInstance.get(key);
   if (cached) return cached;
 
   const loader = env.LOADER;
@@ -129,28 +152,64 @@ export function openExecWorker(
     );
   }
 
-  const loaded = load(loader, env, conversationId, clampCpuMs(cpuMs));
-  perInstance.set(conversationId, loaded);
+  const loaded = load(
+    loader,
+    env,
+    conversationId,
+    code,
+    hash,
+    clampCpuMs(cpuMs)
+  );
+  perInstance.set(key, loaded);
+  // The code is part of the id, so a chatty session would otherwise grow the
+  // map without bound: keep the last few programs per conversation.
+  if (perInstance.size > MAX_CACHED_PROGRAMS) {
+    const oldest = perInstance.keys().next().value;
+    if (oldest !== undefined) perInstance.delete(oldest);
+  }
   loaded.catch(() => {
-    if (perInstance.get(conversationId) === loaded) {
-      perInstance.delete(conversationId);
+    if (perInstance.get(key) === loaded) {
+      perInstance.delete(key);
     }
   });
   return loaded;
+}
+
+/**
+ * Run one program in the loaded worker.
+ *
+ * The loader id includes the program's hash, so two different programs never
+ * share a cached isolate (which would hand the second one the first one's
+ * module).
+ */
+export async function runExec(
+  env: AgentSessionEnv,
+  conversationId: string,
+  code: string,
+  input?: unknown,
+  cpuMs: number = DEFAULT_CPU_MS
+): Promise<unknown> {
+  const stub = await openExecWorker(env, conversationId, code, cpuMs);
+  const entrypoint = stub.getEntrypoint() as {
+    run(input?: unknown): Promise<unknown>;
+  };
+  return entrypoint.run(input);
 }
 
 async function load(
   loader: NonNullable<AgentSessionEnv['LOADER']>,
   env: AgentSessionEnv,
   conversationId: string,
+  code: string,
+  hash: string,
   cpuMs: number
 ): Promise<ExecWorkerStub> {
   // Minted before the loader callback: `Loader.get()` may call it synchronously,
   // and the token is part of the `WorkerCode` it returns.
   const context = await execContext(env, conversationId);
 
-  const stub = (await loader.get(execWorkerName(conversationId), () =>
-    execWorkerCode(conversationId, cpuMs, context, env.EGRESS)
+  const stub = (await loader.get(execWorkerName(conversationId, hash), () =>
+    execWorkerCode(code, cpuMs, context, env.EGRESS)
   )) as ExecWorkerStub | undefined;
 
   if (!stub || typeof stub.getEntrypoint !== 'function') {
@@ -187,7 +246,7 @@ async function execContext(
 }
 
 function execWorkerCode(
-  conversationId: string,
+  code: string,
   cpuMs: number,
   context: ExecContext,
   outbound: AgentSessionEnv['EGRESS']
@@ -195,7 +254,7 @@ function execWorkerCode(
   return {
     compatibilityDate: EXEC_COMPATIBILITY_DATE,
     mainModule: 'exec.js',
-    modules: { 'exec.js': EXEC_MODULE },
+    modules: { 'exec.js': execModule(code) },
     // Built from scratch, never `env` itself.
     env: { CTX: context },
     // Unset EGRESS means no outbound at all. Passing `undefined` here would
@@ -295,26 +354,26 @@ async function execRunCode(code, input) {
 `;
 
 /**
- * The one inline module the loaded worker runs.
+ * The loaded worker's module for one program.
  *
- * The module is a string rather than a file because `WorkerCode.modules` takes
- * module source: the loaded worker never imports the parent's bundle, and the
- * exact bytes it runs stay visible in this diff. `fetch` is installed on the
- * first `run`, before user code exists, from `CTX.egress`; from then on every
- * outbound request is a POST to the proxy.
+ * The user's code is spliced into the module **source**, not evaluated at run
+ * time: a deployed Worker refuses `new Function`/`eval`
+ * (`Code generation from strings disallowed for this context`), and the code is
+ * part of `WorkerCode` anyway, so the loader gets a fresh id per program.
  */
-export const EXEC_MODULE = `
+export function execModule(code: string): string {
+  return `
 import { WorkerEntrypoint } from 'cloudflare:workers';
 ${EXEC_EGRESS_SOURCE}
-${EXEC_RUNNER_SOURCE}
 var nativeFetch = globalThis.fetch.bind(globalThis);
 var installed = false;
 
+async function __execMain(input) {
+${code}
+}
+
 export class ExecWorker extends WorkerEntrypoint {
-  async run(code, input) {
-    if (typeof code !== 'string' || !code.trim()) {
-      throw new Error('code must be a non-empty string');
-    }
+  async run(input) {
     var ctx = this.env && this.env.CTX;
     if (!ctx || typeof ctx.conversationId !== 'string') {
       throw new Error('unavailable: no exec context is bound');
@@ -323,7 +382,11 @@ export class ExecWorker extends WorkerEntrypoint {
       globalThis.fetch = execEgressFetch(nativeFetch, ctx.egress);
       installed = true;
     }
-    return execRunCode(code, input);
+    var output = await __execMain(input);
+    if (output === undefined) return null;
+    var json = JSON.stringify(output);
+    if (json === undefined) return null;
+    return JSON.parse(json);
   }
 
   async fetch() {
@@ -333,3 +396,7 @@ export class ExecWorker extends WorkerEntrypoint {
 
 export default ExecWorker;
 `;
+}
+
+/** Kept for callers that imported the old constant; it has no user code. */
+export const EXEC_MODULE = execModule('return input;');

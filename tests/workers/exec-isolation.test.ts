@@ -79,7 +79,9 @@ describe('the exec worker boundary', () => {
     expect(second).toBe(stubs[0]);
     expect(calls).toHaveLength(1);
     expect(stubs).toHaveLength(1);
-    expect(calls[0].name).toBe(`${EXEC_WORKER_ID}:conversation-1`);
+    expect(
+      (calls[0].name ?? '').startsWith(`${EXEC_WORKER_ID}:conversation-1:`)
+    ).toBe(true);
   });
 
   it('loads a separate worker for each conversation on one instance', async () => {
@@ -90,10 +92,13 @@ describe('the exec worker boundary', () => {
 
     // The loader caches by ID: a constant ID would make conversation-b reuse
     // conversation-a's env (and therefore its CTX).
-    expect(calls.map((call) => call.name)).toEqual([
-      `${EXEC_WORKER_ID}:conversation-a`,
-      `${EXEC_WORKER_ID}:conversation-b`,
-    ]);
+    expect(calls).toHaveLength(2);
+    expect(
+      (calls[0].name ?? '').startsWith(`${EXEC_WORKER_ID}:conversation-a:`)
+    ).toBe(true);
+    expect(
+      (calls[1].name ?? '').startsWith(`${EXEC_WORKER_ID}:conversation-b:`)
+    ).toBe(true);
   });
 
   it('does not share a stub between two Durable Object instances', async () => {
@@ -178,15 +183,20 @@ describe('the exec worker boundary', () => {
     expect(fallback.calls[0].code.limits.cpuMs).toBe(DEFAULT_CPU_MS);
 
     const lower = deployment();
-    await openExecWorker(lower.env, 'conversation-5', 500);
+    await openExecWorker(lower.env, 'conversation-5', 'return 1;', 500);
     expect(lower.calls[0].code.limits.cpuMs).toBe(500);
 
     const higher = deployment();
-    await openExecWorker(higher.env, 'conversation-6', 60_000);
+    await openExecWorker(higher.env, 'conversation-6', 'return 1;', 60_000);
     expect(higher.calls[0].code.limits.cpuMs).toBe(MAX_CPU_MS);
 
     const invalid = deployment();
-    await openExecWorker(invalid.env, 'conversation-7', Number.NaN);
+    await openExecWorker(
+      invalid.env,
+      'conversation-7',
+      'return 1;',
+      Number.NaN
+    );
     expect(invalid.calls[0].code.limits.cpuMs).toBe(DEFAULT_CPU_MS);
   });
 

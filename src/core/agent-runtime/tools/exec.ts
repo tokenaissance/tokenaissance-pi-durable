@@ -7,7 +7,7 @@
  *
  * Off by default and gated twice:
  *
- * - the deployment must bind `LOADER` (without it, `openExecWorker` cannot
+ * - the deployment must bind `LOADER` (without it, `runExec` cannot
  *   load anything, so the extension is never built);
  * - `agent_exec_enabled` must be truthy and the conversation's user must be in
  *   `agent_exec_allowlist` (empty allowlist = nobody).
@@ -27,11 +27,7 @@ import {
 } from '@earendil-works/pi-durable';
 
 import type { AgentSessionEnv } from '../env';
-import {
-  openExecWorker,
-  type ExecEntrypoint,
-  type ExecWorkerStub,
-} from '../exec-worker';
+import { runExec } from '../exec-worker';
 
 /** JSON, as pi's tool `details` requires. Declared here because the package
  * exports `JsonObject` but not the value union. */
@@ -110,18 +106,14 @@ export function createExecTool(host: ExecToolHost): ToolRegistration {
       }
 
       try {
-        const worker: ExecWorkerStub = await openExecWorker(
+        // The code is part of the loaded module's source: a deployed Worker
+        // refuses `new Function`, so the loader compiles each program instead.
+        const output = (await runExec(
           host.env,
-          String(api.conversationId)
-        );
-        const entry = worker.getEntrypoint() as ExecEntrypoint | undefined;
-        if (!entry || typeof entry.run !== 'function') {
-          throw new Error(
-            'The exec worker loaded without a run entrypoint; refusing to run code.'
-          );
-        }
-
-        const output = (await entry.run(code, args.input)) as JsonValue;
+          String(api.conversationId),
+          code,
+          args.input
+        )) as JsonValue;
         const serialized = JSON.stringify({ output });
         if (serialized.length > EXEC_OUTPUT_MAX_CHARS) {
           // Say so rather than returning a truncated document: a half JSON
