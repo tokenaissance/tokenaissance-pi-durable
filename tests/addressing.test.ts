@@ -7,10 +7,22 @@ import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import { test } from 'node:test';
 
-import { sandboxName } from '@/core/agent-runtime/addressing';
+import { sandboxName, workspaceName } from '@/core/agent-runtime/addressing';
 
 const ALICE = '11111111-1111-4111-8111-111111111111';
 const BOB = '22222222-2222-4222-8222-222222222222';
+
+test('the workspace is user-namespaced under its own prefix', () => {
+  assert.equal(workspaceName(ALICE, '7'), `ws:${ALICE}:7`);
+  assert.notEqual(workspaceName(ALICE, '7'), workspaceName(BOB, '7'));
+  // The Sandbox and the workspace are different namespaces for the same pair.
+  assert.notEqual(workspaceName(ALICE, '7'), sandboxName(ALICE, '7'));
+});
+
+test('a workspace with an empty user or conversation is refused', () => {
+  assert.throws(() => workspaceName('', '7'));
+  assert.throws(() => workspaceName(ALICE, ''));
+});
 
 test('two users with the same conversation id get different sandboxes', () => {
   assert.notEqual(sandboxName(ALICE, '7'), sandboxName(BOB, '7'));

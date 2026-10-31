@@ -91,10 +91,13 @@ test('the CI config patcher adds value-free bindings and is idempotent', () => {
     patched.durable_objects.bindings.map(
       (binding: { name: string }) => binding.name
     ),
-    ['SESSION', 'SANDBOX']
+    ['SESSION', 'SANDBOX', 'WORKSPACE']
   );
+  // The whole block is replaced, so v1 has to survive the replacement: dropping
+  // it makes Wrangler treat the existing two classes as new.
   assert.deepEqual(patched.migrations, [
     { tag: 'v1', new_sqlite_classes: ['AgentSession', 'Sandbox'] },
+    { tag: 'v2', new_sqlite_classes: ['ConversationWorkspace'] },
   ]);
   assert.equal(patched.containers[0].class_name, 'Sandbox');
   // Everything the secret carried is still there.

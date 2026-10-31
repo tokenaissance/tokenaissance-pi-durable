@@ -43,16 +43,23 @@ const REQUIRED = (name) => ({
     { binding: 'SELF', service: name },
     { binding: 'EGRESS', service: name },
   ],
-  // The structure of this Worker: the two Durable Object classes, their migration and
+  // The structure of this Worker: the Durable Object classes, their migrations and
   // the container. Identical in every environment, and losing them deploys a Worker
   // that answers "The SESSION Durable Object binding is missing".
   durable_objects: {
     bindings: [
       { name: 'SESSION', class_name: 'AgentSession' },
       { name: 'SANDBOX', class_name: 'Sandbox' },
+      { name: 'WORKSPACE', class_name: 'ConversationWorkspace' },
     ],
   },
-  migrations: [{ tag: 'v1', new_sqlite_classes: ['AgentSession', 'Sandbox'] }],
+  // This whole block is replaced, so `v1` has to stay here: dropping it makes
+  // Wrangler treat the existing AgentSession/Sandbox classes as new, and the
+  // deploy is refused. `v2` adds the SQLite-backed file store.
+  migrations: [
+    { tag: 'v1', new_sqlite_classes: ['AgentSession', 'Sandbox'] },
+    { tag: 'v2', new_sqlite_classes: ['ConversationWorkspace'] },
+  ],
   containers: [
     {
       class_name: 'Sandbox',

@@ -22,6 +22,7 @@
  */
 
 import { logAgent } from '@/server/agent/telemetry';
+import { getWorkspace, type WorkspaceSource } from '@cloudflare/computer';
 import {
   createRegistry,
   Harness,
@@ -31,7 +32,7 @@ import {
   type ConversationId as PiConversationId,
   type Registry,
 } from '@earendil-works/pi-durable';
-import { CodingTools } from '@earendil-works/pi-durable/tools';
+import { CodingTools, createBashTool } from '@earendil-works/pi-durable/tools';
 import { PiHarness, type PiHarnessContext } from 'agents/harness/pi';
 import { Lifecycle } from 'agents/lifecycle';
 import { DurableObject } from 'cloudflare:workers';
@@ -61,7 +62,7 @@ import type {
   SettleResult,
 } from '@/modules/agent/ports';
 
-import { sandboxName } from './addressing';
+import { sandboxName, workspaceName } from './addressing';
 import type { Env } from './env';
 import type { ExecEgressExports } from './exec-worker';
 import { createWorkerModels, defaultModel } from './models';
@@ -74,6 +75,8 @@ import { createFetchUrlTool } from './tools/fetch-url';
 import { createReadImageTool } from './tools/read-image';
 import { createSubagentTool } from './tools/subagent';
 import { isWorkspaceFull, WorkspaceFullError } from './workspace-backup';
+import { exportWorkspace as writeWorkspaceExport } from './workspace-export';
+import { WorkspaceToolbox, workspaceToolExtension } from './workspace-tools';
 
 /**
  * The durable half of "this run has not been priced yet".
@@ -108,6 +111,23 @@ interface PurgePending {
  */
 const EXEC_ALLOWED_KEY = 'exec-allowed';
 
+/**
+ * The last `computer` gate the request path evaluated, for the same reason:
+ * an evicted object must rebuild the workspace file tools before a resumed run
+ * calls one, and there is no `submit` on the startup path.
+ */
+const COMPUTER_ALLOWED_KEY = 'computer-allowed';
+
+/**
+ * What a flagged user keeps from `CodingTools`: only `bash`, which still runs in
+ * the conversation's container. `read`/`write`/`edit` come from the workspace,
+ * and `ls`/`find`/`grep`/`delete` are added by the workspace extension.
+ */
+const ContainerTools: Extension = {
+  name: 'coding-container',
+  tools: [createBashTool()],
+};
+
 export class AgentSession extends DurableObject<Env> implements SessionGateway {
   readonly harness: PiHarness;
 
@@ -128,6 +148,20 @@ export class AgentSession extends DurableObject<Env> implements SessionGateway {
   private execExtension?: Extension;
   /** The gate the last prompt's request path evaluated. Default off. */
   private execAllowed = false;
+
+  /**
+   * The workspace file tools, when this deployment binds `WORKSPACE`. Absent
+   * when it does not: a half-wired Worker keeps today's container tools.
+   */
+  private readonly workspaceTools?: WorkspaceToolbox;
+  /** The workspace extension currently installed, if any. */
+  private workspaceExtension?: Extension;
+  /** The effective `computer` gate (flag + allowlist + binding). Default off. */
+  private computerAllowed = false;
+  /** Whether `CodingTools` has been swapped for the bash-only container set. */
+  private containerToolsInstalled = false;
+  /** `computer.binding_missing` is a configuration fact, not a per-prompt event. */
+  private computerBindingMissingLogged = false;
   /**
    * One tail promise per conversation, so `remove` cannot run between
    * `submit`'s archived check and its restore.
@@ -215,6 +249,25 @@ export class AgentSession extends DurableObject<Env> implements SessionGateway {
       env.SANDBOX.getByName(
         sandboxName(this.userId, sessionId)
       ) as unknown as SandboxStub;
+
+    // One workspace object per conversation, named `ws:<userId>:<conversation>`
+    // (addressing.ts). The client is dialled lazily by the first file tool call
+    // and cached there; a subagent child resolves to its parent through
+    // `workspaceConversation` before a name is derived. Without the binding the
+    // box is absent, which is what keeps the unflagged path exactly as it was.
+    const workspaceBinding = env.WORKSPACE;
+    this.workspaceTools = workspaceBinding
+      ? new WorkspaceToolbox({
+          env,
+          userId: this.userId,
+          workspaceConversation: (conversationId) =>
+            this.workspaceConversation(conversationId),
+          openWorkspace: (name) =>
+            getWorkspace(
+              workspaceBinding.getByName(name) as unknown as WorkspaceSource
+            ),
+        })
+      : undefined;
 
     this.harness = new PiHarness({
       harness: ({ storage, context }) => {
@@ -323,6 +376,91 @@ export class AgentSession extends DurableObject<Env> implements SessionGateway {
     }
   }
 
+  /**
+   * Install or remove the workspace file tools for the prompt that is about to
+   * run, mirroring `setExecAllowed`.
+   *
+   * `allowed` is the request path's gate (`agent_computer_enabled` +
+   * `agent_computer_allowlist`). The binding is checked here, because only this
+   * object knows whether the Worker that created it declared `WORKSPACE`: with
+   * the flag on and no binding, the deployment is half-wired, so it logs once
+   * and keeps today's tools instead of throwing on the first file call.
+   *
+   * Turning it on swaps `CodingTools` for a bash-only container extension and
+   * installs the workspace extension (read/edit/write/delete/ls/find/grep, all
+   * on the conversation's SQLite workspace). Turning it off does the reverse,
+   * so an account that lost the gate is back on exactly the old tool set.
+   */
+  private async setComputerAllowed(allowed: boolean): Promise<void> {
+    const bindingPresent = Boolean(this.workspaceTools);
+    if (allowed && !bindingPresent && !this.computerBindingMissingLogged) {
+      this.computerBindingMissingLogged = true;
+      logAgent('computer.binding_missing', { userId: this.userId });
+    }
+
+    const effective = allowed && bindingPresent;
+    const changed = this.computerAllowed !== effective;
+    this.computerAllowed = effective;
+    this.applyComputerTools(effective);
+
+    if (changed) {
+      await this.ctx.storage
+        .put(COMPUTER_ALLOWED_KEY, effective)
+        .catch((error: unknown) => {
+          // Same trade as the exec gate: continuity across an eviction, not
+          // this prompt.
+          logAgent('session.computer_gate_not_persisted', {
+            reason: error instanceof Error ? error.message : String(error),
+          });
+        });
+    }
+  }
+
+  /** Point the registry at the tool set the effective gate selects. */
+  private applyComputerTools(enabled: boolean): void {
+    if (enabled) {
+      if (!this.containerToolsInstalled) {
+        // `coding-tools` also owns read/write/edit; those now come from the
+        // workspace, so the whole extension goes and only `bash` comes back.
+        this.registry.uninstall(CodingTools);
+        this.registry.install(ContainerTools);
+        this.containerToolsInstalled = true;
+      }
+      const extension = this.workspaceTools
+        ? workspaceToolExtension({
+            allowed: true,
+            toolbox: this.workspaceTools,
+          })
+        : null;
+      if (extension) {
+        this.workspaceExtension = extension;
+        this.registry.install(extension);
+      }
+      return;
+    }
+
+    if (this.workspaceExtension) {
+      this.registry.uninstall(this.workspaceExtension);
+      this.workspaceExtension = undefined;
+    }
+    if (this.containerToolsInstalled) {
+      this.registry.uninstall(ContainerTools);
+      this.registry.install(CodingTools);
+      this.containerToolsInstalled = false;
+    }
+  }
+
+  /**
+   * Close the workspace RPC clients cached by `WorkspaceToolbox`.
+   *
+   * The platform gives a Durable Object no eviction callback, so an evicted
+   * object can only drop the map with its isolate; this is the hook the
+   * teardown paths can call. Closing twice is harmless.
+   */
+  dispose(): void {
+    this.workspaceTools?.dispose();
+  }
+
   // ── SessionGateway ───────────────────────────────────────────────────────
   /**
    * Session list with real titles and timestamps.
@@ -400,6 +538,38 @@ export class AgentSession extends DurableObject<Env> implements SessionGateway {
    */
   private workspaceName(sessionId: string): string {
     return sandboxName(this.userId, sessionId);
+  }
+
+  /**
+   * The ConversationWorkspace object that owns a conversation's files, when this
+   * deployment binds one.
+   *
+   * The binding is checked, not the `computer` gate: an account that lost the
+   * flag — or a deployment that turned it off — can still own workspace objects
+   * from an earlier run, and a delete has to reach them or those files outlive
+   * the account. A half-wired Worker has no binding and therefore nothing to
+   * dispose.
+   */
+  private workspaceObjectFor(
+    sessionId: string
+  ): { dispose(): Promise<void> } | null {
+    const binding = this.env.WORKSPACE;
+    if (!binding) return null;
+    return binding.getByName(
+      workspaceName(this.userId, sessionId)
+    ) as unknown as { dispose(): Promise<void> };
+  }
+
+  /**
+   * Tear down a conversation's workspace object.
+   *
+   * Named separately from `WorkspaceToolbox.dispose()`: that one releases *this*
+   * object's cached RPC clients, while this reaches the workspace object itself.
+   * Called before the container/backup teardown and before any `deleteAll()`, so
+   * a failure can still be retried from a durable id (see `purge`).
+   */
+  private async disposeWorkspace(sessionId: string): Promise<void> {
+    await this.workspaceObjectFor(sessionId)?.dispose();
   }
 
   /**
@@ -581,6 +751,27 @@ export class AgentSession extends DurableObject<Env> implements SessionGateway {
   private async purgeConversation(sessionId: string): Promise<boolean> {
     const sandbox = this.sandboxFor(sessionId);
     let complete = true;
+
+    // The workspace is a second Durable Object, and the only copy of the id that
+    // names it is the one this object holds. Dispose it first: if it fails, the
+    // purge intent stays on disk (the caller never sees `gone`) and `onStart`
+    // retries before the container or the R2 prefix is touched, so the name is
+    // still there to retry from. Its `dispose()` also precedes the Sandbox's,
+    // whose own `dispose()` clears that object's storage.
+    try {
+      await this.disposeWorkspace(sessionId);
+    } catch (error) {
+      logAgent('session.workspace_dispose_failed', {
+        sessionId,
+        reason: error instanceof Error ? error.message : String(error),
+      });
+      this.dispose();
+      return false;
+    }
+    // Release this object's cached workspace clients; they point at the object
+    // just closed, and every later call dials a fresh one.
+    this.dispose();
+
     await performRemoval(
       sessionId,
       {
@@ -626,6 +817,14 @@ export class AgentSession extends DurableObject<Env> implements SessionGateway {
       .get<boolean>(EXEC_ALLOWED_KEY)
       .then((allowed) => {
         if (allowed === true) return this.setExecAllowed(true);
+      })
+      .catch(() => {});
+    // The workspace tools are conversation-routed, so one extension serves every
+    // conversation this object resumes; only the gate has to be restored.
+    await this.ctx.storage
+      .get<boolean>(COMPUTER_ALLOWED_KEY)
+      .then((allowed) => {
+        if (allowed === true) return this.setComputerAllowed(true);
       })
       .catch(() => {});
 
@@ -731,6 +930,21 @@ export class AgentSession extends DurableObject<Env> implements SessionGateway {
       // R2 prefix are the parent's, and the parent's own turn below removes them.
       // Disposing the child's name would address a container that never existed.
       if (subagents.has(`subagent:${info.id}`)) continue;
+      // The workspace is its own object and the ids naming it live only in this
+      // object's storage. Dispose it first and abort the wipe on failure: after
+      // `deleteAll()` no name survives to retry from, and a deleted account with
+      // its files still in a workspace is worse than a deletion the caller
+      // retries.
+      try {
+        await this.disposeWorkspace(info.id);
+      } catch (error) {
+        logAgent('session.workspace_dispose_failed', {
+          sessionId: info.id,
+          reason: error instanceof Error ? error.message : String(error),
+        });
+        this.dispose();
+        return false;
+      }
       // Before the wipe: after it the ids are unrecoverable.
       await this.sandboxFor(info.id)
         .removeBackup(this.workspaceName(info.id))
@@ -749,6 +963,10 @@ export class AgentSession extends DurableObject<Env> implements SessionGateway {
           });
         });
     }
+
+    // The cached clients name workspaces this account no longer owns; release
+    // them before the storage that holds the names is gone.
+    this.dispose();
 
     const conversations = sessions.length;
     await (
@@ -882,6 +1100,11 @@ export class AgentSession extends DurableObject<Env> implements SessionGateway {
      * user. Absent (an older Worker during a rolling deploy) means off.
      */
     exec?: boolean;
+    /**
+     * The request path's `agent_computer_enabled` + allowlist decision. Absent
+     * means off, so an older Worker keeps today's container tools.
+     */
+    computer?: boolean;
   }): Promise<{ accepted: boolean; operationId: string }> {
     return this.withConversation(input.sessionId, async () => {
       // A child's id is not a conversation the user may address: submitting to it
@@ -927,6 +1150,7 @@ export class AgentSession extends DurableObject<Env> implements SessionGateway {
       // Before the run exists: pi snapshots the registry when it admits the
       // submission, so the tool has to be in place now or not at all.
       await this.setExecAllowed(input.exec === true);
+      await this.setComputerAllowed(input.computer === true);
 
       // The baseline is taken before pi admits the prompt, so it covers exactly
       // the transcript that exists before this run. It must stay after
@@ -1124,6 +1348,23 @@ export class AgentSession extends DurableObject<Env> implements SessionGateway {
             reason: error instanceof Error ? error.message : String(error),
           });
         });
+
+      // A flagged conversation gets the second pass: `syncUp` owns the
+      // container's copy and its manifest, and this appends the files that only
+      // the SQLite workspace has. It runs after `syncUp` (the container already
+      // wrote its side), never overwrites a path the container lists, and never
+      // fails the settlement — a backup that could not add a path is a missing
+      // rollback copy, not a failed run.
+      if (this.computerAllowed && !(await this.isArchived(sessionId))) {
+        await this.exportWorkspaceToBackup(sessionId).catch(
+          (error: unknown) => {
+            logAgent('session.workspace_export_failed', {
+              sessionId,
+              reason: error instanceof Error ? error.message : String(error),
+            });
+          }
+        );
+      }
     } finally {
       // A `remove` that landed while the copy was in flight deleted the prefix and
       // `syncUp` wrote it again; honour the deletion instead of leaving a removed
@@ -1139,6 +1380,52 @@ export class AgentSession extends DurableObject<Env> implements SessionGateway {
             });
           });
       }
+    }
+  }
+
+  /**
+   * Add the files that live only in the conversation's SQLite workspace to the
+   * backup `syncUp` just wrote.
+   *
+   * The client is dialled here rather than taken from `WorkspaceToolbox`: the
+   * toolbox caches one per conversation for tool calls, and borrowing its map
+   * would couple a settlement-time pass to the tool lifecycle. The client is
+   * disposed in `finally`, so this is one stub per settled run, not a leak.
+   *
+   * `exportWorkspace` never overwrites a container path and never shrinks the
+   * manifest; this method only chooses which conversation's workspace to read
+   * and logs the outcome. Failures are the caller's to log.
+   */
+  private async exportWorkspaceToBackup(sessionId: string): Promise<void> {
+    const binding = this.env.WORKSPACE;
+    if (!binding) return;
+    const owner = await this.workspaceConversation(sessionId);
+    const client = getWorkspace(
+      binding.getByName(
+        workspaceName(this.userId, owner)
+      ) as unknown as WorkspaceSource
+    );
+    try {
+      const result = await writeWorkspaceExport({
+        // `syncUp` names the backup after the Sandbox object, so the export has
+        // to use the same name or it would write a second prefix.
+        name: this.workspaceName(owner),
+        bucket: this.env.BACKUPS,
+        fs: {
+          readdir: (path) => client.fs.readdir(path),
+          readFile: (path) => client.fs.readFile(path),
+        },
+        storage: this.ctx.storage,
+      });
+      if (result.files > 0) {
+        logAgent('session.workspace_exported', {
+          sessionId,
+          files: result.files,
+          bytes: result.bytes,
+        });
+      }
+    } finally {
+      client[Symbol.dispose]();
     }
   }
 
