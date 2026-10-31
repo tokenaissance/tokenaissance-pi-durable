@@ -77,8 +77,23 @@ deploying means settlements are retried by the drainer and may be surrendered
 after 24 hours.
 
 **No DDL and no migration.** Idempotency lives on the ledger's existing unique
-`transaction_no` (`agent_prompt:<operationId>`, `agent_settle:<operationId>`,
-`agent_refund:<operationId>`), so no schema change is needed.
+`transaction_no`, now scoped by tenant because `operationId` is chosen by the client:
+`agent_prompt:<userId>:<operationId>`,
+`agent_settle:<userId>:<sessionId>:<operationId>`,
+`agent_refund:<userId>:<operationId>`. No schema change is needed.
+
+**Renamed export.** `revoke(consumeCreditId)` in
+`src/modules/credits/service.ts` is now `revokeConsumption(consumeCreditId)`.
+`revoke({ userId, credits, transactionNo, debitTransactionNo })` is the refund: it
+reverses the grants the named debit consumed (capped at the debit) and writes a
+refund `grant` row only when that detail is missing or partial. Take
+`credits/service.ts` and its callers (`modules/ai-tasks/service.ts`,
+`routes/api/agent/sessions/$id/messages.ts`) together.
+
+**Price — check the setting.** Only `agent_credits_per_prompt = 0` makes a prompt
+free. An unset or unparsable value now charges the documented default of **1** and
+logs `billing.price_invalid`; it used to fall back to free. Set it explicitly
+(`docs/DEPLOY_AGENT.md` §1b).
 
 ---
 

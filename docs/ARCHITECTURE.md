@@ -138,11 +138,13 @@ node scripts/bench-cold-start.mjs https://<host> --runs 3   # 指定别处
 那里注册账号花真 credits，账号和会话都会留下；脚本只要目标 host 命中 `.env.production` 就拒绝，
 确需时显式加 `--allow-production`。容器本身的那条量用 `pnpm verify:sandbox`，不在这个脚本里。
 
-**移除会话 = 标记 + 释放沙盒，两步。** `remove()` 写 `deleted:<id>` 标记（转写保留），
-然后 `dispose()`：停容器 + 清空该对象的存储。**没有单独的"删工作区"步骤**——容器磁盘是
-临时的，停掉即丢弃（实测：写入文件 → `destroy` → 重启 → 文件 `File not found`）；再加一步
-反而会把已停止的容器唤醒，只为删掉即将丢弃的文件。实测（dev，会话 38）：移除前
-`running: true`，移除后 `running: false`。
+**移除会话 = 标记 + 释放沙盒，两步。** `remove()` 在一次 `storage.put` 里落下墓碑
+`deleted:<id>` 与 `purge-pending:<id>` 意图（转写保留），然后 `dispose()`：停容器 +
+清空该对象的存储。拆除失败的意图在对象下次启动时重试，两个非 live 状态（`deleting` /
+`gone`）的读取一律被拒——状态机与顺序见 `docs/DATA_RETENTION.md`。**没有单独的"删工作区"
+步骤**——容器磁盘是临时的，停掉即丢弃（实测：写入文件 → `destroy` → 重启 → 文件
+`File not found`）；再加一步反而会把已停止的容器唤醒，只为删掉即将丢弃的文件。实测
+（dev，会话 38）：移除前 `running: true`，移除后 `running: false`。
 
 工作区就是容器的 `/workspace` 本身，没有 `<会话 id>` 子目录——一个容器只服务一个会话，
 没有"父目录"可逃逸，因此也不再需要挂载命名空间、路径归一或 shell 写法兼容。
@@ -183,6 +185,8 @@ AgentSession DO（沙箱外）                    Sandbox DO → Container（沙
 | `bash` / `read`/`write`/`edit`  | **沙箱内** | `sandbox-env.ts` 的 `ContainerExecutionEnv`；`sandbox.ts` 的 `Files(container)` |
 | `fetch_url`                     | **沙箱外** | 在 `AgentSession` 构造函数里注册，直接调 `BROWSER` binding                      |
 | 积分结算                        | **沙箱外** | `settleRun()` → `SELF` service binding → `/api/agent/settle`                    |
+
+**`exec` 还没有工具。** 隔离子 Worker 的骨架已在 `exec-worker.ts`（`LOADER` 绑定、env 只给 `CTX`、`globalOutbound` 来自 `EGRESS`），但没有注册成工具；部署侧说明见 `docs/DEPLOY_AGENT.md` §3d。
 
 **每个文件/命令调用都是一次 RPC**：`AgentSession` 从不碰 `ctx.container`（`sandbox-env.ts` 顶部注释写明），容器只由 `Sandbox` 对象持有；`Sandbox` 把工作根钉在 `/workspace`——一个会话一个容器，所以容器里不需要按会话分子目录。
 
@@ -238,15 +242,30 @@ src/server/agent/**  ──►  src/modules/agent/use-cases  ──►  src/modu
 
 ```ts
 // src/modules/agent/ports/session-gateway.ts
+export type QuotaKind = 'create' | 'submit' | 'watch' | 'abort' | 'delete';
+
 export interface SessionGateway {
+  /** 每用户预算桶，在对象里计数；kind 是封闭枚举（adapter 拿它当存储 key） */
+  claimQuota(
+    kind: QuotaKind,
+    intervalMs: number
+  ): Promise<{ allowed: boolean; retryAfterSeconds?: number }>;
   list(): Promise<SessionSummary[]>;
   create(): Promise<{ id: string }>;
   fork(from: string): Promise<{ id: string }>;
+  /** 归档（不是删除）；忙时返回 false */
+  remove(sessionId: string): Promise<boolean>;
+  /** 账户级擦除：先删每个会话的 R2 前缀，再清对象存储 */
+  purge(): Promise<{ conversations: number } | false>;
   submit(input: {
     sessionId: string;
     text: string;
     operationId: string;
     whenBusy?: 'followUp' | 'steer';
+    /** 这次 prompt 已预扣的 credits，结算时减掉 */
+    reserved?: number;
+    /** 配置为免费（显式 0）时随意图带到结算 */
+    freeRun?: boolean;
   }): Promise<{ accepted: boolean; operationId: string }>;
   steer(input: {
     sessionId: string;
@@ -261,27 +280,26 @@ export interface SessionGateway {
     sessionId: string,
     model: { provider: string; id: string }
   ): Promise<void>;
-  /** 客户端流的唯一来源；adapter 把 DO 的字节流转成帧 */
-  watch(sessionId: string, signal: AbortSignal): AsyncIterable<StreamFrame>;
+  /** 客户端流的唯一来源：DO 里已编成 SSE 字节（RPC 只能传字节） */
+  watch(sessionId: string): Promise<ReadableStream<Uint8Array>>;
+  /** 对象实际在跑哪一版构建（warm object 不随 deploy 换代码） */
+  runtime(): Promise<{ version: string }>;
 }
 
-// src/modules/agent/ports/tool-runtime.ts（仅 core/agent-runtime 内部使用）
-export interface ToolRuntime {
-  exec(
-    sessionId: string,
-    argv: string[],
-    opts: { timeoutMs: number; signal: AbortSignal }
-  ): Promise<{ exitCode: number; stdout: string; stderr: string }>;
-  read(sessionId: string, path: string): Promise<Response>;
-  write(
-    sessionId: string,
-    path: string,
-    data: ReadableStream<Uint8Array>
-  ): Promise<void>;
+// src/modules/agent/ports/settle.ts
+export type SettleResult =
+  | { ok: true }
+  | { ok: false; retryable: boolean; reason: string };
+
+export interface SettlePort {
+  /** 从不抛：失败的意图留在盘上，由 drainer 重试 */
+  post(intent: SettleIntent): Promise<SettleResult>;
 }
 ```
 
-`ToolRuntime` 有真实变化轴（sandbox / 本地 VFS / 容器快照），保留；`SessionGateway` 虽是单实现，但它是**进程内 RPC 边界**的抽象（可单测、可替换），保留。
+`SessionGateway` 虽是单实现，但它是**进程内 RPC 边界**的抽象（可单测、可替换），保留。工具执行**没有**自己的 Port：pi 已经定义了 `ExecutionEnv`（`FileSystem & Shell`），容器实现是 `sandbox-env.ts` 的 `ContainerExecutionEnv`，经 `HarnessOptions.env` 注入——再造一个 `ToolRuntime` 只会是重复抽象（`ports/index.ts` 顶部注释）。
+
+`SettlePort.post` 的失败分两种：`retryable: true`（传输、5xx、408/429）由 drainer 退避重试，24 小时后放弃并记 `agent_settle_surrendered`；`retryable: false`（其它 4xx）是终局，第一次就丢弃并记 `agent_settle_refused`。运维侧的重试节奏见 `docs/DEPLOY_AGENT.md` §3b-2。
 
 ---
 
@@ -360,33 +378,33 @@ queryClient.setQueryData(agentKeys.detail(id), (prev) =>
 
 ## 8. 鉴权与安全（复用模板能力）
 
-| 项       | 做法                                                                                                                                                                                                                                                                            |
-| -------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| 身份来源 | **只从会话取**：`getAuth().api.getSession({ headers: request.headers })` → `session.user.id`；**绝不接受客户端传 userId**                                                                                                                                                       |
-| DO 定位  | `env.SESSION.getByName(userId)`；DO 名不下发前端                                                                                                                                                                                                                                |
-| 归属校验 | 列表来自 `sessions.list()`；单会话操作前校验归属，不属于返回 404                                                                                                                                                                                                                |
-| 变更保护 | 非 GET 复用 `checkSessionOrigin`（`src/server/admin/auth.ts` 的模式）                                                                                                                                                                                                           |
-| 输入校验 | `text` 用 `.trim().min(1)`（**字符上限不再另设**）；`operationId.uuid()`；`sessionId` `.max(64)`；**大小按字节判**：>32×1024 → 413；parse 失败 → 400                                                                                                                            |
-| 限流     | `enforceMinIntervalRateLimit`（模板 `@/lib/rate-limit`）：先按 IP，再按 `session.user.id`                                                                                                                                                                                       |
-| SSE 鉴权 | 同源 cookie（`fetch` + `credentials: 'include'`，不用 `EventSource`），禁跨域                                                                                                                                                                                                   |
-| 错误信封 | 统一 `respData(data, init)` / `respErr(msg, init)`；状态码显式传。**例外**：限流 429 由 `enforceMinIntervalRateLimit` 直接返回 `{error:'too_many_requests', message}` + `Retry-After`，路由 `if (limited) return limited` 原样透传，不套 `respErr`；SSE 并发 429 同属非信封响应 |
-| 状态码   | `202` 受理；`200 {ok:true}` 用于 model/reset（**不要用 204**：模板 `api-client` 固定 `res.json()`，空体会被当成错误）；`400` 校验失败；`401` 未登录；`404` 非本人会话；`413` 超 32KB（按字节判）；`429` 限流                                                                    |
-| Bearer   | **M3 再做**：脚本/CLI 需要 per-user token（复用 `apikey` 表），服务端映射 userId；**不复用** admin `validateAdminKey`，也不设单一 `ACCESS_TOKEN`                                                                                                                                |
-| SSE      | 默认同源 cookie（`fetch` + `credentials: 'include'`）；`EventSource` 带不了自定义头，不用                                                                                                                                                                                       |
+| 项       | 做法                                                                                                                                                                                                                                                                          |
+| -------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| 身份来源 | **只从会话取**：`getAuth().api.getSession({ headers: request.headers })` → `session.user.id`；**绝不接受客户端传 userId**                                                                                                                                                     |
+| DO 定位  | `env.SESSION.getByName(userId)`；DO 名不下发前端                                                                                                                                                                                                                              |
+| 归属校验 | 列表来自 `sessions.list()`；单会话操作前校验归属，不属于返回 404                                                                                                                                                                                                              |
+| 变更保护 | 非 GET 复用 `checkSessionOrigin`（`src/server/admin/auth.ts` 的模式）                                                                                                                                                                                                         |
+| 输入校验 | `text` 用 `.trim().min(1)`（**字符上限不再另设**）；`operationId.uuid()`；`sessionId` `.max(64)`；**大小按字节判**：>32×1024 → 413；parse 失败 → 400                                                                                                                          |
+| 限流     | `enforceMinIntervalRateLimit`（模板 `@/lib/rate-limit`）：先按 IP，再按 `session.user.id`                                                                                                                                                                                     |
+| SSE 鉴权 | 同源 cookie（`fetch` + `credentials: 'include'`，不用 `EventSource`），禁跨域                                                                                                                                                                                                 |
+| 错误信封 | 统一 `respData(data, init)` / `respErr(msg, init)`；状态码显式传。**例外**：限流 429 由 `enforceMinIntervalRateLimit` 直接返回 `{error:'too_many_requests', message}` + `Retry-After`，路由 `if (limited) return limited` 原样透传，不套 `respErr`；SSE 的 429 同属非信封响应 |
+| 状态码   | `202` 受理；`200 {ok:true}` 用于 model/reset（**不要用 204**：模板 `api-client` 固定 `res.json()`，空体会被当成错误）；`400` 校验失败；`401` 未登录；`404` 非本人会话；`413` 超 32KB（按字节判）；`429` 限流                                                                  |
+| Bearer   | **M3 再做**：脚本/CLI 需要 per-user token（复用 `apikey` 表），服务端映射 userId；**不复用** admin `validateAdminKey`，也不设单一 `ACCESS_TOKEN`                                                                                                                              |
+| SSE      | 默认同源 cookie（`fetch` + `credentials: 'include'`）；`EventSource` 带不了自定义头，不用                                                                                                                                                                                     |
 
 ---
 
 ## 9. SSE 契约（与 DESIGN §8 对齐）
 
-| 帧         | data                                                                         | 客户端行为                                                                                                                                                                                                                                                                                                                        |
-| ---------- | ---------------------------------------------------------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `snapshot` | `{ entries, run, generation, tools, compactions, inbox, agent, usage }`      | 整体替换缓存                                                                                                                                                                                                                                                                                                                      |
-| `batch`    | `AgentEvent[]`（`message_update` / `tool_execution_*` / `entry_appended` …） | 追加                                                                                                                                                                                                                                                                                                                              |
-| `end`      | `{ reason }`                                                                 | `reason` ∈ `stopped/cancelled/session_closed/retired/listener_error`（宿主）或我方 `rotate` / `lag` / `host_lost`：`stop` / `session_closed` / `error` / `timeout` 收尾，其余（含宿主 `retired`、我方 `rotate/lag/host_lost`）退避重连（0.5s→8s，抖动）。**`run_end` 是 batch 内事件，不是 end 原因**——它只表示本轮结束，连接继续 |
+| 帧         | data                                                                         | 客户端行为                                                                                                                                                                                                                                   |
+| ---------- | ---------------------------------------------------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `snapshot` | `{ entries, run, generation, tools, compactions, inbox, agent, usage }`      | 整体替换缓存                                                                                                                                                                                                                                 |
+| `batch`    | `AgentEvent[]`（`message_update` / `tool_execution_*` / `entry_appended` …） | 追加                                                                                                                                                                                                                                         |
+| `end`      | `{ reason }`                                                                 | `stop` / `session_closed` / `error` / `timeout` 收尾；`rotate` / `lag` / `host_lost` / `retired` 退避重连（0.5 s→8 s）。**`run_end` 是 batch 内事件，不是 end 原因**——它只表示本轮结束，连接继续。帧与原因的完整定义见 `docs/DESIGN.md` §8.2 |
 
 - 组件卸载 / 切会话：`AbortController.abort()`；
-- 服务端 15 分钟轮换（`rotate`），避免长连接占死 DO；
-- 每用户最多 2 条并发 SSE；超出由服务端返回 `429 + Retry-After`，UI 提示重试。
+- 空闲流不沉默：15 s 一条 `: keepalive` 注释；宿主 5 min 没转发任何字节、或连接到 15 min，都以 `end{reason:"rotate"}` 关闭，客户端重连拿新 snapshot（细节见 `docs/DESIGN.md` §8.3）；
+- SSE 打开有 1 s 最小间隔（IP + 用户两级桶）；超出返回 `429 + Retry-After`，UI 提示重试。没有并发条数上限。
 
 ---
 
@@ -520,18 +538,22 @@ export const Route = createFileRoute('/api/agent/sessions/$id/prompt')({
 │   ├── core/agent-runtime/
 │   │   ├── agent-session.ts              # DO + PiHarness（Frameworks 层）
 │   │   ├── sandbox.ts                    # DO + Container
-│   │   └── tools.ts                      # defineTool：内置四个都没声明 replay → 默认 unsafe
+│   │   ├── sandbox-env.ts                # ContainerExecutionEnv：pi 的 ExecutionEnv 实现
+│   │   ├── settle-drainer.ts / settle-port.ts
+│   │   ├── removal.ts / workspace-backup.ts
+│   │   ├── exec-worker.ts / egress.ts    # exec 骨架（未注册）与共享出网策略
+│   │   └── tools/{fetch-url,read-image}.ts   # 工具注册；pi 内置四个都没声明 replay → 默认 unsafe
 │   ├── modules/agent/
-│   │   ├── domain/{session,entry,frame}.ts
-│   │   ├── ports/{session-gateway,tool-runtime}.ts
+│   │   ├── domain/{session,frames,settlement}.ts
+│   │   ├── ports/{session-gateway,settle}.ts
 │   │   └── use-cases/{submit-prompt,abort-session,list-sessions,fork-session,read-transcript}.ts
 │   ├── server/agent/
-│   │   ├── auth.ts                       # requireUser()：会话 → userId
-│   │   └── adapters/{session-gateway,sse,env}.ts   # env.ts 新增：getBindings()
+│   │   ├── session-gateway.ts            # SessionGateway 的组合根（DO stub）
+│   │   └── billing.ts / limits.ts / telemetry.ts
 │   ├── hooks/agent-keys.ts + use-agent-{sessions,session,mutations}.ts
 │   └── routes/
-│       ├── _app/sessions.$id.tsx         # 会话页（复用 AppLayout）
-│       └── api/agent/sessions/$id/{prompt,abort,messages,events}.ts
+│       ├── agent/$id.tsx                 # 会话页（复用 AppLayout）
+│       └── api/agent/sessions/$id/{index,abort,messages,events,files}.ts
 ```
 
 ---
@@ -540,7 +562,7 @@ export const Route = createFileRoute('/api/agent/sessions/$id/prompt')({
 
 1. **M0（已完成）**：模板 + 保留上游历史的 `dev` 分支、`docs/`、`pnpm install`；
 2. **M1**：`exports.cloudflare.ts` + `agent-runtime/agent-session.ts`（PiHarness + `session.events()`）+ SSE route + `src/hooks/use-agent-*.ts`；
-3. **M2**：`agent-runtime/tools.ts`（sandbox）+ `ToolRuntime`；
+3. **M2**：`agent-runtime/sandbox-env.ts`（pi 的 `ExecutionEnv` 实现）+ `agent-runtime/tools/`（`fetch-url` / `read-image`）；
 4. **M3**：限流 / 审计 / 会话列表页 / `_app` 布局。
 
 ## 14. 与 DESIGN.md 的边界

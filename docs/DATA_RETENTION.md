@@ -8,7 +8,7 @@ What this deployment stores, what grows, what bounds it, and what is still owed.
 | ---------------------------------------- | ------------------------------------------------------------------------------------------------ | ------------------------------------------- |
 | D1 `pi-durable-db`                       | users, sessions, accounts, config, credits, orders, audit `user_event`                           | users, purchases, events                    |
 | Durable Object `AgentSession` (per user) | pi's nine `pi_*` tables: conversations, entries, documents, revisions, submissions, tasks, usage | **conversations × turns**, tool output size |
-| Durable Object key-value                 | `created:<id>`, `deleted:<id>`, `usage:<id>`                                                     | conversations (bytes each)                  |
+| Durable Object key-value                 | `created:<id>`, `deleted:<id>`, `purge-pending:<id>`, `usage:<id>`                               | conversations (bytes each)                  |
 | Cloudflare Logs                          | request metadata + agent JSON lines (`scope=agent`)                                              | requests, retention set by the plan         |
 | Container `/workspace`                   | files the tools wrote                                                                            | tool use, until the container is recycled   |
 | R2 `tokenaissance-workspaces`            | the same files, copied out after each run and back before the next one                           | conversations × workspace, 50 MB per one    |
@@ -37,12 +37,22 @@ and gone from the container's disk the moment the container is recycled.
 deleted and deletes its R2 prefix; pi's rows stay. The retention window for a
 removed conversation's **transcript** is therefore **indefinite**.
 
+Removal is three states, not a boolean: `live → deleting → gone`. `deleted:<id>` is
+the tombstone and exists in both non-live states; `purge-pending:<id>` records the
+teardown still owed. The two are written in one storage write, so a crash cannot hide
+a conversation with nothing recording that its R2 prefix is still there. `onStart`
+retries every pending intent, and the intent is cleared — `deleting → gone` — only
+when the prefix delete and the container dispose both succeeded. Reads refuse a
+tombstone: `messages`, `pending` and `events` throw `ArchivedConversationError` at the
+object, and a submit answers 410.
+
 **The account: erased.** `DELETE /api/account` is the path that actually removes
 things, and it runs in this order:
 
 1. the agent object (`AgentSession.purge`) deletes every conversation's R2 prefix
-   and then clears its own storage — pi's nine tables, the `created:`/`deleted:`/
-   `usage:` keys, all of it. It refuses while a conversation is running.
+   and then clears its own storage — pi's nine tables, the
+   `created:`/`deleted:`/`purge-pending:`/`usage:` keys, all of it. It refuses while
+   a conversation is running.
 2. the database rows that name the user are deleted (`src/modules/account/service.ts`),
    the `user` row last.
 
@@ -103,8 +113,8 @@ from, and a FUSE mount over R2 cannot run the `npm install` an agent does consta
 Nothing is restored on wake by itself — a workspace nobody writes to again is never
 pulled back into a container.
 
-**A removal is three steps, in this order** (`src/core/agent-runtime/removal.ts`, with a
-test that pins the order): mark the conversation deleted, delete its R2 prefix
+**The teardown is three steps, in this order** (`src/core/agent-runtime/removal.ts`, with
+a test that pins the order): mark the conversation deleted, delete its R2 prefix
 (`workspaces/<userId>:<sessionId>/`), then dispose the container — stop it and clear the object's
 storage. Measured on dev (session 38): the container reports `running: true` before the
 removal and `running: false` after.
@@ -119,7 +129,8 @@ what is about to be thrown away.
 Each step is allowed to fail without keeping the conversation on the list. The marker is
 written first, so a removal whose backup delete or container stop fails still disappears
 from the user's list; the failure is logged as `session.backup_remove_failed` or
-`session.sandbox_dispose_failed`.
+`session.sandbox_dispose_failed`, the `purge-pending:` intent stays on disk, and the next
+start retries it.
 
 To close the transcript gap above, two ways, in order of preference:
 

@@ -230,7 +230,7 @@ prepare ──(threshold=blocking / overflow)──► waiting(on:[compaction �
 ### 8.1 端点
 
 ```
-GET /api/agent/sessions/:sid/events?since=<lastEventId>
+GET /api/agent/sessions/:sid/events
 Cookie: <better-auth 会话>            # 默认；同源 fetch + credentials:'include'
 # 脚本/CLI 的 Bearer 留到 M3（需 per-user token，复用 apikey；不复用 admin key）
 Accept: text/event-stream
@@ -238,13 +238,13 @@ Accept: text/event-stream
 
 ### 8.2 帧格式（与宿主事件一一对应）
 
-| SSE event  | data                                                                      | 来源                                                                                                   |
-| ---------- | ------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------ |
-| `snapshot` | `{entries, run, generation, tools, compactions, inbox, agent, usage}`     | `AgentEventStream.snapshot`                                                                            |
-| `batch`    | `AgentEvent[]`（`message_update`、`tool_execution_*`、`entry_appended`…） | `start(listener)`                                                                                      |
-| `end`      | `{reason}`                                                                | `stop()` / `rotate` / `lag` / `host_lost` / 超时（**`run_end` 不是 end 原因**，它是 `batch` 里的事件） |
+| SSE event  | data                                                                      | 来源                                                                                                                                                                                      |
+| ---------- | ------------------------------------------------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `snapshot` | `{entries, run, generation, tools, compactions, inbox, agent, usage}`     | `AgentEventStream.snapshot`                                                                                                                                                               |
+| `batch`    | `AgentEvent[]`（`message_update`、`tool_execution_*`、`entry_appended`…） | `start(listener)`                                                                                                                                                                         |
+| `end`      | `{reason}`                                                                | 宿主：`stopped`/`cancelled` → `stop`、`session_closed`、`retired`、`listener_error` → `error`；路线层：`rotate`、`lag`、`host_lost`（**`run_end` 不是 end 原因**，它是 `batch` 里的事件） |
 
-客户端规则：收到 `snapshot` **丢弃并重建**本地视图；`batch` 增量追加；`end` 收尾。
+客户端规则：收到 `snapshot` **丢弃并重建**本地视图；`batch` 增量追加；`end` 只控制连接——`stop` / `session_closed` / `error` / `timeout` 收尾，`rotate` / `lag` / `host_lost` / `retired` 退避重连（0.5 s→8 s）。
 
 ### 8.3 实现约束
 
@@ -253,13 +253,13 @@ Accept: text/event-stream
 - 空闲保活（**我方策略**）：15 秒发一条 SSE 注释 `: keepalive`；宿主 5 分钟没有转发任何字节则以 `end{reason:"rotate"}` 关闭，让客户端重连拿新 snapshot。
 - 宿主管道断了（驱逐 / 部署）而没转发宿主自己的 `end` 时，路线层补 `end{reason:"host_lost"}`；客户端的重连原因是 `rotate / lag / host_lost / retired`，其余收尾。
 - 宿主侧 `WatchEnd.reason` 只有 `stopped | cancelled | session_closed | retired | listener_error`；`run_end` 是流里的**事件**，不是 end 原因。
-- 每用户最多 2 条并发 SSE；超出返回 `429` + `Retry-After`。
-- 背压：listener 里只做 `enqueue`，不做 JSON 之外的加工；队列超过 1MB 直接 `end{reason:"lag"}` 让客户端重连拿 snapshot。
+- SSE 打开有 1 秒最小间隔（IP + 用户两级桶），超出返回 `429` + `Retry-After`；并发条数不设上限。
+- 背压：listener 里只做 `enqueue`，不做 JSON 之外的加工；1 秒内超过 500 个分块即判消费者没在排空，发 `end{reason:"lag"}` 让客户端重连拿 snapshot。
 - **不落库**：SSE 层无状态，进程没了就靠 snapshot 重建。
 
 ### 8.4 重连协议
 
-客户端保存最后收到的 `snapshot.entries` 末尾 entry id 与 `generation.attempt`；重连时**不带游标**（宿主每次 attach 都给新 snapshot），只带 `since` 供 UI 去重。
+客户端不保存游标：重连就是一个新的 `GET`，每次 attach 都收到新的 `snapshot`，`snapshot` 整体替换本地视图，所以不需要按 entry 去重。
 
 ---
 
@@ -379,7 +379,7 @@ CMD ["sleep", "infinity"]
 | 身份     | cookie → `session.user.id`；DO 名 = `idFromName(userId)`；**DO id 不下发**                                                                                                                                                                          |
 | 会话归属 | `sessions.list()` 校验 `sid` 属于该用户，否则 404（不泄露存在性）                                                                                                                                                                                   |
 | 幂等     | 客户端生成 `operationId`（UUIDv7），重试复用                                                                                                                                                                                                        |
-| 限流     | API route 用模板 `enforceMinIntervalRateLimit`（先 IP、再 `session.user.id`），429 体是 `{error,message}`；SSE 并发 ≤2 由 DO 限，超出 `429 + Retry-After`                                                                                           |
+| 限流     | API route 用模板 `enforceMinIntervalRateLimit`（先 IP、再 `session.user.id`），429 体是 `{error,message}`；SSE 打开的最小间隔 1 秒由 DO 限，超出 `429 + Retry-After`                                                                                |
 | CORS     | 仅同源；SSE 用 `fetch` + `credentials: 'include'`（**不用 EventSource**，它带不了自定义头）                                                                                                                                                         |
 | 审计     | 每次 submit / abort / 建会话 / 删会话写一行 `user_event`（D1，append-only，见 `src/config/events.ts`；abort 记 `agent_run_aborted`，详情带 `sessionId` 与 `aborted`）。Workers Logs 里另有一份运行日志（`scope=agent`），那是诊断用的，不是审计记录 |
 
@@ -425,7 +425,7 @@ CMD ["sleep", "infinity"]
 | 资源      | 上限                                                                             | 处理                                          |
 | --------- | -------------------------------------------------------------------------------- | --------------------------------------------- |
 | DO SQLite | 单库 10GB 量级                                                                   | 转录按会话软上限（如 5k entries）+ compaction |
-| SSE 连接  | 2/用户                                                                           | 超额 429                                      |
+| SSE 连接  | 打开最小间隔 1 秒/用户                                                           | 超额 429                                      |
 | 容器      | 1/用户；空闲回收用 `setInactivityTimeout(10*60*1000)` 显式设置（不依赖平台默认） | 冷启动提示                                    |
 | 模型      | 每轮 `max_tokens` 4096；每 run 最多 12 轮                                        | 超出 `abort` 并告知                           |
 | 输入      | prompt ≤ 32KB                                                                    | 413                                           |
@@ -465,7 +465,7 @@ wrangler.jsonc
 | 7   | 多会话                      | 同一 DO 内 3 个会话并发，事件不串                                                                                                                                                                                                                                  |
 | 8   | fork                        | 从会话 A 分叉，B 能看到 A 的历史且互不影响                                                                                                                                                                                                                         |
 | 9   | 鉴权                        | 无 cookie / 无效 cookie / 他人 sid 分别 401/401/404（Bearer 用例 M3 再补）                                                                                                                                                                                         |
-| 10  | 限额                        | 第 3 条 SSE 得 429；33KB prompt 得 413                                                                                                                                                                                                                             |
+| 10  | 限额                        | 1 秒内第 2 条 SSE 得 429；33KB prompt 得 413                                                                                                                                                                                                                       |
 | 11  | 容器回收后的行为            | 回收后再调用能冷启动成功；未开备份时文件按预期缺失（验法：等平台 inactivity 超时后重调）                                                                                                                                                                           |
 | 12  | 容器冷启动耗时              | ✅ **已实测**：首次 6.8s（含镜像构建）、缓存后重启 0.41s、温 0.09s（验法：`examples/minimal` + 本地 Docker）                                                                                                                                                       |
 | 13  | inactivity timeout          | ✅ **配置已确认**：`setInactivityTimeout(ms)` 每 DO 实例自设、不继承，start 后设 + 构造函数 running 分支补设；官方示例取值 10min / 30min 都有；**平台默认值源码里没有**，仍需部署确认                                                                              |

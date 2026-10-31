@@ -19,9 +19,11 @@ workflows run right after writing the config:
 | ------------------ | --------------------- |
 | `version_metadata` | `CF_VERSION_METADATA` |
 | `browser`          | `BROWSER`             |
+| `worker_loaders`   | `LOADER`              |
 
-The secret keeps what is genuinely environment-specific: Worker name, D1 ids, routes,
-service bindings, vars. To add another static binding, add it to `REQUIRED` in that script
+The same list also applies `ai`, `r2_buckets`, `services` (`SELF`), `durable_objects`,
+`migrations` and `containers`. The secret keeps what is genuinely environment-specific:
+D1 ids, routes, vars. To add another static binding, add it to `REQUIRED` in that script
 rather than to the secret. Test it locally with:
 
 ```bash
@@ -331,8 +333,8 @@ creates its 9 `pi_*` tables inside each Durable Object's SQLite on first use.
 
 ## 1b. First-run settings (D1, not env)
 
-Three values live in the `config` table, so a fresh deployment starts with the agent
-free and unusable-for-new-users until they are set. Apply once:
+Three values live in the `config` table, so a fresh deployment answers 402 on the
+first prompt until they are set. Apply once:
 
 ```bash
 npx wrangler d1 execute pi-durable-db --remote --config wrangler.jsonc --command "
@@ -450,8 +452,10 @@ browser from calling the endpoint and paying nothing.
 
 - **Rate**: `agent_credits_per_1k_tokens` in the config table (default 1). A 1,511-token
   run costs 2 credits; a 1,000-token run costs 1.
-- **Idempotent**: the watermark is the conversation's total token count, so a
-  reconnect or a replayed `run_end` finds a zero delta.
+- **Idempotent**: the ledger's unique `transaction_no` is keyed by user, session and
+  `operationId`, so a retried POST debits once. The watermark — the conversation's total
+  token count at the last settlement — is the other guard: a replayed `run_end` finds a
+  zero delta.
 - **Fork and reset rebase the watermark**: a fork starts with the parent's entries, so its
   watermark is seeded at the tokens it inherited — the first settlement bills only the
   fork's own turns, never the copied history. `reset` truncates the transcript, so it
@@ -463,6 +467,10 @@ browser from calling the endpoint and paying nothing.
   intent write, startup re-prices that operation from the transcript and leaves the intent
   for the drainer's alarm to post. The marker is deleted as soon as the intent exists, so a
   crash cannot schedule the same range twice.
+- **Retries**: a POST that fails with transport, a 5xx, 408 or 429 is retried by the
+  object's alarm on a 1 min → 1 h backoff and surrendered after 24 h
+  (`agent_settle_surrendered`). Any other refusal is terminal: it is dropped on the first
+  attempt and logged as `agent_settle_refused`.
 - **No spectator needed**: settlement is driven by `submit()` awaiting the operation,
   not by someone watching the stream — an API client or a closed tab still pays.
 - **Shortfall**: a run whose balance cannot cover the remainder is charged what is
@@ -491,6 +499,28 @@ and JSON; this is for pages whose content only exists after the app runs.
   169.254/16, 172.16/12) rather than letting the model probe the network it runs on.
 - Local `wrangler dev` cannot reach the binding; the tool reports that plainly
   instead of failing obscurely.
+
+## 3d. The `exec` runtime is a skeleton
+
+`worker_loaders` (`LOADER`) is applied by `scripts/ensure-config.mjs`, and
+`src/core/agent-runtime/exec-worker.ts` is the phase-② skeleton for running model-written
+code in a Dynamic Worker of its own: one loaded worker per conversation
+(`tokenaissance-exec-v1:<conversationId>`), a fresh `env` holding only the `CTX` stub, and
+`cpuMs` capped at 10 s.
+
+- **No `exec` tool is registered.** The skeleton is inert: nothing calls
+  `openExecWorker`, and the loaded worker answers `503` / `unavailable`. Registering it
+  waits for phase ③, which decides the subagent depth policy and whose workspace a run
+  owns.
+- **`globalOutbound`** is the loaded worker's only network. It comes from `EGRESS`
+  (`env.EGRESS ?? null`), which no config in this repo binds: unset means **no outbound
+  at all**, not the runtime's unfiltered default. Binding a Fetcher to `EGRESS` is what
+  would give the loaded worker an internet.
+- **The egress policy is shared with `fetch_url`.** `assertEgressUrl` in
+  `src/core/agent-runtime/egress.ts` is the one check for both: http(s) only, no
+  credentials in the URL, and private/loopback/link-local hosts refused (IPv4 and IPv6,
+  including numeric short forms such as `127.1` and `2130706433`). It tests the literal
+  host, not DNS — a public name that resolves to a private address is not caught here.
 
 ## 4. First boot of the container
 
@@ -590,6 +620,13 @@ delete marks the conversation archived: it leaves the list and cannot be resumed
 while **its transcript stays in the Durable Object's SQLite**. The confirm dialog
 says so, and `docs/UPSTREAM.md` records the ask that would replace this with a real
 delete.
+
+Removal is three states, not a boolean: `live → deleting → gone`. `remove()` writes the
+tombstone (`deleted:<id>`) and a `purge-pending:<id>` intent in one storage write, retries
+that intent on the object's next start, and clears it only when the R2 delete and the
+container dispose both succeeded. Reads (`messages`, `pending`, `events`) refuse a
+tombstone, and a submit answers **410** with `reason: "archived"`. Step order and what
+stays behind are in `docs/DATA_RETENTION.md`.
 
 Do not describe this as "deleting the user's data" in product copy until that
 upstream API exists (or a schema-versioned cascade is written and tested).
