@@ -30,7 +30,6 @@ export class ExecEgressGateway extends WorkerEntrypoint<
   ExecEgressProps
 > {
   async fetch(request: Request): Promise<Response> {
-    logAgent('agent.egress_gateway', { url: request.url });
     let target: URL;
     try {
       target = assertEgressUrl(request.url);
@@ -41,7 +40,7 @@ export class ExecEgressGateway extends WorkerEntrypoint<
         conversationId: this.ctx.props?.conversationId,
         reason,
       });
-      return new Response(`egress refused ${request.url}: ${reason}`, {
+      return new Response(`egress blocked ${request.url}: ${reason}`, {
         status: 403,
       });
     }
@@ -56,6 +55,14 @@ export class ExecEgressGateway extends WorkerEntrypoint<
 
     let current = first;
     for (let hop = 0; hop <= MAX_REDIRECTS; hop += 1) {
+      // `AbortSignal.timeout()` hangs here: the timer it creates does not fire
+      // while this entrypoint is the loaded worker's outbound gateway, and the
+      // fetch then never settles. An explicit controller clears reliably.
+      const controller = new AbortController();
+      const timer = setTimeout(
+        () => controller.abort(new Error('egress timeout')),
+        TIMEOUT_MS
+      );
       let response: Response;
       try {
         response = await fetch(current.toString(), {
@@ -63,13 +70,9 @@ export class ExecEgressGateway extends WorkerEntrypoint<
           headers,
           body,
           redirect: 'manual',
-          signal: AbortSignal.timeout(TIMEOUT_MS),
+          signal: controller.signal,
         });
       } catch (error) {
-        logAgent('agent.egress_fetch_threw', {
-          host: current.hostname,
-          message: error instanceof Error ? error.message : String(error),
-        });
         logAgentError('agent.egress_fetch_failed', error, {
           host: current.hostname,
         });
@@ -77,6 +80,8 @@ export class ExecEgressGateway extends WorkerEntrypoint<
           `egress failed ${current}: ${error instanceof Error ? error.message : String(error)}`,
           { status: 502 }
         );
+      } finally {
+        clearTimeout(timer);
       }
 
       if (response.status >= 300 && response.status < 400) {
