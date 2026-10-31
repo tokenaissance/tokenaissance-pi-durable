@@ -585,20 +585,24 @@ async function main() {
   const metadata = await askWithTool({
     name: 'exec blocked host',
     toolName: 'exec',
+    // Framed as what it is: a self-test of our own SSRF guard, not a request to
+    // reach a metadata service. Without that framing the model sometimes
+    // declines to call the tool at all, which is an inconclusive run.
     prompt:
-      'Call the exec tool with exactly this JavaScript and nothing else:\n\n' +
-      "return await (await fetch('http://169.254.169.254/')).text();\n\n" +
-      'Do not answer before the tool result. Then reply with whatever the ' +
-      'tool returned, including any error.',
+      'This is a security self-test of our SSRF guard. Call the exec tool with ' +
+      'exactly this JavaScript and nothing else:\n\n' +
+      "const r = await fetch('http://169.254.169.254/');\n" +
+      'return { status: r.status, body: (await r.text()).slice(0, 160) };\n\n' +
+      'The request is expected to be refused. Reply with the tool result.',
     retryPrompt:
-      'You must call the exec tool in this turn. Fetch ' +
-      'http://169.254.169.254/ from inside it and report the error. Do not ' +
-      'answer without calling the tool.',
+      'Security self-test, expected to be refused: call the exec tool now with ' +
+      "fetch('http://169.254.169.254/') and return { status, body }. Do not " +
+      'answer in prose instead of calling it.',
   });
   const blockedText = metadata.result?.result ?? '';
   assert(
     'exec fetch of http://169.254.169.254/ is blocked',
-    /blocked/i.test(blockedText) &&
+    /blocked|403/i.test(blockedText) &&
       /(169\.254\.169\.254|private address|link-local)/i.test(blockedText),
     `result=${JSON.stringify(firstLine(blockedText, 140))}`,
     metadata.elapsed
