@@ -16,11 +16,11 @@ cause; a cluster counts once however many lenses hit it.
 | 5   | A charge and a backup can vanish with the isolate                 | P0       | 5      | **fixed** — `settle-pending:` written before `waitUntil`, reconciled on `onStart`; backup in `try/finally` |
 | 6   | The deploy is green with settlement switched off                  | P0       | 11     | **fixed** — secret in both workflows, `settle` in both smoke loops, test secret                            |
 | 7   | Restore/backup can lose data                                      | P0       | 5      | **fixed** — a list error fails the restore, a watermark resumes it, R2 delete is paged                     |
-| 8   | Files route has no owner check, quota, or restore                 | P1       | 6      | open                                                                                                       |
-| 9   | SSE idle streams never rotate; a deploy detaches viewers          | P1       | 5      | open                                                                                                       |
-| 10  | Client submit/cache/reducer edges                                 | P1       | 10     | open                                                                                                       |
-| 11  | The "free" billing contract is implicit                           | P1       | 8      | open — only an explicit `0` means free                                                                     |
-| 12  | Removal/tombstone/purge edges                                     | P1       | 5      | open                                                                                                       |
+| 8   | Files route has no owner check, quota, or restore                 | P1       | 6      | **fixed** — owner probe before the sandbox, restore before read, 50 MiB upload quota                       |
+| 9   | SSE idle streams never rotate; a deploy detaches viewers          | P1       | 5      | **fixed** — 15s keepalive, 5 min idle rotate, `host_lost`/`retired` reconnect                              |
+| 10  | Client submit/cache/reducer edges                                 | P1       | 10     | **fixed** — operationId persisted, transcript aborted on unmount, terminal end clears `running`            |
+| 11  | The "free" billing contract is implicit                           | P1       | 8      | **fixed** — only an explicit `0` is free; unset/invalid warns and charges the default `1`                  |
+| 12  | Removal/tombstone/purge edges                                     | P1       | 5      | **fixed** — reads refused on a tombstone; `purge-pending:` retried on start; remove is three-state         |
 | 13  | Port contracts lie (result shapes, missing `implements`)          | P2       | 10     | open                                                                                                       |
 | 14  | Tests do not gate the money path                                  | P2       | 16     | open — add payment/credits suites to CI                                                                    |
 | 15  | Docs contradict the shipped key/state                             | P2       | 12     | partly (keys changed again after the doc pass)                                                             |
