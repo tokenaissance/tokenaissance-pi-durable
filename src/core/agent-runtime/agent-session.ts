@@ -67,6 +67,17 @@ import { isWorkspaceFull, WorkspaceFullError } from './workspace-backup';
 interface SettlePending {
   sessionId: string;
   reserved: number;
+  /** True when the prompt was free by configuration; recovery must keep it. */
+  freeRun: boolean;
+}
+
+/**
+ * A teardown `remove` still owes: its tombstone is written, but the R2 prefix or
+ * the container may remain. Like `SettlePending`, it is durable before the work
+ * that can be lost, so startup can finish what the request path could not.
+ */
+interface PurgePending {
+  sessionId: string;
 }
 
 export class AgentSession extends DurableObject<Env> {
@@ -233,6 +244,15 @@ export class AgentSession extends DurableObject<Env> {
   }
 
   /**
+   * The name a conversation is addressed by outside this object: its Sandbox
+   * object and its R2 prefix. Derived from this object's own user, so a request
+   * cannot choose which user's namespace it lands in.
+   */
+  private workspaceName(sessionId: string): string {
+    return sandboxName(this.userId, sessionId);
+  }
+
+  /**
    * Remove a conversation from the list.
    *
    * pi-durable exposes no delete: `PiSessions` has get/create/fork/list, and a
@@ -243,26 +263,31 @@ export class AgentSession extends DurableObject<Env> {
    *
    * That retention is a real limitation, not a detail: it is written down in
    * docs/DEPLOY_AGENT.md so nobody promises a user their data is gone.
-   */
-  /**
-   * Remove a conversation, unless it is mid-run.
+   *
+   * Removal is three states, not a Boolean: `live → deleting → gone`.
+   * `deleted:<id>` is the tombstone and exists in both non-live states;
+   * `purge-pending:<id>` records a teardown still owed. Reads refuse both, so a
+   * viewer cannot keep a stream on a tombstone, and a second `remove` can see
+   * "being removed" instead of assuming "present".
    *
    * `false` means "busy": removing it would dispose the container under the running
    * task, so the caller is told to stop it first instead of silently killing work.
+   * An archived conversation returns `true` without a second teardown; if the first
+   * attempt left the teardown pending, this call finishes it.
    */
-  /**
-   * The name a conversation is addressed by outside this object: its Sandbox
-   * object and its R2 prefix. Derived from this object's own user, so a request
-   * cannot choose which user's namespace it lands in.
-   */
-  private workspaceName(sessionId: string): string {
-    return sandboxName(this.userId, sessionId);
-  }
-
   async remove(sessionId: string): Promise<boolean> {
     // Serialized with `submit`: a restore must not interleave with the teardown
     // that deletes the very backup it is reading.
     return this.withConversation(sessionId, async () => {
+      if (await this.isArchived(sessionId)) {
+        // `deleting`: the first attempt failed after the conversation was hidden.
+        // Finishing that teardown is idempotent; a `gone` conversation is untouched.
+        if (await this.isPurgePending(sessionId)) {
+          await this.purgeConversation(sessionId);
+        }
+        return true;
+      }
+
       // The decision is a pure function so it can be tested without a Durable Object.
       if (
         removalRefusal(await this.harness.sessions.list(), sessionId) === 'busy'
@@ -270,24 +295,17 @@ export class AgentSession extends DurableObject<Env> {
         return false;
       }
 
-      const sandbox = this.sandboxFor(sessionId);
-      await performRemoval(
-        sessionId,
-        {
-          markDeleted: () =>
-            this.ctx.storage.put(`deleted:${sessionId}`, Date.now()),
-          removeBackup: () =>
-            sandbox.removeBackup(this.workspaceName(sessionId)),
-          dispose: () => sandbox.dispose(),
-        },
-        (event, data) => logAgent(event, data)
-      );
+      // live → deleting. Tombstone and intent land in one atomic write: a crash
+      // between hiding the conversation and recording the teardown used to leave
+      // files in R2 that nothing would ever remove.
+      await this.putPendingPurge(sessionId);
+      await this.purgeConversation(sessionId);
       return true;
     });
   }
 
   /**
-   * Whether `remove` has archived this conversation.
+   * Whether `remove` has archived this conversation — `deleting` or `gone`.
    *
    * The marker is written first, so it is the authoritative answer even when the
    * backup or the container teardown failed.
@@ -296,6 +314,121 @@ export class AgentSession extends DurableObject<Env> {
     return (
       (await this.ctx.storage.get<number>(`deleted:${sessionId}`)) !== undefined
     );
+  }
+
+  /** Whether this archived conversation's teardown is still owed. */
+  private async isPurgePending(sessionId: string): Promise<boolean> {
+    return (
+      (await this.ctx.storage.get<PurgePending>(
+        `purge-pending:${sessionId}`
+      )) !== undefined
+    );
+  }
+
+  /**
+   * live → deleting, durably.
+   *
+   * The tombstone and the purge intent are one write, so an eviction (or a failed
+   * step) can never leave a conversation hidden with nothing recording that its
+   * files are still owed. A retry writes the same record again.
+   */
+  private async putPendingPurge(sessionId: string): Promise<void> {
+    await (
+      this.ctx.storage as unknown as {
+        put(entries: Record<string, number | PurgePending>): Promise<void>;
+      }
+    ).put({
+      [`deleted:${sessionId}`]: Date.now(),
+      [`purge-pending:${sessionId}`]: { sessionId } satisfies PurgePending,
+    });
+  }
+
+  /**
+   * The teardown half of a removal: delete the R2 prefix, then stop the
+   * container.
+   *
+   * Both steps are safe to repeat, which is what makes a startup retry possible.
+   * The intent is cleared — `deleting → gone` — only when both succeeded. A
+   * failure is logged by `performRemoval` and leaves the intent and the tombstone
+   * in place for the next attempt; it never resurrects the conversation.
+   */
+  private async purgeConversation(sessionId: string): Promise<boolean> {
+    const sandbox = this.sandboxFor(sessionId);
+    let complete = true;
+    await performRemoval(
+      sessionId,
+      {
+        markDeleted: () => this.putPendingPurge(sessionId),
+        removeBackup: async () => {
+          try {
+            await sandbox.removeBackup(this.workspaceName(sessionId));
+          } catch (error) {
+            complete = false;
+            throw error;
+          }
+        },
+        dispose: async () => {
+          try {
+            await sandbox.dispose();
+          } catch (error) {
+            complete = false;
+            throw error;
+          }
+        },
+      },
+      (event, data) => logAgent(event, data)
+    );
+    if (complete) {
+      await this.ctx.storage.delete(`purge-pending:${sessionId}`);
+    }
+    return complete;
+  }
+
+  /**
+   * Finish removals whose teardown stopped before both steps were done.
+   *
+   * `remove` writes the intent with the tombstone before it touches R2 or the
+   * container, so a crash or a failed step leaves it on disk. Lifecycle calls
+   * this under `blockConcurrencyWhile` on every activation; a failure is logged
+   * and changes nothing, so the tombstone and the intent survive to the next
+   * start. Clearing the intent is the `gone` transition.
+   */
+  async onStart(): Promise<void> {
+    let pending: Map<string, PurgePending>;
+    try {
+      pending = await this.ctx.storage.list<PurgePending>({
+        prefix: 'purge-pending:',
+      });
+    } catch (error) {
+      logAgent('session.purge_retry_failed', {
+        reason: error instanceof Error ? error.message : String(error),
+      });
+      return;
+    }
+    for (const key of pending.keys()) {
+      const sessionId = key.slice('purge-pending:'.length);
+      await this.withConversation(sessionId, () =>
+        this.purgeConversation(sessionId)
+      ).catch((error: unknown) => {
+        logAgent('session.purge_retry_failed', {
+          sessionId,
+          reason: error instanceof Error ? error.message : String(error),
+        });
+      });
+    }
+  }
+
+  /**
+   * Refuse to serve a conversation that is being removed or is already gone.
+   *
+   * Both states carry the tombstone; `purge-pending:` only says whether a teardown
+   * is still owed. Serving either is the bug: a viewer would hold a stream on a
+   * tombstone, and a read would answer from data a purge is deleting.
+   */
+  private async assertLive(sessionId: string): Promise<void> {
+    if (await this.isArchived(sessionId)) {
+      throw new ArchivedConversationError(sessionId);
+    }
   }
 
   /**
@@ -492,15 +625,16 @@ export class AgentSession extends DurableObject<Env> {
     operationId: string;
     whenBusy?: 'followUp' | 'steer';
     reserved?: number;
+    /** The prompt was free by configuration; settlement must never charge it. */
+    freeRun?: boolean;
   }): Promise<{ accepted: boolean; operationId: string }> {
     return this.withConversation(input.sessionId, async () => {
       // `remove` archives a conversation; a prompt that arrives afterwards must
       // not restore its workspace or start a run against deleted data. The read
       // happens inside the chain, so `remove` cannot mark it in between this
-      // check and the restore below.
-      if (await this.isArchived(input.sessionId)) {
-        throw new ArchivedConversationError(input.sessionId);
-      }
+      // check and the restore below. This also guards the workspace quota check
+      // further down: it never runs for a conversation that is being removed.
+      await this.assertLive(input.sessionId);
 
       // The container's disk does not survive a sleep, so the previous run's files are
       // copied back before this one starts. It is a no-op when the workspace still has
@@ -515,9 +649,7 @@ export class AgentSession extends DurableObject<Env> {
         });
       // Re-read after the restore: the answer that matters is the one on disk
       // now, not the one this call saw before doing I/O.
-      if (await this.isArchived(input.sessionId)) {
-        throw new ArchivedConversationError(input.sessionId);
-      }
+      await this.assertLive(input.sessionId);
 
       // A workspace that has filled the disk cannot run anything useful, and the failure would
       // surface as a random command error. Refuse the prompt with the number instead.
@@ -539,6 +671,7 @@ export class AgentSession extends DurableObject<Env> {
         whenBusy: input.whenBusy,
       });
       const reserved = Math.max(0, input.reserved ?? 0);
+      const freeRun = input.freeRun === true;
       // Durable *before* the settlement is left to `waitUntil`: an eviction between
       // `run_end` and the intent write used to take the charge with the isolate.
       // `settleIfOwed` deletes this once the intent exists; startup recovery prices
@@ -546,6 +679,7 @@ export class AgentSession extends DurableObject<Env> {
       await this.ctx.storage.put(`settle-pending:${receipt.operationId}`, {
         sessionId: input.sessionId,
         reserved,
+        freeRun,
       } satisfies SettlePending);
       // Settle when *this run* ends, not when a spectator happens to be watching:
       // the earlier hook lived in `watch()`, so a prompt submitted through the API
@@ -553,7 +687,9 @@ export class AgentSession extends DurableObject<Env> {
       (
         this.ctx as unknown as { waitUntil(p: Promise<unknown>): void }
       ).waitUntil(
-        this.settleWhenDone(input.sessionId, receipt.operationId, reserved)
+        this.settleWhenDone(input.sessionId, receipt.operationId, reserved, {
+          freeRun,
+        })
       );
       return { accepted: receipt.accepted, operationId: receipt.operationId };
     });
@@ -587,11 +723,15 @@ export class AgentSession extends DurableObject<Env> {
   }
 
   async messages(sessionId: string): Promise<TranscriptEntry[]> {
+    // A removed conversation must answer the domain error, not a transcript: a
+    // read that races `remove` would otherwise resurrect data mid-purge.
+    await this.assertLive(sessionId);
     const entries = await this.harness.messages({ session: sessionId });
     return entries.map(toTranscriptEntry);
   }
 
   async pending(sessionId: string): Promise<{ operationId: string }[]> {
+    await this.assertLive(sessionId);
     const pending = await this.harness.pending({ session: sessionId });
     return pending.map((item) => ({ operationId: item.operationId }));
   }
@@ -643,12 +783,16 @@ export class AgentSession extends DurableObject<Env> {
    * `blockConcurrencyWhile`, so there is nothing to wait for, no immediate POST,
    * and no container left to back up. The intent it writes is picked up by the
    * drainer's own startup pass.
+   *
+   * `freeRun` is the prompt's own price decision, not a config read at settle
+   * time: a free prompt's intent keeps the flag so a late or replayed
+   * settlement agrees with the charge (nothing) at any token count.
    */
   private async settleWhenDone(
     sessionId: string,
     operationId: string,
     reserved: number,
-    options: { recovering?: boolean } = {}
+    options: { recovering?: boolean; freeRun?: boolean } = {}
   ): Promise<void> {
     if (!options.recovering) {
       try {
@@ -734,7 +878,7 @@ export class AgentSession extends DurableObject<Env> {
     sessionId: string,
     operationId: string,
     reserved: number,
-    options: { recovering?: boolean }
+    options: { recovering?: boolean; freeRun?: boolean }
   ): Promise<void> {
     const records = await this.harness.messages({ session: sessionId });
     const total = usageOfEntries(records.map(toTranscriptEntry)).totalTokens;
@@ -759,6 +903,7 @@ export class AgentSession extends DurableObject<Env> {
       tokens: delta,
       watermark: total,
       reserved: Math.max(0, reserved),
+      freeRun: options.freeRun === true,
     };
     // One write: the intent and the watermark advance together, so a crash
     // leaves the charge pending — never missing, and never scheduled twice.
@@ -823,6 +968,9 @@ export class AgentSession extends DurableObject<Env> {
         marker.reserved,
         {
           recovering: true,
+          // A marker written before `freeRun` existed has no flag; absent means
+          // paid, which is the safe direction.
+          freeRun: marker.freeRun === true,
         }
       );
     }
@@ -854,6 +1002,9 @@ export class AgentSession extends DurableObject<Env> {
   }
 
   async watch(sessionId: string): Promise<ReadableStream<Uint8Array>> {
+    // Refuse at the door: a viewer reconnecting after `remove` must not get a
+    // snapshot of the tombstone, and a teardown must not race a new listener.
+    await this.assertLive(sessionId);
     const events = await this.harness.session(sessionId).events();
     const encoder = new TextEncoder();
     let closed = false;

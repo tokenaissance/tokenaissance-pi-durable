@@ -242,6 +242,44 @@ describe('durable settlement intent', () => {
     expect(result.posts).toBe(0);
   });
 
+  it('keeps a free run free when its pending marker is recovered', async () => {
+    const stub = env.SESSION.get(
+      env.SESSION.idFromName('user-settle-recover-free')
+    );
+
+    const result = await runInDurableObject(stub, async (instance, state) => {
+      const seam = seams(instance);
+      // A free prompt (an explicitly configured `0`) died before its intent
+      // write. The marker carries the price decision, so the recovered intent
+      // must carry it too — otherwise 900 tokens are billed for a free run.
+      await state.storage.put('settle-pending:op-lost-free', {
+        sessionId: 'conv-lost-free',
+        reserved: 0,
+        freeRun: true,
+      });
+      await state.storage.put('settled:conv-lost-free', 0);
+      seam.harness.messages = async () => [assistantEntry('free answer', 900)];
+      seam.harness.pending = async () => [];
+      seam.sandboxFor = () => quietSandbox();
+      seam.settlePort = countingPort().port;
+
+      await seam.settleDrainer.onStart();
+
+      return {
+        intent: await state.storage.get<SettleIntent>(
+          'settle-intent:op-lost-free'
+        ),
+        marker: await state.storage.get('settle-pending:op-lost-free'),
+      };
+    });
+
+    expect(result.intent?.tokens).toBe(900);
+    // The flag survives the marker → intent path, which is what makes
+    // `planSettlement({ freeRun: true })` return a zero charge later.
+    expect(result.intent?.freeRun).toBe(true);
+    expect(result.marker).toBeUndefined();
+  });
+
   it('still re-checks removeBackup when syncUp throws', async () => {
     const stub = env.SESSION.get(env.SESSION.idFromName('user-settle-backup'));
 

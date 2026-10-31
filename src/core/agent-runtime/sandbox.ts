@@ -917,7 +917,10 @@ export class Sandbox extends DurableObject<SandboxEnv> {
   }
 
   async dispose(): Promise<void> {
-    await this.destroy().catch(() => {});
+    // A container that refuses to die must surface: the caller keeps a purge
+    // intent while this throws, and retries. Swallowing it here would clear the
+    // tombstone's backing storage and leave a live container nobody can address.
+    await this.destroy();
     // `cloudflare:workers` narrows `DurableObjectStorage` and omits `deleteAll`,
     // which the runtime does provide (workers-types: DurableObjectStorage.deleteAll).
     await (

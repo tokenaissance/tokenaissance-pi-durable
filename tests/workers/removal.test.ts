@@ -9,6 +9,36 @@
 import { env, runInDurableObject } from 'cloudflare:test';
 import { describe, expect, it } from 'vitest';
 
+/** The sandbox surface a removal reaches, without a container. */
+interface SandboxFake {
+  removeBackup(name: string): Promise<void>;
+  dispose(): Promise<void>;
+}
+
+/**
+ * The parts a worker test drives directly.
+ *
+ * `sandboxFor` and `onStart` are not on the public gateway: production reaches
+ * them through `remove` and the Lifecycle's startup pass. Casting is the price
+ * of pinning the failure behaviour without a container.
+ */
+interface RemovalSeams {
+  sandboxFor(sessionId: string): SandboxFake;
+  onStart(): Promise<void>;
+}
+
+/** An outcome that must be a refusal, without serving a stream or a transcript. */
+async function refusal(work: Promise<unknown>): Promise<string> {
+  try {
+    const value = await work;
+    // A served stream would leave the host listener open; close it before failing.
+    if (value instanceof ReadableStream) await value.cancel();
+    return 'served';
+  } catch (error) {
+    return error instanceof Error ? error.name : String(error);
+  }
+}
+
 describe('removing a conversation', () => {
   it('marks it deleted and deletes its R2 prefix, even when dispose fails', async () => {
     const userId = 'user-removal-1';
@@ -47,5 +77,133 @@ describe('removing a conversation', () => {
     });
 
     expect(await env.BACKUPS.get(`${other}manifest.json`)).not.toBeNull();
+  });
+
+  it('refuses to read a transcript or open a stream for an archived conversation', async () => {
+    const userId = 'user-removal-4';
+    const stub = env.SESSION.get(env.SESSION.idFromName(userId));
+
+    const reads = await runInDurableObject(stub, async (instance) => {
+      // A real conversation: an id pi never opened fails for an unrelated reason,
+      // and the regression is that pi still serves the transcript of a removed one.
+      const created = await instance.create();
+      await instance.remove(created.id);
+      return {
+        messages: await refusal(instance.messages(created.id)),
+        // A viewer reconnecting after a removal must not get a snapshot of the
+        // transcript it just deleted; the stream is refused at the door.
+        watch: await refusal(instance.watch(created.id)),
+        pending: await refusal(instance.pending(created.id)),
+      };
+    });
+
+    expect(reads).toEqual({
+      messages: 'ArchivedConversationError',
+      watch: 'ArchivedConversationError',
+      pending: 'ArchivedConversationError',
+    });
+  });
+
+  it('keeps a failed purge pending, then retries it on the next start', async () => {
+    const userId = 'user-removal-5';
+    const sessionId = 'conversation-retry';
+    const prefix = `workspaces/${userId}:${sessionId}/`;
+    // The file the failed R2 delete was supposed to remove.
+    await env.BACKUPS.put(`${prefix}notes.txt`, 'must not survive');
+
+    const stub = env.SESSION.get(env.SESSION.idFromName(userId));
+    const outcome = await runInDurableObject(stub, async (instance, state) => {
+      const seams = instance as unknown as RemovalSeams;
+      const real = seams.sandboxFor;
+      let attempts = 0;
+      seams.sandboxFor = (id) => {
+        const sandbox = real(id);
+        return {
+          removeBackup: async (name) => {
+            attempts += 1;
+            // The first teardown loses R2. The intent must survive that.
+            if (attempts === 1) throw new Error('r2 down');
+            await sandbox.removeBackup(name);
+          },
+          dispose: () => sandbox.dispose(),
+        };
+      };
+
+      const removed = await instance.remove(sessionId);
+      const deleting = {
+        pending: await state.storage.get(`purge-pending:${sessionId}`),
+        tombstone: await state.storage.get<number>(`deleted:${sessionId}`),
+        file: await env.BACKUPS.get(`${prefix}notes.txt`),
+        read: await refusal(instance.messages(sessionId)),
+      };
+
+      // The next activation of the object runs `onStart`, which finds the
+      // intent still on disk and finishes the teardown. This attempt reaches
+      // R2 through the same seam and succeeds.
+      await instance.onStart();
+      const gone = {
+        pending: await state.storage.get(`purge-pending:${sessionId}`),
+        tombstone: await state.storage.get<number>(`deleted:${sessionId}`),
+        file: await env.BACKUPS.get(`${prefix}notes.txt`),
+      };
+      return { removed, deleting, gone, attempts };
+    });
+
+    expect(outcome.removed).toBe(true);
+    // Deleting: off the list, but the failed purge is still owed and retried.
+    expect(outcome.attempts).toBe(2);
+    expect(outcome.deleting.pending).toBeDefined();
+    expect(typeof outcome.deleting.tombstone).toBe('number');
+    expect(outcome.deleting.file).not.toBeNull();
+    expect(outcome.deleting.read).toBe('ArchivedConversationError');
+    // Gone: both the prefix and the container are gone, so the intent is cleared.
+    expect(outcome.gone.pending).toBeUndefined();
+    expect(typeof outcome.gone.tombstone).toBe('number');
+    expect(outcome.gone.file).toBeNull();
+  });
+
+  it('is idempotent: a second remove does not tear down an archived conversation again', async () => {
+    const userId = 'user-removal-6';
+    const sessionId = 'conversation-twice';
+    const stub = env.SESSION.get(env.SESSION.idFromName(userId));
+
+    const result = await runInDurableObject(stub, async (instance, state) => {
+      const seams = instance as unknown as RemovalSeams;
+      const real = seams.sandboxFor;
+      let backups = 0;
+      let disposals = 0;
+      seams.sandboxFor = (id) => {
+        const sandbox = real(id);
+        return {
+          removeBackup: async (name) => {
+            backups += 1;
+            await sandbox.removeBackup(name);
+          },
+          dispose: async () => {
+            disposals += 1;
+            await sandbox.dispose();
+          },
+        };
+      };
+
+      const first = await instance.remove(sessionId);
+      const second = await instance.remove(sessionId);
+      return {
+        first,
+        second,
+        backups,
+        disposals,
+        pending: await state.storage.get(`purge-pending:${sessionId}`),
+        tombstone: await state.storage.get<number>(`deleted:${sessionId}`),
+      };
+    });
+
+    expect(result.first).toBe(true);
+    expect(result.second).toBe(true);
+    // One teardown, not two: the second call only reports the archived state.
+    expect(result.backups).toBe(1);
+    expect(result.disposals).toBe(1);
+    expect(result.pending).toBeUndefined();
+    expect(typeof result.tombstone).toBe('number');
   });
 });
