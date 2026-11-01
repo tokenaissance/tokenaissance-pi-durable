@@ -260,11 +260,54 @@ const routedFs = new Proxy(Object.create(null) as LazyWorkspaceClient['fs'], {
   },
 });
 
+/**
+ * The one backend the workspace host, described the way `createExecTool` reads
+ * it: `callable` means the module source is the program (JavaScript), not a
+ * shell command line.
+ */
+const EXEC_BACKENDS = [
+  {
+    id: EXEC_BACKEND_ID,
+    callable: true,
+    description: 'Runs JavaScript module source against this workspace.',
+  },
+];
+
+/**
+ * The runtime the `exec` tool holds (phase 2).
+ *
+ * Same routing idea as the filesystem: the tool set is one object for the life
+ * of the session, so a call made in conversation A must run in A's workspace
+ * runtime, not in whichever conversation installed the extension.
+ */
+const routedRuntime = new Proxy(
+  Object.create(null) as LazyWorkspaceClient['runtime'],
+  {
+    get(_target, property) {
+      if (property === 'then') return undefined;
+      if (typeof property !== 'string') return undefined;
+      // `createExecTool` reads the backend list while it builds the declaration,
+      // before any call exists to route. The list is static, so answer it here.
+      if (property === 'backends') return () => EXEC_BACKENDS;
+      return (...args: unknown[]) => {
+        const runtime = runningCall().client.runtime as unknown as Record<
+          string,
+          (...inner: unknown[]) => unknown
+        >;
+        const method = runtime[property];
+        if (typeof method !== 'function') return undefined;
+        return method.apply(runtime, args);
+      };
+    },
+  }
+);
+
 const routedWorkspace = new Proxy(
-  { fs: routedFs },
+  { fs: routedFs, runtime: routedRuntime },
   {
     get(target, property) {
       if (property === 'fs') return routedFs;
+      if (property === 'runtime') return routedRuntime;
       return undefined;
     },
   }

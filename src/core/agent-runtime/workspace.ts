@@ -28,8 +28,14 @@ const WORKSPACE_ROOT = '/workspace';
 
 export { EXEC_BACKEND_ID } from './workspace-ids';
 
-/** The CPU budget one `exec` call gets; the platform kills the run at this. */
-const MAX_CPU_MS = 10_000;
+/**
+ * The CPU budget one `exec` call gets; the platform kills the run at this.
+ *
+ * Two seconds is what the hand-rolled exec had, and what the smoke proves: a
+ * `while (true)` dies in about that time while the session survives. Raising it
+ * would change the refusal latency an operator sees, not the capability.
+ */
+const MAX_CPU_MS = 2_000;
 
 /** Wall clock per `exec` call, matching the previous tool's ceiling. */
 const EXEC_TIMEOUT_MS = 30_000;

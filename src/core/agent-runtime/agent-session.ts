@@ -1375,6 +1375,10 @@ export class AgentSession extends DurableObject<Env> implements SessionGateway {
       // Before the run exists: pi snapshots the registry when it admits the
       // submission, so the tool has to be in place now or not at all.
       await this.setExecAllowed(input.exec === true);
+      // Both gates are known only now (`computer` was applied earlier in this
+      // method), and `exec` belongs to the workspace tool set when the workspace
+      // owns it. Rebuilding here makes the registration order irrelevant.
+      if (this.computerAllowed) this.applyComputerTools(true);
 
       // The baseline is taken before pi admits the prompt, so it covers exactly
       // the transcript that exists before this run. It must stay after
