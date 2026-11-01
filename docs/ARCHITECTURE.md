@@ -570,3 +570,30 @@ export const Route = createFileRoute('/api/agent/sessions/$id/prompt')({
 - `docs/DESIGN.md`：协议、状态机、容器、17 条验收、26 条验证账本；
 - 本文：分层、目录、Ports、TanStack 落位、鉴权、SSE 契约；
 - 冲突：**运行时事实以 DESIGN 为准，分层与落位以本文为准**。
+
+---
+
+## 15. 已关闭的架构决策（2026-11-01）
+
+图底部曾挂四张"待定"卡片。它们不再是待办：每一条都已判定，记录在此，卡片已从
+`架构演进` 场景移除。判定依据是 HEAD `2eaab91`。
+
+**① Workspace DO —— 不采用。**
+`@cloudflare/computer@0.8.0` 确实存在（`Workspace` + `createPiTools` 可用），曾在 0.4 的
+phase 1/2 实现并部署到 dev；但它的文件系统与 `exec` 后端依赖的 `ContainerBackend` /
+`push`/`pull` / `computerd` 在包 README 里全部标为 Experimental，而 0.3.0 的生产从未对任何
+账号开启 Computer。为了一个没有用户需求、且底座实验性的第二套文件真源，留着它只会让
+"文件在哪"有两个答案，因此整体回退（`2eaab91`），`ConversationWorkspace` 类由迁移 `v3`
+的 `deleted_classes` 删除。**文件真源仍是容器 + R2。**
+
+**② exec —— 已上线，白名单默认关是刻意设计，不是待办。**
+`exec` 跑在独立加载的 Dynamic Worker 里，`globalOutbound` 只指向 `ctx.exports.ExecEgressGateway`，
+2 s CPU 硬杀。默认关 + `agent_exec_allowlist` 空名单即拒绝，是因为它执行的是模型写的代码；
+开放给某个账号是运维动作（改 `config` 两行），不是代码里程碑。
+
+**③ subagent —— 已发布。**
+深度 1、并发 2、120 s、答案截断 8 000 字符；子会话复用父容器，结算按子树计。
+
+**④ 容器可选 —— 不做。**
+它是 ① 的下游：只有文件离开容器，容器才可能变成可选。① 已关闭，④ 随之关闭；
+`/workspace` 继续 `requireContainer()`，这与"每顶层会话一个 Sandbox、子会话复用父"的不变量一致。
