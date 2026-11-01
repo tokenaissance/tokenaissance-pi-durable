@@ -111,7 +111,13 @@ function stderrWithReason(stderr: string, message: string): string {
   return stderr ? `${stderr}\n${message}` : message;
 }
 
-/** A command that can still be stopped by its caller's id. */
+/**
+ * A command this object started and has not seen exit.
+ *
+ * One shape for both teardown (`killAll` walks the objects) and cancellation (a caller
+ * looks one up by id): the process is what SIGKILL reaches, and the controller is the
+ * signal the container was started with.
+ */
 interface RunningCommand {
   process: ExecProcess;
   controller: AbortController;
@@ -262,9 +268,10 @@ export class Sandbox extends DurableObject<SandboxEnv> implements SandboxRpc {
    *
    * One object is one conversation, so one set is enough: `killAll` needs them at
    * teardown. A single command is stopped through `killCommand`, by the id its caller
-   * chose.
+   * chose. The controller travels with the process because teardown has to abort it as
+   * well as signal the child: a command that never registered an id has no other route.
    */
-  private readonly running = new Set<ExecProcess>();
+  private readonly running = new Set<RunningCommand>();
 
   /**
    * Commands a caller can still stop, keyed by the id it supplied.
@@ -286,10 +293,10 @@ export class Sandbox extends DurableObject<SandboxEnv> implements SandboxRpc {
    */
   private readonly stopped = new Set<string>();
 
-  private track(process: ExecProcess): () => void {
-    this.running.add(process);
+  private track(command: RunningCommand): () => void {
+    this.running.add(command);
     return () => {
-      this.running.delete(process);
+      this.running.delete(command);
     };
   }
 
@@ -323,19 +330,19 @@ export class Sandbox extends DurableObject<SandboxEnv> implements SandboxRpc {
    * Register a command for `killCommand`, honouring a stop that arrived first.
    *
    * The returned release must run in the caller's `finally`, so an id is never left
-   * behind for a command that has exited.
+   * behind for a command that has exited. The same object that `track` holds is filed
+   * here, so teardown can drop the id of a command it just killed.
    */
   private registerCommand(
     commandId: string | undefined,
-    process: ExecProcess,
-    controller: AbortController
+    command: RunningCommand
   ): () => void {
     if (!commandId) return () => {};
-    this.commands.set(commandId, { process, controller });
+    this.commands.set(commandId, command);
     if (this.stopped.delete(commandId)) {
-      controller.abort('cancelled');
+      command.controller.abort('cancelled');
       try {
-        process.kill();
+        command.process.kill();
       } catch {
         // Already gone.
       }
@@ -350,23 +357,32 @@ export class Sandbox extends DurableObject<SandboxEnv> implements SandboxRpc {
    * Kill every command this conversation still has running; returns how many were
    * signalled.
    *
-   * Teardown only — `cleanup` and shutdown, never one request. Killing is best
-   * effort: a process that exited a moment ago is gone, not an error.
+   * Teardown only — `dispose` and `cleanup`, never one request. Each command is aborted
+   * first, then killed: the abort is the path `exec`/`execStream` unwind through and the
+   * signal the container was started with, and the kill covers a child that ignores it.
+   * Killing is best effort: a process that exited a moment ago is gone, not an error, and
+   * a kill that fails is logged rather than thrown — teardown must still reach
+   * `destroy()` and `deleteAll()`.
    */
   async killAll(): Promise<number> {
     let killed = 0;
-    for (const process of [...this.running]) {
+    for (const command of [...this.running]) {
+      command.controller.abort('cancelled');
       try {
-        process.kill();
+        command.process.kill();
         killed += 1;
-      } catch {
-        // Already gone.
+      } catch (error) {
+        // The child may have exited already, or the container may be unreachable. Either
+        // way the conversation is still being torn down; record it and carry on.
+        logAgentError('sandbox.kill_failed', error, {
+          pid: command.process.pid,
+        });
       }
     }
     // The ids go with the processes; a later `killCommand` must not abort a
     // controller for a command this teardown just killed.
     for (const [commandId, command] of this.commands) {
-      if (this.running.has(command.process)) this.commands.delete(commandId);
+      if (this.running.has(command)) this.commands.delete(commandId);
     }
     this.running.clear();
     return killed;
@@ -444,8 +460,9 @@ export class Sandbox extends DurableObject<SandboxEnv> implements SandboxRpc {
       signal: controller.signal,
     });
 
-    const untrack = this.track(process);
-    const release = this.registerCommand(opts.commandId, process, controller);
+    const command: RunningCommand = { process, controller };
+    const untrack = this.track(command);
+    const release = this.registerCommand(opts.commandId, command);
 
     const encoder = new TextEncoder();
     let stderr = '';
@@ -640,8 +657,9 @@ export class Sandbox extends DurableObject<SandboxEnv> implements SandboxRpc {
         env: { HOME: dir, ...opts.env },
         signal: controller.signal,
       });
-      untrack = this.track(process);
-      release = this.registerCommand(opts.commandId, process, controller);
+      const command: RunningCommand = { process, controller };
+      untrack = this.track(command);
+      release = this.registerCommand(opts.commandId, command);
       const { exitCode, stdout, stderr } = await process.output();
       // The command is over; a timeout firing from here on would mislabel it.
       clearTimeout(timer);
@@ -1101,8 +1119,18 @@ export class Sandbox extends DurableObject<SandboxEnv> implements SandboxRpc {
    * deleting empty storage is a no-op. Both container calls are promises in the
    * runtime, so they are awaited before `deleteAll()` — otherwise storage is cleared
    * while the container may still be running (or still being told how to idle out).
+   *
+   * This method also owns one guarantee the platform's `destroy()` does not give:
+   * every command this object is still tracking is killed first. `destroy()` stops the
+   * container, and a command that ignored the abort (or a child the container dropped
+   * without reporting) would otherwise be left behind for the lifecycle of whatever is
+   * still running. `killAll` is best effort and idempotent, so a second `dispose()` on
+   * an empty set still returns.
    */
   async dispose(): Promise<void> {
+    // Before the timeout, the destroy and the storage clear: a command still running
+    // when the container goes away is the state this method exists to prevent.
+    await this.killAll();
     // An unreachable container must not leave the conversation undeletable: a destroy
     // that throws because the container is already gone is the normal case after a
     // sleep, and the platform reaps it with the object. The R2 prefix is the part whose

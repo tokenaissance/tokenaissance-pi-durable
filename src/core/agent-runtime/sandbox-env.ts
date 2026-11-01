@@ -534,7 +534,12 @@ export class ContainerExecutionEnv implements ExecutionEnv {
   }
 
   /**
-   * Kill what this environment still has running, at teardown.
+   * Kill what this environment still has running, at the end of a run.
+   *
+   * Not the teardown owner: pi-durable declares `cleanup` on `ExecutionEnv` but never
+   * calls it, and `Sandbox.dispose()` is what now guarantees a stopped container has no
+   * live commands. This stays for an execution-env path that does call it, so the
+   * remainder of a run stops before the next one starts.
    *
    * A stopped request no longer waits for this: `exec` subscribes to
    * `context.abortSignal` and sends `killCommand` for its own command id. This is the

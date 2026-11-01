@@ -433,6 +433,110 @@ test('dispose clears storage when no container is configured at all', async () =
   assert.equal(cleared, 1);
 });
 
+test('dispose kills a running command before it destroys the container', async () => {
+  let kills = 0;
+  let signal: AbortSignal | undefined;
+  let abortedAtDestroy: boolean | undefined;
+  let killsAtDestroy = -1;
+
+  const container = containerWith(
+    async (_argv, options) => {
+      signal = options?.signal;
+      // A child that is still running: it ends only because its signal is aborted.
+      return processWith(
+        () =>
+          new Promise((_resolve, reject) => {
+            signal?.addEventListener('abort', () =>
+              reject(new Error('aborted'))
+            );
+          }),
+        () => {
+          kills += 1;
+        }
+      );
+    },
+    {
+      destroy: async () => {
+        abortedAtDestroy = signal?.aborted;
+        killsAtDestroy = kills;
+      },
+    }
+  );
+
+  const sandbox = execSandbox(container);
+  const call = sandbox.exec(['sleep', '100'], { timeoutMs: 60_000 });
+  // Let the call reach the container and register its command before teardown runs.
+  await delay(0);
+  assert.equal(signal?.aborted, false);
+
+  await sandbox.dispose();
+  const result = await call;
+
+  // The command was stopped by the teardown, not left for the container to reaping.
+  assert.equal(result.status, 'cancelled');
+  assert.equal(signal?.aborted, true);
+  // The guarantee `dispose` owns: by the time the container is told to stop, both the
+  // controller and the child have been signalled. Before this, `killAll` was reachable
+  // only through `cleanup`, which pi-durable never calls.
+  assert.equal(abortedAtDestroy, true);
+  assert.ok(killsAtDestroy >= 1, `kills at destroy: ${killsAtDestroy}`);
+});
+
+test('dispose returns even with a command that never exits', async () => {
+  let kills = 0;
+  const container = containerWith(async () =>
+    processWith(
+      // A hung child: `output()` never settles, even when the signal aborts, so a
+      // teardown that waited for the command could never return.
+      () => new Promise(() => {}),
+      () => {
+        kills += 1;
+      }
+    )
+  );
+
+  const sandbox = execSandbox(container);
+  // A short per-call timeout: the test does not leave a 30 s timer behind, and the shot
+  // at 20 ms cannot make the hung `output()` settle either.
+  void sandbox.exec(['sleep', '100'], { timeoutMs: 20 }).catch(() => undefined);
+  await delay(0);
+
+  const outcome = await Promise.race([
+    sandbox.dispose().then(() => 'disposed'),
+    delay(250).then(() => 'hung'),
+  ]);
+
+  assert.equal(outcome, 'disposed');
+  assert.ok(kills >= 1);
+});
+
+test('a kill that fails is logged, and dispose still finishes', async () => {
+  const container = containerWith(async () =>
+    processWith(
+      () => new Promise(() => {}),
+      () => {
+        throw new Error('no such process');
+      }
+    )
+  );
+
+  const { result, logged } = await capturingLogs(async () => {
+    const sandbox = execSandbox(container);
+    void sandbox
+      .exec(['sleep', '100'], { timeoutMs: 20 })
+      .catch(() => undefined);
+    await delay(0);
+    await sandbox.dispose();
+    return 'disposed';
+  });
+
+  // A failed kill is a fact for the operator, not an exception for the caller: the
+  // conversation still has to be destroyable.
+  assert.equal(result, 'disposed');
+  assert.match(logged.join('\n'), /"event":"sandbox\.kill_failed"/);
+  assert.match(logged.join('\n'), /no such process/);
+});
+
 test('a missing backup binding is reported, not thrown', async () => {
   const sandbox = syncSandbox();
   const expected = { files: 0, bytes: 0, skipped: [], reason: 'no-binding' };

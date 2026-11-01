@@ -28,7 +28,13 @@ import {
 } from '@earendil-works/pi-durable';
 
 import type { AgentSessionEnv } from '../env';
-import { runExec, type ExecEgressExports } from '../exec-worker';
+import {
+  clampCpuMs,
+  DEFAULT_CPU_MS,
+  MAX_CPU_MS,
+  runExec,
+  type ExecEgressExports,
+} from '../exec-worker';
 
 /** JSON, as pi's tool `details` requires. Declared here because the package
  * exports `JsonObject` but not the value union. */
@@ -79,8 +85,7 @@ export function createExecTool(host: ExecToolHost): ToolRegistration {
     // Nothing here touches the workspace or the container, so a round of
     // independent snippets may run at once.
     executionMode: 'parallel',
-    description:
-      'Run a short JavaScript program in an isolated worker with no files, no shell and no workspace — only CPU and the public internet (through an egress proxy that refuses private addresses). `code` is the body of an async function: use `return` for the result and read the optional `input` value. The result must be JSON-serialisable; it comes back as { output }. Runs are capped at a few seconds of CPU, so do not start long loops.',
+    description: `Run a short JavaScript program in an isolated worker with no files, no shell and no workspace — only CPU and the public internet (through an egress proxy that refuses private addresses). \`code\` is the body of an async function: use \`return\` for the result and read the optional \`input\` value. The result must be JSON-serialisable; it comes back as { output }. \`cpuMs\` sets the CPU budget: ${DEFAULT_CPU_MS} ms by default, at most ${MAX_CPU_MS} ms; a larger value is lowered to ${MAX_CPU_MS} rather than rejected. The budget bounds computing, not waiting — a program that only awaits still ends at the wall-clock deadline. Do not start long loops.`,
     parameters: {
       type: 'object',
       properties: {
@@ -92,6 +97,10 @@ export function createExecTool(host: ExecToolHost): ToolRegistration {
         input: {
           description:
             'Optional JSON value bound to `input` inside the code. Useful for passing data without embedding it in the source.',
+        },
+        cpuMs: {
+          type: 'number',
+          description: `Optional CPU budget in milliseconds, 1–${MAX_CPU_MS}. Defaults to ${DEFAULT_CPU_MS}; values above ${MAX_CPU_MS} are clamped down to it.`,
         },
       },
       required: ['code'],
@@ -108,8 +117,20 @@ export function createExecTool(host: ExecToolHost): ToolRegistration {
         return errorResult('`code` is required: pass the JavaScript to run.');
       }
 
+      // Absent means today's default. A number goes through the same clamp the loader
+      // applies, so the id this asks for is the budget that gets compiled in; a value of
+      // another type is treated as absent instead of failing the call, because the model
+      // reading a type error would only retry with the same guess.
+      const cpuMs =
+        typeof args.cpuMs === 'number' ? clampCpuMs(args.cpuMs) : undefined;
+
       try {
-        logAgent('exec.start', { conversationId: String(api.conversationId) });
+        logAgent('exec.start', {
+          conversationId: String(api.conversationId),
+          // The effective budget, so an operator can tell a clamped request from an
+          // honest one; the model is not told, since the result is `{ output }`.
+          cpuMs: cpuMs ?? DEFAULT_CPU_MS,
+        });
         // The code is part of the loaded module's source: a deployed Worker
         // refuses `new Function`, so the loader compiles each program instead.
         const output = (await runExec(
@@ -117,7 +138,8 @@ export function createExecTool(host: ExecToolHost): ToolRegistration {
           host.exports,
           String(api.conversationId),
           code,
-          args.input
+          args.input,
+          cpuMs
         )) as JsonValue;
         logAgent('exec.done', { conversationId: String(api.conversationId) });
         const serialized = JSON.stringify({ output });

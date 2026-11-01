@@ -253,7 +253,16 @@ export async function runExec(
   return payload.output ?? null;
 }
 
-function clampCpuMs(cpuMs: number): number {
+/**
+ * The CPU budget one run actually gets.
+ *
+ * The single clamp rule for the whole exec path: the tool applies it so the loader id it
+ * asks for matches the limit that is compiled in, and `openExecWorker` applies it again so
+ * a direct caller cannot skip it. An absent or nonsensical value is the default; anything
+ * else is floored and capped at `MAX_CPU_MS`, never rejected — a run with a smaller budget
+ * than asked for is still a run, while an error would only teach the model to retry.
+ */
+export function clampCpuMs(cpuMs: number): number {
   if (!Number.isFinite(cpuMs) || cpuMs <= 0) return DEFAULT_CPU_MS;
   return Math.max(1, Math.min(Math.floor(cpuMs), MAX_CPU_MS));
 }

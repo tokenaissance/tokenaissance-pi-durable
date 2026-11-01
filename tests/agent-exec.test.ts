@@ -15,8 +15,10 @@ import {
 import { mintEgressToken } from '@/core/agent-runtime/egress-token';
 import type { AgentSessionEnv } from '@/core/agent-runtime/env';
 import {
+  DEFAULT_CPU_MS,
   EXEC_MAX_SUBREQUESTS,
   execModule,
+  MAX_CPU_MS,
   openExecWorker,
   type ExecEgressExports,
 } from '@/core/agent-runtime/exec-worker';
@@ -69,7 +71,7 @@ interface ToolResult {
 
 interface ToolUnderTest {
   execute(
-    args: { code: string; input?: unknown },
+    args: { code: string; input?: unknown; cpuMs?: number },
     api: { conversationId: string },
     context: unknown
   ): Promise<ToolResult>;
@@ -310,6 +312,50 @@ test('a different cpuMs loads a different worker, and the same cpuMs reuses it',
   // `subRequests` is a member of the loader's `limits` (`workerdResourceLimits`),
   // so the cap is a real limit on the loaded worker rather than a wish.
   assert.equal(limits(calls[0]).subRequests, EXEC_MAX_SUBREQUESTS);
+});
+
+/** The `limits` the loader compiles into the worker for one recorded call. */
+function compiledLimits(call: { code: unknown }): {
+  cpuMs: number;
+  subRequests: number;
+} {
+  return (call.code as { limits: { cpuMs: number; subRequests: number } })
+    .limits;
+}
+
+test('the tool carries cpuMs into the loaded worker, clamped at the ceiling', async () => {
+  const { env, calls } = deployment();
+  const tool = toolFor(env, () => true);
+  const run = (code: string, cpuMs?: number) =>
+    tool.execute(
+      cpuMs === undefined ? { code } : { code, cpuMs },
+      { conversationId: 'conversation-tool-cpu' },
+      {}
+    );
+
+  // Absent keeps today's default, not the ceiling: `MAX_CPU_MS` used to be unreachable
+  // from the model path because the tool never passed a budget at all.
+  const fallback = await run('return 1;');
+  assert.deepEqual(JSON.parse(fallback.content[0].text!), { output: 1 });
+  assert.match(calls[0].name ?? '', new RegExp(`:${DEFAULT_CPU_MS}$`));
+  assert.equal(compiledLimits(calls[0]).cpuMs, DEFAULT_CPU_MS);
+
+  // A requested budget reaches both the loader id and the compiled limit.
+  await run('return 1;', 6_000);
+  assert.match(calls[1].name ?? '', /:6000$/);
+  assert.equal(compiledLimits(calls[1]).cpuMs, 6_000);
+
+  // Past the ceiling is clamped down, not rejected: the call still returns its value.
+  const clamped = await run('return 1;', 99_999);
+  assert.deepEqual(JSON.parse(clamped.content[0].text!), { output: 1 });
+  assert.match(calls[2].name ?? '', new RegExp(`:${MAX_CPU_MS}$`));
+  assert.equal(compiledLimits(calls[2]).cpuMs, MAX_CPU_MS);
+
+  // The two budgets compiled two workers and neither was reused for the other; asking
+  // for 6000 again finds the worker that was built for it.
+  assert.notEqual(calls[1].name, calls[2].name);
+  await run('return 1;', 6_000);
+  assert.equal(calls.length, 3);
 });
 
 // ─── The egress proxy ────────────────────────────────────────────────────────
