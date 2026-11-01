@@ -11,6 +11,5 @@
  */
 
 export { AgentSession } from './src/core/agent-runtime/agent-session';
-export { ConversationWorkspace } from './src/core/agent-runtime/workspace';
 export { Sandbox } from './src/core/agent-runtime/sandbox';
 export { ExecEgressGateway } from './src/core/agent-runtime/egress-gateway';

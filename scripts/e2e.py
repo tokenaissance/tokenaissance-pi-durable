@@ -14,7 +14,6 @@ Every step prints PASS/FAIL with the evidence it judged on, so a failure names t
 step instead of the script.
 """
 import json
-import os
 import sys
 import time
 import urllib.error
@@ -25,11 +24,6 @@ BASE = sys.argv[1] if len(sys.argv) > 1 else "https://tokenaissance-pi-durable.s
 STAMP = uuid.uuid4().hex[:8]
 EMAIL = f"e2e-{STAMP}@example.com"
 PASSWORD = f"e2e-password-{STAMP}"
-# The Computer step needs an account that is already on
-# `agent_computer_allowlist`; the throwaway account above never is. Same
-# contract as `SMOKE_EMAIL` / `SMOKE_PASSWORD` in scripts/smoke-exec.mjs.
-E2E_EMAIL = os.environ.get("E2E_EMAIL", "").strip()
-E2E_PASSWORD = os.environ.get("E2E_PASSWORD", "")
 COOKIE = {}
 results = []
 
@@ -116,31 +110,6 @@ def wait_for_answer(session_id, timeout=150, known_assistants=0):
             return data, assistants[-1], tools
         time.sleep(2)
     return fetch_entries(session_id), None, []
-
-
-def wait_for_tool_call(session_id, names, timeout=180):
-    """Wait until an assistant entry's `toolCalls` contains one of `names`.
-
-    `ls` and `delete` exist only when the workspace extension is installed, so
-    the name is the assertion: a flagged account that gets either one proves the
-    Computer gate reached the run, not just that a tool ran.
-    """
-    deadline = time.time() + timeout
-    seen = []
-    while time.time() < deadline:
-        for entry in fetch_entries(session_id):
-            if entry.get("kind") != "assistant":
-                continue
-            for call_entry in entry.get("toolCalls") or []:
-                name = call_entry.get("name")
-                if not name:
-                    continue
-                if name not in seen:
-                    seen.append(name)
-                if name in names:
-                    return call_entry, seen
-        time.sleep(2)
-    return None, seen
 
 
 # 1. health
@@ -247,44 +216,6 @@ status, body = call("DELETE", f"/api/agent/sessions/{session_id}")
 status2, body2 = call("GET", "/api/agent/sessions")
 still = any(r["id"] == session_id for r in body2.get("data", []))
 step("archive removes it", status == 200 and not still, f"{status} still_listed={still}")
-
-# 11. the Computer workspace: a file tool that does not exist without it.
-# The throwaway account this script creates can never be on the allowlist, so
-# the default run skips this step and stays green with the flag off. With
-# E2E_EMAIL/E2E_PASSWORD (a pre-allowlisted account, like SMOKE_* in
-# scripts/smoke-exec.mjs) it signs in there and asks for `ls`, which is added
-# only by the workspace extension.
-if not E2E_EMAIL or not E2E_PASSWORD:
-    print("SKIP (computer flag off)  |  set E2E_EMAIL/E2E_PASSWORD to a pre-allowlisted account")
-else:
-    COOKIE.clear()
-    status, body = call("POST", "/api/auth/sign-in/email",
-                        {"email": E2E_EMAIL, "password": E2E_PASSWORD})
-    signed_in = status == 200 and isinstance(body, dict) and "user" in body
-    computer_session = None
-    if signed_in:
-        status, body = call("POST", "/api/agent/sessions", {})
-        computer_session = (body.get("data", {}) or {}).get("id") if isinstance(body, dict) else None
-    selected = None
-    tool_names = []
-    if computer_session:
-        # The account may have just been used by a smoke run; the submit bucket
-        # is a 2 s minimum interval.
-        time.sleep(3)
-        status, body = call(
-            "POST", f"/api/agent/sessions/{computer_session}/messages",
-            {"text": "Call the file tool named `ls` on /workspace now (not bash), "
-                     "then reply done.",
-             "operationId": f"e2e-computer-{STAMP}"})
-        selected, tool_names = wait_for_tool_call(computer_session, {"ls", "delete"})
-    step("computer-only tool appears in toolCalls",
-         signed_in and bool(computer_session) and selected is not None,
-         f"sign-in={signed_in} toolCalls={tool_names or 'none'} "
-         f"selected={(selected or {}).get('name')}")
-    # Leave the pre-allowlisted account the way the earlier steps leave the
-    # throwaway one: one archived conversation, no live run.
-    if computer_session:
-        call("DELETE", f"/api/agent/sessions/{computer_session}")
 
 print()
 passed = sum(1 for _, ok, _ in results if ok)

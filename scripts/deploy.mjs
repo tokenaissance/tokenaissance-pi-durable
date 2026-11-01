@@ -2,16 +2,14 @@
 /**
  * Build and deploy one environment. The only entry point.
  *
- * `pnpm cf:deploy` deploys dev; `pnpm cf:deploy prod` deploys production.
- * Both do the same five things, in the same order, through the same validation:
+ * `pnpm cf:deploy` deploys production; `pnpm cf:deploy --mode=dev` deploys dev.
+ * Both do the same four things, in the same order, through the same validation:
  *
- *   1. validate the target config's Durable Object bindings and migrations,
- *      so a half-wired Worker cannot be deployed (docs/COMPUTER_PLAN.md §3),
- *   2. read the environment's `.env.<mode>` and require a valid public URL,
- *   3. build with that URL, unless --skip-build (CI builds earlier, to fail fast),
- *   4. for dev, rewrite the generated Worker config so the dev name, D1 binding
+ *   1. read the environment's `.env.<mode>` and require a valid public URL,
+ *   2. build with that URL, unless --skip-build (CI builds earlier, to fail fast),
+ *   3. for dev, rewrite the generated Worker config so the dev name, D1 binding
  *      and route win over what the build produced,
- *   5. deploy with `--var VITE_APP_URL`, so the bundle and the runtime var agree.
+ *   4. deploy with `--var VITE_APP_URL`, so the bundle and the runtime var agree.
  *
  * Usage — the target is positional and defaults to dev, so the command with no
  * arguments can never reach production by accident:
@@ -19,16 +17,10 @@
  *   pnpm cf:deploy            # dev
  *   pnpm cf:deploy prod       # production
  *   pnpm cf:deploy dev --skip-build
- *   node scripts/deploy.mjs --check prod   # validate only, deploy nothing
- *
- * `--check` validates the target config and exits; it needs no `.env` and no
- * build. Every other run validates before the build as well, so a stale config
- * fails in seconds instead of after wrangler uploads a degraded Worker.
  */
 import { execFileSync } from 'node:child_process';
 import { existsSync, readFileSync, writeFileSync } from 'node:fs';
 
-import { assertConfigFile, readConfig } from './check-config.mjs';
 import { loadEnvFile, requirePublicUrl } from './lib/env-file.mjs';
 
 const MODES = {
@@ -46,28 +38,11 @@ const MODES = {
 };
 
 const args = process.argv.slice(2);
-if (args.includes('-h') || args.includes('--help')) {
-  process.stdout.write(`Usage: node scripts/deploy.mjs [dev|prod] [options]
-
-  dev              deploy the dev Worker (default)
-  prod             deploy the production Worker
-  --skip-build     use the build already in .output/
-  --dry-run        build, then let wrangler validate without uploading
-  --check          validate the target config only; deploy nothing
-
-Every deploy validates the target config first: durable_objects.bindings must
-carry SESSION/AgentSession, SANDBOX/Sandbox and WORKSPACE/ConversationWorkspace,
-and migrations must carry v1 (AgentSession, Sandbox) and v2
-(ConversationWorkspace).
-`);
-  process.exit(0);
-}
 // The target is positional and defaults to dev: a bare `cf:deploy` must not be
 // able to reach production by accident.
 const modeArg = args.find((arg) => !arg.startsWith('--')) ?? 'dev';
 const skipBuild = args.includes('--skip-build');
 const dryRun = args.includes('--dry-run');
-const checkOnly = args.includes('--check');
 
 const mode = MODES[modeArg];
 if (!mode) {
@@ -75,24 +50,6 @@ if (!mode) {
     `unknown target "${modeArg}"; expected ${Object.keys(MODES).join(' or ')}`
   );
   process.exit(1);
-}
-
-// The shape of the Worker is not environment-specific. A config without the
-// WORKSPACE binding or its v2 migration deploys a Worker whose Computer flag
-// silently falls back to container tools, so refuse before anything runs.
-if (!existsSync(mode.config)) {
-  console.error(`${mode.config} is missing; ${modeArg} needs it`);
-  process.exit(1);
-}
-try {
-  assertConfigFile(mode.config);
-} catch (error) {
-  console.error(`✗ ${error.message}`);
-  process.exit(1);
-}
-if (checkOnly) {
-  console.log(`· [${modeArg}] ${mode.config} is deployable`);
-  process.exit(0);
 }
 
 // The public URL is the deployment's identity: the client bundle bakes it, and
@@ -121,11 +78,26 @@ if (!skipBuild) {
   });
 }
 
+/** Read a JSONC config: comments out, trailing commas tolerated. */
+function readJsonc(path) {
+  return JSON.parse(
+    readFileSync(path, 'utf8')
+      .split('\n')
+      .filter((line) => !line.trim().startsWith('//'))
+      .join('\n')
+      .replace(/,\s*([}\]])/g, '$1')
+  );
+}
+
 let original = null;
 let configArgs = [];
 
 if (mode.rewriteGenerated) {
-  const config = readConfig(mode.config);
+  if (!existsSync(mode.config)) {
+    console.error(`${mode.config} is missing; ${modeArg} needs it`);
+    process.exit(1);
+  }
+  const config = readJsonc(mode.config);
   original = readFileSync(generated, 'utf8');
   const baked = JSON.parse(original);
 
@@ -148,6 +120,10 @@ if (mode.rewriteGenerated) {
   configArgs = ['--config', generated];
   console.log(`· [${modeArg}] deploying ${config.name}`);
 } else {
+  if (!existsSync(mode.config)) {
+    console.error(`${mode.config} is missing; production needs it`);
+    process.exit(1);
+  }
   console.log(`· [${modeArg}] deploying ${mode.config}`);
 }
 

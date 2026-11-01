@@ -10,12 +10,10 @@
     "bindings": [
       { "name": "SESSION", "class_name": "AgentSession" },
       { "name": "SANDBOX", "class_name": "Sandbox" },
-      { "name": "WORKSPACE", "class_name": "ConversationWorkspace" },
     ],
   },
   "migrations": [
     { "tag": "v1", "new_sqlite_classes": ["AgentSession", "Sandbox"] },
-    { "tag": "v2", "new_sqlite_classes": ["ConversationWorkspace"] },
   ],
   "d1_databases": [
     {

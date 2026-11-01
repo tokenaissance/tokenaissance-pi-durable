@@ -14,9 +14,7 @@
  *
  * Usage: node scripts/ensure-config.mjs [wrangler.jsonc]
  */
-import { writeFileSync } from 'node:fs';
-
-import { readConfig } from './check-config.mjs';
+import { readFileSync, writeFileSync } from 'node:fs';
 
 /**
  * Bindings with no values to configure; missing or stale, they are replaced.
@@ -45,23 +43,16 @@ const REQUIRED = (name) => ({
     { binding: 'SELF', service: name },
     { binding: 'EGRESS', service: name },
   ],
-  // The structure of this Worker: the Durable Object classes, their migrations and
+  // The structure of this Worker: the two Durable Object classes, their migration and
   // the container. Identical in every environment, and losing them deploys a Worker
   // that answers "The SESSION Durable Object binding is missing".
   durable_objects: {
     bindings: [
       { name: 'SESSION', class_name: 'AgentSession' },
       { name: 'SANDBOX', class_name: 'Sandbox' },
-      { name: 'WORKSPACE', class_name: 'ConversationWorkspace' },
     ],
   },
-  // This whole block is replaced, so `v1` has to stay here: dropping it makes
-  // Wrangler treat the existing AgentSession/Sandbox classes as new, and the
-  // deploy is refused. `v2` adds the SQLite-backed file store.
-  migrations: [
-    { tag: 'v1', new_sqlite_classes: ['AgentSession', 'Sandbox'] },
-    { tag: 'v2', new_sqlite_classes: ['ConversationWorkspace'] },
-  ],
+  migrations: [{ tag: 'v1', new_sqlite_classes: ['AgentSession', 'Sandbox'] }],
   containers: [
     {
       class_name: 'Sandbox',
@@ -71,13 +62,68 @@ const REQUIRED = (name) => ({
   ],
 });
 
+/** Comments out of a JSONC string, leaving string contents untouched. */
+function stripComments(text) {
+  let out = '';
+  let inString = false;
+  let inLine = false;
+  let inBlock = false;
+  for (let i = 0; i < text.length; i++) {
+    const c = text[i];
+    const next = text[i + 1];
+    if (inLine) {
+      if (c === '\n') {
+        inLine = false;
+        out += c;
+      }
+      continue;
+    }
+    if (inBlock) {
+      if (c === '*' && next === '/') {
+        inBlock = false;
+        i += 1;
+      }
+      continue;
+    }
+    if (inString) {
+      out += c;
+      if (c === '\\') {
+        out += next ?? '';
+        i += 1;
+      } else if (c === '"') {
+        inString = false;
+      }
+      continue;
+    }
+    if (c === '"') {
+      inString = true;
+      out += c;
+      continue;
+    }
+    if (c === '/' && next === '/') {
+      inLine = true;
+      i += 1;
+      continue;
+    }
+    if (c === '/' && next === '*') {
+      inBlock = true;
+      i += 1;
+      continue;
+    }
+    out += c;
+  }
+  return out;
+}
+
 const path = process.argv[2] ?? 'wrangler.jsonc';
+const raw = readFileSync(path, 'utf8');
 
 let config;
 try {
-  config = readConfig(path);
+  // Trailing commas are legal in the Wrangler config and illegal in JSON.
+  config = JSON.parse(stripComments(raw).replace(/,(\s*[}\]])/g, '$1'));
 } catch (error) {
-  console.error(`::error::${error.message}`);
+  console.error(`::error::${path} is not readable as JSONC: ${error.message}`);
   process.exit(1);
 }
 

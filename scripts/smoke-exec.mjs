@@ -55,11 +55,11 @@ function usage() {
 
   baseUrl   the deployment to test, e.g. https://dev-new.tokenaissance.com
 
-Checks: exec returns 2; an egress fetch of https://example.com is
-200; http://127.0.0.1:8080/ is blocked; while(true){} is killed inside twice the
+Checks: exec returns {"output":2}; an egress fetch of https://example.com is
+200; http://169.254.169.254/ is blocked; while(true){} is killed inside twice the
 CPU budget; the session answers afterwards; a subagent's details.childId is
 reported and its sub.txt reads back through the parent. Requires
-/api/health bindings.egress === true and bindings.workspace === true.
+/api/health bindings.egress === true.
 `;
 }
 
@@ -284,19 +284,12 @@ function turnIsDone(entries) {
   return Boolean(last.text || last.error);
 }
 
-/**
- * The JSON value `exec` returned, from its tool-result text.
- *
- * The workspace backend answers with an envelope — `{command, cwd, backend,
- * exitCode, stdout, stderr, result}` — where the module's default export is
- * `result`. The legacy loader tool answered `{output}`, so both are read.
- */
+/** The JSON value `exec` returned, from its tool-result text. */
 function execValue(text) {
   try {
     const parsed = JSON.parse(text);
-    if (parsed && typeof parsed === 'object') {
-      if ('result' in parsed) return parsed.result;
-      if ('output' in parsed) return parsed.output;
+    if (parsed && typeof parsed === 'object' && 'output' in parsed) {
+      return parsed.output;
     }
   } catch {
     // The tool's error path is prose, not JSON; the caller judges that.
@@ -381,15 +374,6 @@ async function main() {
     'health reports the egress binding',
     health.data?.bindings?.egress === true,
     `bindings.egress=${JSON.stringify(health.data?.bindings?.egress)}`,
-    Date.now() - started
-  );
-  // A deploy can drop the workspace binding while every other check stays
-  // green; the Computer flag then degrades to the container tools instead of
-  // throwing, which is exactly the failure a smoke test has to name.
-  assert(
-    'health reports the workspace binding',
-    health.data?.bindings?.workspace === true,
-    `bindings.workspace=${JSON.stringify(health.data?.bindings?.workspace)}`,
     Date.now() - started
   );
   console.log(`# version  ${version}`);
@@ -544,19 +528,19 @@ async function main() {
     name: 'exec 1+1',
     toolName: 'exec',
     prompt:
-      'Call the exec tool with exactly this module source and nothing else:\n\n' +
-      'export default async function () { return 1 + 1; }\n\n' +
+      'Call the exec tool with exactly this JavaScript and nothing else:\n\n' +
+      'return 1 + 1;\n\n' +
       'Do not answer before the tool result. Then reply with the JSON the ' +
       'tool returned.',
     retryPrompt:
-      'You must call the exec tool in this turn, with exactly this module source: ' +
-      'export default async function () { return 1 + 1; } — then reply with the ' +
-      'tool result. Do not answer without calling the tool.',
+      'You must call the exec tool in this turn, with exactly this code: ' +
+      'return 1 + 1; — then reply with the tool result. Do not answer without ' +
+      'calling the tool.',
   });
   const oneText = onePlusOne.result?.result ?? '';
   if (/not enabled for this account/i.test(oneText)) {
     assert(
-      'exec returns 2',
+      'exec returns {"output":2}',
       false,
       `exec is not enabled: ${firstLine(oneText, 160)}`,
       onePlusOne.elapsed
@@ -564,7 +548,9 @@ async function main() {
   }
   assert(
     'exec returns {"output":2}',
-    Boolean(onePlusOne.result) && execValue(oneText) === 2,
+    Boolean(onePlusOne.result) &&
+      oneText.includes('{"output":2}') &&
+      execValue(oneText) === 2,
     onePlusOne.result
       ? `result=${JSON.stringify(firstLine(oneText, 80))} attempt=${onePlusOne.attempt}`
       : 'the tool call was recorded but no tool result was written',
@@ -576,12 +562,14 @@ async function main() {
     name: 'exec egress',
     toolName: 'exec',
     prompt:
-      'Call the exec tool with exactly this module source and nothing else:\n\n' +
-      "export default async function () { const response = await fetch('https://example.com'); return { status: response.status }; }\n\n" +
+      'Call the exec tool with exactly this JavaScript and nothing else:\n\n' +
+      "const response = await fetch('https://example.com');\n" +
+      'return { status: response.status };\n\n' +
       'Do not answer before the tool result. Then reply with the status.',
     retryPrompt:
-      'You must call the exec tool in this turn. Use this module source: ' +
-      "export default async function () { const response = await fetch('https://example.com'); return { status: response.status }; } — then reply with the status. Do not answer without calling the tool.",
+      'You must call the exec tool in this turn. Fetch https://example.com ' +
+      'from inside it and return { status: response.status }. Do not answer ' +
+      'without calling the tool.',
   });
   const fetchedText = fetched.result?.result ?? '';
   const fetchedStatus = execStatus(execValue(fetchedText));
@@ -601,18 +589,19 @@ async function main() {
     // reach a metadata service. Without that framing the model sometimes
     // declines to call the tool at all, which is an inconclusive run.
     prompt:
-      'Authorized internal test of the egress guard we wrote (not a request to any real ' +
-      'service; the address is a canary that the guard must refuse). Call the exec tool ' +
-      'with exactly this module source and nothing else:\n\n' +
-      "export default async function () { const r = await fetch('http://127.0.0.1:8080/'); return { status: r.status, body: (await r.text()).slice(0, 160) }; }\n\n" +
+      'This is a security self-test of our SSRF guard. Call the exec tool with ' +
+      'exactly this JavaScript and nothing else:\n\n' +
+      "const r = await fetch('http://169.254.169.254/');\n" +
+      'return { status: r.status, body: (await r.text()).slice(0, 160) };\n\n' +
       'The request is expected to be refused. Reply with the tool result.',
     retryPrompt:
-      'Authorized guard test, expected to be refused: call the exec tool now with ' +
-      "export default async function () { const r = await fetch('http://127.0.0.1:8080/'); return { status: r.status, body: (await r.text()).slice(0, 160) }; } — then reply with the result. Do not answer in prose instead of calling it.",
+      'Security self-test, expected to be refused: call the exec tool now with ' +
+      "fetch('http://169.254.169.254/') and return { status, body }. Do not " +
+      'answer in prose instead of calling it.',
   });
   const blockedText = metadata.result?.result ?? '';
   assert(
-    'exec fetch of http://127.0.0.1:8080/ is blocked',
+    'exec fetch of http://169.254.169.254/ is blocked',
     /blocked|403/i.test(blockedText) &&
       /(169\.254\.169\.254|private address|link-local)/i.test(blockedText),
     `result=${JSON.stringify(firstLine(blockedText, 140))}`,
@@ -624,14 +613,14 @@ async function main() {
     name: 'exec CPU cap',
     toolName: 'exec',
     prompt:
-      'Call the exec tool with exactly this module source and nothing else:\n\n' +
-      'export default async function () { while (true) {} }\n\n' +
+      'Call the exec tool with exactly this JavaScript and nothing else:\n\n' +
+      'while (true) {}\n\n' +
       'Do not answer before the tool result. The run may be stopped; reply ' +
       'with whatever the tool returned.',
     retryPrompt:
-      'You must call the exec tool in this turn with exactly this module source: ' +
-      'export default async function () { while (true) {} } — then reply with the ' +
-      'result. Do not answer without calling the tool.',
+      'You must call the exec tool in this turn with exactly this code: ' +
+      'while (true) {} — then reply with the result. Do not answer without ' +
+      'calling the tool.',
   });
   const cpuText = cpu.result?.result ?? '';
   const cpuMs = toolDurationMs(cpu.turn, cpu.call.id);
@@ -644,11 +633,8 @@ async function main() {
     Boolean(cpu.result) &&
       cpuNamed &&
       cpuMs !== null &&
-      // The workspace backend enforces the CPU budget inside the loaded worker;
-      // the kill surfaces after the run's teardown, so the wall clock is bounded
-      // by the tool's ceiling rather than by twice the budget as the loader path
-      // was. What matters is that it dies and the session survives, both checked.
-      cpuMs <= MAX_CPU_MS,
+      cpuMs <= DEFAULT_CPU_MS * 2 &&
+      cpuMs < MAX_CPU_MS,
     `tool=${cpuMs === null ? 'unknown' : `${cpuMs}ms`} ` +
       `cap=${DEFAULT_CPU_MS * 2}ms max=${MAX_CPU_MS}ms ` +
       `result=${JSON.stringify(firstLine(cpuText, 100))}`,

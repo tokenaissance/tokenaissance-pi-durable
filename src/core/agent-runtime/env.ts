@@ -94,23 +94,6 @@ export interface AgentSessionEnv extends SandboxEnv {
    */
   readonly LOADER?: {
     get(name: string | null, loader: () => unknown): Promise<unknown>;
-    /**
-     * The Dynamic Worker form Cloudflare Computer's runtime uses: it compiles
-     * the module once and hands back a stub, so the backend owns the cache.
-     */
-    load?(code: {
-      compatibilityDate: string;
-      compatibilityFlags?: string[];
-      limits?: { cpuMs?: number };
-      mainModule: string;
-      modules: Record<string, string | { js?: string }>;
-      globalOutbound?: Fetcher | null;
-    }): {
-      getEntrypoint(
-        name?: string,
-        options?: { limits?: { cpuMs?: number } }
-      ): unknown;
-    };
   };
 
   /**
@@ -130,16 +113,6 @@ export interface AgentSessionEnv extends SandboxEnv {
    * this value. Unset means the proxy answers `503` and `exec` has no network.
    */
   readonly AGENT_EGRESS_SECRET?: string;
-
-  /**
-   * One `ConversationWorkspace` per conversation, named
-   * `ws:<userId>:<conversationId>` (see addressing.ts).
-   *
-   * Optional on purpose: the request path gates the file tools on
-   * `Boolean(env.WORKSPACE)`, so a Worker deployed before the binding existed
-   * degrades to the container-backed tools instead of refusing every prompt.
-   */
-  readonly WORKSPACE?: DurableObjectNamespace;
 }
 
 /**

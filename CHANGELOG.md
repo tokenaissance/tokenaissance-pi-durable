@@ -5,41 +5,6 @@ carried the change.
 
 ## [Unreleased]
 
-## [0.4.0] - 2026-10-31
-
-### Added
-
-- **Every conversation gets a SQLite workspace, from Cloudflare Computer.** The model's
-  file tools — `read`, `ls`, `find`, `grep`, `write`, `edit`, `delete` — now run against
-  a `Workspace` kept in the conversation's own Durable Object (`ConversationWorkspace`,
-  addressed `ws:<user>:<conversation>`), so they work when no container can start: a dev
-  machine without Docker, an image rollback, a crashed container, CI. One object per
-  conversation, because a `Workspace` has a single storage namespace and the per-user
-  `AgentSession` would share `/workspace` across that user's conversations; a subagent
-  resolves to its parent's object, so the child still sees the parent's files. Reached
-  through `getWorkspace()`, one client per conversation cached on the object.
-- **Off by default, behind the same shape as exec**: `agent_computer_enabled` plus
-  `agent_computer_allowlist` (empty = nobody). Flagged conversations keep `bash` on the
-  container and use the workspace tools instead of `CodingTools`; unflagged conversations
-  run exactly the previous code. `/api/health` reports `bindings.workspace` and a
-  `workspace_exported_at` stamp; `pnpm smoke:exec` asserts the binding as its 12th check.
-- **A migration story that survives a rollback.** Two stores exist during phase 1, so
-  `workspace-import` copies an existing R2 backup into the workspace once (resumable,
-  10 MiB per file / 50 MiB per backup), and `workspace-export` runs after settlement,
-  adding SQLite-only paths to the R2 manifest without ever overwriting a container path.
-  An owed export is a durable `export-pending:` marker drained on start and on the next
-  turn, so a turn that crashed before its export is retried; `exported:<name>` is stamped
-  only for a clean pass, and `workspaces/<name>/exported.json` plus `workspaces/exported.json`
-  make the proof readable without opening the object.
-- **Erasure refuses to lie.** `remove` and account `purge` erase the workspace's own
-  storage before `deleteAll()`; when the binding is missing but `workspace-used:` exists,
-  they return false and keep the tombstone for retry instead of wiping the only names that
-  address the files. A `purging:` fence refuses prompts while a purge is in flight.
-- **A deploy guard for the new bindings.** `scripts/check-config.mjs` validates
-  `SESSION`/`SANDBOX`/`WORKSPACE` and migrations `v1`+`v2`; `deploy.mjs` runs it before
-  wrangler (and has `--check`), `ci:local` runs it as its first step, both example configs
-  already carry the binding, and both deploy workflows assert `workspace:true`.
-
 ## [0.3.0] - 2026-10-31
 
 ### Added

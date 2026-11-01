@@ -17,16 +17,3 @@ export function sandboxName(userId: string, conversationId: string): string {
   if (!conversationId) throw new Error('sandboxName needs a conversation id');
   return `${userId}:${conversationId}`;
 }
-
-/**
- * The `ConversationWorkspace` object for one conversation.
- *
- * Same user/conversation pair as `sandboxName`, under its own prefix: the two
- * classes are separate namespaces, and a name that matched the container's would
- * make an object id look interchangeable with the Sandbox it does not belong to.
- */
-export function workspaceName(userId: string, conversationId: string): string {
-  if (!userId) throw new Error('workspaceName needs a user id');
-  if (!conversationId) throw new Error('workspaceName needs a conversation id');
-  return `ws:${userId}:${conversationId}`;
-}

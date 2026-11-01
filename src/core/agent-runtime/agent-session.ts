@@ -22,7 +22,6 @@
  */
 
 import { logAgent } from '@/server/agent/telemetry';
-import { getWorkspace, type WorkspaceSource } from '@cloudflare/computer';
 import {
   createRegistry,
   Harness,
@@ -32,7 +31,7 @@ import {
   type ConversationId as PiConversationId,
   type Registry,
 } from '@earendil-works/pi-durable';
-import { CodingTools, createBashTool } from '@earendil-works/pi-durable/tools';
+import { CodingTools } from '@earendil-works/pi-durable/tools';
 import { PiHarness, type PiHarnessContext } from 'agents/harness/pi';
 import { Lifecycle } from 'agents/lifecycle';
 import { DurableObject } from 'cloudflare:workers';
@@ -62,7 +61,7 @@ import type {
   SettleResult,
 } from '@/modules/agent/ports';
 
-import { sandboxName, workspaceName } from './addressing';
+import { sandboxName } from './addressing';
 import type { Env } from './env';
 import type { ExecEgressExports } from './exec-worker';
 import { createWorkerModels, defaultModel } from './models';
@@ -74,14 +73,7 @@ import { execToolExtension } from './tools/exec';
 import { createFetchUrlTool } from './tools/fetch-url';
 import { createReadImageTool } from './tools/read-image';
 import { createSubagentTool } from './tools/subagent';
-import { isFreshWorkspaceError } from './workspace';
 import { isWorkspaceFull, WorkspaceFullError } from './workspace-backup';
-import {
-  exportWorkspace as writeWorkspaceExport,
-  type ExportResult,
-} from './workspace-export';
-import { importedKey, importWorkspace } from './workspace-import';
-import { WorkspaceToolbox, workspaceToolExtension } from './workspace-tools';
 
 /**
  * The durable half of "this run has not been priced yet".
@@ -108,45 +100,6 @@ interface PurgePending {
 }
 
 /**
- * A workspace this object has ever used, keyed by backup name.
- *
- * Written by the first flagged turn (or, for a conversation used before marker
- * tracking, re-asserted on the first flagged submit). It is deliberately
- * independent of the live flag and of the `WORKSPACE` binding:
- *
- * - `purge`/`remove` read it to refuse reporting a workspace erased that they
- *   cannot reach (a rollback leaves exactly this pair: marker, no binding).
- * - `settleWhenDone` reads it to keep the R2 copy current after the flag was
- *   turned off — a flag flip must not strand the files already written.
- */
-interface WorkspaceUsed {
-  sessionId: string;
-  at: number;
-}
-
-/**
- * A workspace export still owed for a conversation.
- *
- * Written before the run can write files (and again when the turn settles), and
- * deleted only by a pass that skipped nothing. It carries the conversation so
- * startup recovery can rebuild the backup name from storage alone.
- */
-interface ExportPending {
-  sessionId: string;
-  at: number;
-}
-
-/** `workspace-used:` — this conversation has a workspace with (or that had) files. */
-function workspaceUsedKey(name: string): string {
-  return `workspace-used:${name}`;
-}
-
-/** `export-pending:` — the R2 copy of this conversation's workspace is owed. */
-function exportPendingKey(name: string): string {
-  return `export-pending:${name}`;
-}
-
-/**
  * The last `exec` gate the request path evaluated.
  *
  * A Durable Object can be evicted between two tool calls of the same run; on
@@ -154,23 +107,6 @@ function exportPendingKey(name: string): string {
  * rebuilt from this key. The next prompt re-evaluates and overwrites it.
  */
 const EXEC_ALLOWED_KEY = 'exec-allowed';
-
-/**
- * The last `computer` gate the request path evaluated, for the same reason:
- * an evicted object must rebuild the workspace file tools before a resumed run
- * calls one, and there is no `submit` on the startup path.
- */
-const COMPUTER_ALLOWED_KEY = 'computer-allowed';
-
-/**
- * What a flagged user keeps from `CodingTools`: only `bash`, which still runs in
- * the conversation's container. `read`/`write`/`edit` come from the workspace,
- * and `ls`/`find`/`grep`/`delete` are added by the workspace extension.
- */
-const ContainerTools: Extension = {
-  name: 'coding-container',
-  tools: [createBashTool()],
-};
 
 export class AgentSession extends DurableObject<Env> implements SessionGateway {
   readonly harness: PiHarness;
@@ -192,20 +128,6 @@ export class AgentSession extends DurableObject<Env> implements SessionGateway {
   private execExtension?: Extension;
   /** The gate the last prompt's request path evaluated. Default off. */
   private execAllowed = false;
-
-  /**
-   * The workspace file tools, when this deployment binds `WORKSPACE`. Absent
-   * when it does not: a half-wired Worker keeps today's container tools.
-   */
-  private readonly workspaceTools?: WorkspaceToolbox;
-  /** The workspace extension currently installed, if any. */
-  private workspaceExtension?: Extension;
-  /** The effective `computer` gate (flag + allowlist + binding). Default off. */
-  private computerAllowed = false;
-  /** Whether `CodingTools` has been swapped for the bash-only container set. */
-  private containerToolsInstalled = false;
-  /** `computer.binding_missing` is a configuration fact, not a per-prompt event. */
-  private computerBindingMissingLogged = false;
   /**
    * One tail promise per conversation, so `remove` cannot run between
    * `submit`'s archived check and its restore.
@@ -294,25 +216,6 @@ export class AgentSession extends DurableObject<Env> implements SessionGateway {
         sandboxName(this.userId, sessionId)
       ) as unknown as SandboxStub;
 
-    // One workspace object per conversation, named `ws:<userId>:<conversation>`
-    // (addressing.ts). The client is dialled lazily by the first file tool call
-    // and cached there; a subagent child resolves to its parent through
-    // `workspaceConversation` before a name is derived. Without the binding the
-    // box is absent, which is what keeps the unflagged path exactly as it was.
-    const workspaceBinding = env.WORKSPACE;
-    this.workspaceTools = workspaceBinding
-      ? new WorkspaceToolbox({
-          env,
-          userId: this.userId,
-          workspaceConversation: (conversationId) =>
-            this.workspaceConversation(conversationId),
-          openWorkspace: (name) =>
-            getWorkspace(
-              workspaceBinding.getByName(name) as unknown as WorkspaceSource
-            ),
-        })
-      : undefined;
-
     this.harness = new PiHarness({
       harness: ({ storage, context }) => {
         // Kept for settlement's child-usage read; see `harnessContext`.
@@ -389,17 +292,13 @@ export class AgentSession extends DurableObject<Env> implements SessionGateway {
   private async setExecAllowed(allowed: boolean): Promise<void> {
     const changed = this.execAllowed !== allowed;
     this.execAllowed = allowed;
-    // With the workspace installed, `exec` is one of its tools (phase 2): the
-    // legacy loader path must not also register a tool with that name.
-    const extension = this.computerAllowed
-      ? null
-      : execToolExtension(this.env, {
-          env: this.env,
-          // `ctx.exports` is how the loaded worker reaches the egress gateway;
-          // a service binding back to this Worker deadlocks the response body.
-          exports: this.ctx.exports as unknown as ExecEgressExports,
-          allowed: () => this.execAllowed,
-        });
+    const extension = execToolExtension(this.env, {
+      env: this.env,
+      // `ctx.exports` is how the loaded worker reaches the egress gateway;
+      // a service binding back to this Worker deadlocks the response body.
+      exports: this.ctx.exports as unknown as ExecEgressExports,
+      allowed: () => this.execAllowed,
+    });
 
     if (!extension) {
       if (this.execExtension) {
@@ -421,111 +320,7 @@ export class AgentSession extends DurableObject<Env> implements SessionGateway {
             reason: error instanceof Error ? error.message : String(error),
           });
         });
-      // With the workspace installed, `exec` is one of its tools; flipping the
-      // gate has to rebuild that set or the old capability outlives the check.
-      if (this.computerAllowed) this.applyComputerTools(true);
     }
-  }
-
-  /**
-   * Install or remove the workspace file tools for the prompt that is about to
-   * run, mirroring `setExecAllowed`.
-   *
-   * `allowed` is the request path's gate (`agent_computer_enabled` +
-   * `agent_computer_allowlist`). The binding is checked here, because only this
-   * object knows whether the Worker that created it declared `WORKSPACE`: with
-   * the flag on and no binding, the deployment is half-wired, so it logs once
-   * and keeps today's tools instead of throwing on the first file call.
-   *
-   * Turning it on swaps `CodingTools` for a bash-only container extension and
-   * installs the workspace extension (read/edit/write/delete/ls/find/grep, all
-   * on the conversation's SQLite workspace). Turning it off does the reverse,
-   * so an account that lost the gate is back on exactly the old tool set.
-   */
-  private async setComputerAllowed(allowed: boolean): Promise<void> {
-    const bindingPresent = Boolean(this.workspaceTools);
-    if (allowed && !bindingPresent && !this.computerBindingMissingLogged) {
-      this.computerBindingMissingLogged = true;
-      logAgent('computer.binding_missing', { userId: this.userId });
-    }
-
-    const effective = allowed && bindingPresent;
-    const changed = this.computerAllowed !== effective;
-    this.computerAllowed = effective;
-    this.applyComputerTools(effective);
-
-    if (changed) {
-      await this.ctx.storage
-        .put(COMPUTER_ALLOWED_KEY, effective)
-        .catch((error: unknown) => {
-          // Same trade as the exec gate: continuity across an eviction, not
-          // this prompt.
-          logAgent('session.computer_gate_not_persisted', {
-            reason: error instanceof Error ? error.message : String(error),
-          });
-        });
-    }
-  }
-
-  /** Point the registry at the tool set the effective gate selects. */
-  private applyComputerTools(enabled: boolean): void {
-    // The workspace tool set is rebuilt per gate state: `exec` is only offered
-    // when this run is allowed to run it.
-    this.workspaceTools?.setExecAllowed(this.execAllowed);
-    if (enabled) {
-      if (this.execExtension) {
-        this.registry.uninstall(this.execExtension);
-        this.execExtension = undefined;
-      }
-      if (!this.containerToolsInstalled) {
-        // `coding-tools` also owns read/write/edit; those now come from the
-        // workspace, so the whole extension goes and only `bash` comes back.
-        this.registry.uninstall(CodingTools);
-        this.registry.install(ContainerTools);
-        this.containerToolsInstalled = true;
-      }
-      if (this.workspaceExtension) {
-        this.registry.uninstall(this.workspaceExtension);
-        this.workspaceExtension = undefined;
-      }
-      const extension = this.workspaceTools
-        ? workspaceToolExtension({
-            allowed: true,
-            toolbox: this.workspaceTools,
-          })
-        : null;
-      if (extension) {
-        this.workspaceExtension = extension;
-        this.registry.install(extension);
-      }
-      return;
-    }
-
-    if (this.workspaceExtension) {
-      this.registry.uninstall(this.workspaceExtension);
-      this.workspaceExtension = undefined;
-    }
-    if (this.containerToolsInstalled) {
-      this.registry.uninstall(ContainerTools);
-      this.registry.install(CodingTools);
-      this.containerToolsInstalled = false;
-    }
-    // Back on the container tool set, `exec` comes from the legacy loader again
-    // when the account is allowed it.
-    if (this.execAllowed && !this.execExtension) {
-      void this.setExecAllowed(true);
-    }
-  }
-
-  /**
-   * Close the workspace RPC clients cached by `WorkspaceToolbox`.
-   *
-   * The platform gives a Durable Object no eviction callback, so an evicted
-   * object can only drop the map with its isolate; this is the hook the
-   * teardown paths can call. Closing twice is harmless.
-   */
-  dispose(): void {
-    this.workspaceTools?.dispose();
   }
 
   // ── SessionGateway ───────────────────────────────────────────────────────
@@ -605,84 +400,6 @@ export class AgentSession extends DurableObject<Env> implements SessionGateway {
    */
   private workspaceName(sessionId: string): string {
     return sandboxName(this.userId, sessionId);
-  }
-
-  /**
-   * The ConversationWorkspace object that owns a conversation's files, when this
-   * deployment binds one.
-   *
-   * The binding is checked, not the `computer` gate: an account that lost the
-   * flag — or a deployment that turned it off — can still own workspace objects
-   * from an earlier run, and a delete has to reach them or those files outlive
-   * the account. A half-wired Worker has no binding and therefore nothing to
-   * dispose.
-   */
-  private workspaceObjectFor(
-    sessionId: string
-  ): { dispose(): Promise<void> } | null {
-    const binding = this.env.WORKSPACE;
-    if (!binding) return null;
-    return binding.getByName(
-      workspaceName(this.userId, sessionId)
-    ) as unknown as { dispose(): Promise<void> };
-  }
-
-  /**
-   * The backup name (`<userId>:<conversation>`) a conversation's workspace is
-   * stored under, resolving a subagent child to its parent.
-   */
-  private async backupNameFor(sessionId: string): Promise<string> {
-    return this.workspaceName(await this.workspaceConversation(sessionId));
-  }
-
-  /** Whether a workspace was ever used under `name` (`workspace-used:`). */
-  private async workspaceUsed(name: string): Promise<boolean> {
-    return (
-      (await this.ctx.storage.get<WorkspaceUsed>(workspaceUsedKey(name))) !==
-      undefined
-    );
-  }
-
-  /**
-   * Erase a conversation's workspace object, or refuse to claim it is gone.
-   *
-   * The object id lives only in this instance's storage, so once a purge clears
-   * that storage the SQLite body can never be addressed again — which is why the
-   * outcomes are four, not a boolean:
-   *
-   * - `erased`: a bound object was disposed.
-   * - `none`: there is nothing to erase — no binding and the conversation never
-   *   used a workspace, or the object answered the one "fresh/empty" SQLite
-   *   error. `isFreshWorkspaceError` is deliberately narrow: any other failure
-   *   is an object that could not be reached, never "empty".
-   * - `missing`: the conversation *did* use a workspace but this Worker has no
-   *   `WORKSPACE` binding — the pair a rollback leaves behind. Reporting success
-   *   here would destroy the only name addressing files that still exist.
-   * - `failed`: the object could not be disposed. The name must survive to retry.
-   */
-  private async eraseWorkspace(
-    sessionId: string
-  ): Promise<'erased' | 'none' | 'missing' | 'failed'> {
-    const name = this.workspaceName(sessionId);
-    const workspace = this.workspaceObjectFor(sessionId);
-    if (!workspace) {
-      if (await this.workspaceUsed(name)) {
-        logAgent('session.workspace_binding_missing', { sessionId, name });
-        return 'missing';
-      }
-      return 'none';
-    }
-    try {
-      await workspace.dispose();
-      return 'erased';
-    } catch (error) {
-      if (isFreshWorkspaceError(error)) return 'none';
-      logAgent('session.workspace_dispose_failed', {
-        sessionId,
-        reason: error instanceof Error ? error.message : String(error),
-      });
-      return 'failed';
-    }
   }
 
   /**
@@ -835,21 +552,6 @@ export class AgentSession extends DurableObject<Env> implements SessionGateway {
   }
 
   /**
-   * Whether a whole-account purge is in flight for this conversation.
-   *
-   * `purge()` writes this tombstone before it touches any workspace, and the
-   * per-conversation chain makes the two orders safe: a submit already inside
-   * the chain finishes first (its files are erased after it), and one that
-   * arrives later is refused by `assertLive` instead of recreating the files the
-   * wipe is in the middle of deleting.
-   */
-  private async isPurging(sessionId: string): Promise<boolean> {
-    return (
-      (await this.ctx.storage.get<number>(`purging:${sessionId}`)) !== undefined
-    );
-  }
-
-  /**
    * live → deleting, durably.
    *
    * The tombstone and the purge intent are one write, so an eviction (or a failed
@@ -879,23 +581,6 @@ export class AgentSession extends DurableObject<Env> implements SessionGateway {
   private async purgeConversation(sessionId: string): Promise<boolean> {
     const sandbox = this.sandboxFor(sessionId);
     let complete = true;
-
-    // The workspace is a second Durable Object, and the only copy of the id that
-    // names it is the one this object holds. Dispose it first: a refusal (no
-    // binding but a workspace was used, or a dispose that failed) leaves the
-    // purge intent and the tombstone on disk, so `onStart` retries before the
-    // container or the R2 prefix is touched and while the name is still there to
-    // retry from. Its `dispose()` also precedes the Sandbox's, whose own
-    // `dispose()` clears that object's storage.
-    const erased = await this.eraseWorkspace(sessionId);
-    if (erased === 'missing' || erased === 'failed') {
-      this.dispose();
-      return false;
-    }
-    // Release this object's cached workspace clients; they point at the object
-    // just closed, and every later call dials a fresh one.
-    this.dispose();
-
     await performRemoval(
       sessionId,
       {
@@ -943,14 +628,6 @@ export class AgentSession extends DurableObject<Env> implements SessionGateway {
         if (allowed === true) return this.setExecAllowed(true);
       })
       .catch(() => {});
-    // The workspace tools are conversation-routed, so one extension serves every
-    // conversation this object resumes; only the gate has to be restored.
-    await this.ctx.storage
-      .get<boolean>(COMPUTER_ALLOWED_KEY)
-      .then((allowed) => {
-        if (allowed === true) return this.setComputerAllowed(true);
-      })
-      .catch(() => {});
 
     let pending: Map<string, PurgePending>;
     try {
@@ -974,48 +651,17 @@ export class AgentSession extends DurableObject<Env> implements SessionGateway {
         });
       });
     }
-
-    // A turn that settled (or died) before its workspace export left
-    // `export-pending:<name>`; finish it now, while nothing can write. Purges
-    // ran first so a conversation that is being erased is skipped by the
-    // archived check rather than exported back into the prefix it just lost.
-    let owed: Map<string, ExportPending>;
-    try {
-      owed = await this.ctx.storage.list<ExportPending>({
-        prefix: 'export-pending:',
-      });
-    } catch (error) {
-      logAgent('session.workspace_export_failed', {
-        reason: error instanceof Error ? error.message : String(error),
-      });
-      return;
-    }
-    for (const [key, marker] of owed) {
-      await this.withConversation(marker.sessionId, () =>
-        this.drainExportPending(marker.sessionId)
-      ).catch((error: unknown) => {
-        logAgent('session.workspace_export_failed', {
-          sessionId: marker.sessionId,
-          key,
-          reason: error instanceof Error ? error.message : String(error),
-        });
-      });
-    }
   }
 
   /**
-   * Refuse to serve a conversation that is being removed, purged or already gone.
+   * Refuse to serve a conversation that is being removed or is already gone.
    *
-   * All three states carry a tombstone (`deleted:`, `purging:`); `purge-pending:`
-   * only says whether a teardown is still owed. Serving any of them is the bug: a
-   * viewer would hold a stream on a tombstone, and a read would answer from data
-   * a purge is deleting.
+   * Both states carry the tombstone; `purge-pending:` only says whether a teardown
+   * is still owed. Serving either is the bug: a viewer would hold a stream on a
+   * tombstone, and a read would answer from data a purge is deleting.
    */
   private async assertLive(sessionId: string): Promise<void> {
-    if (
-      (await this.isArchived(sessionId)) ||
-      (await this.isPurging(sessionId))
-    ) {
+    if (await this.isArchived(sessionId)) {
       throw new ArchivedConversationError(sessionId);
     }
   }
@@ -1080,82 +726,29 @@ export class AgentSession extends DurableObject<Env> implements SessionGateway {
     const subagents = await this.ctx.storage.list<string>({
       prefix: 'subagent:',
     });
-    // Every workspace this account ever used must be erased before the names are
-    // lost, not only the conversations pi still lists: `workspace-used:` is the
-    // only record of a workspace whose transcript is already archived. The union
-    // is what makes `deleteAll()` below safe.
-    const used = await this.ctx.storage.list<WorkspaceUsed>({
-      prefix: 'workspace-used:',
-    });
-    const targets = new Set<string>();
     for (const info of sessions) {
-      if (subagents.has(`subagent:${info.id}`)) continue;
-      targets.add(info.id);
-    }
-    for (const marker of used.values()) {
       // A subagent's conversation has no workspace of its own: its container and
       // R2 prefix are the parent's, and the parent's own turn below removes them.
       // Disposing the child's name would address a container that never existed.
-      if (subagents.has(`subagent:${marker.sessionId}`)) continue;
-      targets.add(marker.sessionId);
-    }
-
-    // Fence the wipe before any object is touched: a prompt that arrives after
-    // this point must not restore a workspace the wipe is about to erase, and one
-    // already inside the conversation's chain settles first (the erase below
-    // takes that same chain). The tombstones go with `deleteAll()`; surviving a
-    // failure is the point — the account is still there, and nothing may recreate
-    // the files meanwhile.
-    if (targets.size > 0) {
-      await (
-        this.ctx.storage as unknown as {
-          put(entries: Record<string, number>): Promise<void>;
-        }
-      ).put(
-        Object.fromEntries(
-          [...targets].map((sessionId) => [`purging:${sessionId}`, Date.now()])
-        )
-      );
-    }
-
-    for (const sessionId of targets) {
-      // The workspace is its own object and the ids naming it live only in this
-      // object's storage. Erase it first and abort the wipe on any refusal:
-      // after `deleteAll()` no name survives to retry from, and a deleted
-      // account with its files still in a workspace is worse than a deletion the
-      // caller retries. The conversation's chain is held for the whole teardown,
-      // so a submit cannot create files between the erase and the container's.
-      const erased = await this.withConversation(sessionId, async () => {
-        const outcome = await this.eraseWorkspace(sessionId);
-        if (outcome === 'missing' || outcome === 'failed') return false;
-        // Before the wipe: after it the ids are unrecoverable.
-        await this.sandboxFor(sessionId)
-          .removeBackup(this.workspaceName(sessionId))
-          .catch((error: unknown) => {
-            logAgent('session.backup_remove_failed', {
-              sessionId,
-              reason: error instanceof Error ? error.message : String(error),
-            });
+      if (subagents.has(`subagent:${info.id}`)) continue;
+      // Before the wipe: after it the ids are unrecoverable.
+      await this.sandboxFor(info.id)
+        .removeBackup(this.workspaceName(info.id))
+        .catch((error: unknown) => {
+          logAgent('session.backup_remove_failed', {
+            sessionId: info.id,
+            reason: error instanceof Error ? error.message : String(error),
           });
-        await this.sandboxFor(sessionId)
-          .dispose()
-          .catch((error: unknown) => {
-            logAgent('session.sandbox_dispose_failed', {
-              sessionId,
-              reason: error instanceof Error ? error.message : String(error),
-            });
+        });
+      await this.sandboxFor(info.id)
+        .dispose()
+        .catch((error: unknown) => {
+          logAgent('session.sandbox_dispose_failed', {
+            sessionId: info.id,
+            reason: error instanceof Error ? error.message : String(error),
           });
-        return true;
-      });
-      if (!erased) {
-        this.dispose();
-        return false;
-      }
+        });
     }
-
-    // The cached clients name workspaces this account no longer owns; release
-    // them before the storage that holds the names is gone.
-    this.dispose();
 
     const conversations = sessions.length;
     await (
@@ -1289,11 +882,6 @@ export class AgentSession extends DurableObject<Env> implements SessionGateway {
      * user. Absent (an older Worker during a rolling deploy) means off.
      */
     exec?: boolean;
-    /**
-     * The request path's `agent_computer_enabled` + allowlist decision. Absent
-     * means off, so an older Worker keeps today's container tools.
-     */
-    computer?: boolean;
   }): Promise<{ accepted: boolean; operationId: string }> {
     return this.withConversation(input.sessionId, async () => {
       // A child's id is not a conversation the user may address: submitting to it
@@ -1306,21 +894,6 @@ export class AgentSession extends DurableObject<Env> implements SessionGateway {
       // check and the restore below. This also guards the workspace quota check
       // further down: it never runs for a conversation that is being removed.
       await this.assertLive(input.sessionId);
-
-      // Before the run exists: pi snapshots the registry when it admits the
-      // submission, so the tool has to be in place now or not at all. It is
-      // resolved here rather than after the quota check because the first-run
-      // import below is gated on the same effective flag (flag + binding).
-      await this.setComputerAllowed(input.computer === true);
-
-      // A flagged turn is about to write the conversation's SQLite workspace,
-      // and a turn that settled (or died) earlier may still owe its R2 copy.
-      // Both facts are durable before the run can change a file: the used
-      // marker outlives the flag (a purge refuses over it) and the pending
-      // marker is what recovery and the next submit find.
-      if (this.env.WORKSPACE) {
-        await this.beginWorkspaceTurn(input.sessionId);
-      }
 
       // The container's disk does not survive a sleep, so the previous run's files are
       // copied back before this one starts. It is a no-op when the workspace still has
@@ -1336,27 +909,6 @@ export class AgentSession extends DurableObject<Env> implements SessionGateway {
       // Re-read after the restore: the answer that matters is the one on disk
       // now, not the one this call saw before doing I/O.
       await this.assertLive(input.sessionId);
-
-      // The SQLite workspace of a conversation flagged for the first time is
-      // empty, while R2 already holds the container's backup. Put that backup
-      // where the file tools look before the run can read nothing. Behind the
-      // effective gate, so an unflagged conversation never dials the workspace
-      // and never reads the manifest; `imported:<name>` makes every later run a
-      // no-op once the backup has been migrated (a conversation with no backup
-      // stays checkable, so a backup that appears later is still imported).
-      if (this.computerAllowed) {
-        await this.importWorkspaceFromBackup(input.sessionId).catch(
-          (error: unknown) => {
-            logAgent('session.workspace_import_failed', {
-              sessionId: input.sessionId,
-              reason: error instanceof Error ? error.message : String(error),
-            });
-          }
-        );
-        // A `remove` that landed while the import was reading R2 wins; the run
-        // must not start on files the tombstone owns.
-        await this.assertLive(input.sessionId);
-      }
 
       // A workspace that has filled the disk cannot run anything useful, and the failure would
       // surface as a random command error. Refuse the prompt with the number instead.
@@ -1375,10 +927,6 @@ export class AgentSession extends DurableObject<Env> implements SessionGateway {
       // Before the run exists: pi snapshots the registry when it admits the
       // submission, so the tool has to be in place now or not at all.
       await this.setExecAllowed(input.exec === true);
-      // Both gates are known only now (`computer` was applied earlier in this
-      // method), and `exec` belongs to the workspace tool set when the workspace
-      // owns it. Rebuilding here makes the registration order irrelevant.
-      if (this.computerAllowed) this.applyComputerTools(true);
 
       // The baseline is taken before pi admits the prompt, so it covers exactly
       // the transcript that exists before this run. It must stay after
@@ -1576,29 +1124,6 @@ export class AgentSession extends DurableObject<Env> implements SessionGateway {
             reason: error instanceof Error ? error.message : String(error),
           });
         });
-
-      // The second pass: `syncUp` owns the container's copy and its manifest,
-      // and this appends the files that only the SQLite workspace has. It runs
-      // after `syncUp` (the container already wrote its side), never overwrites
-      // a path the container lists, and never fails the settlement — a backup
-      // that could not add a path is a missing rollback copy, not a failed run.
-      //
-      // Gated on the binding and on the conversation having *ever* used the
-      // workspace, not on the live flag: turning the flag off must not strand
-      // the files a flagged turn already wrote. It runs inside the
-      // conversation's chain so the manifest read and write are one critical
-      // section — a submit's import (CAN-WAIT race) or another settle cannot
-      // read the old entry list and have its union overwritten.
-      if (this.env.WORKSPACE && !(await this.isArchived(sessionId))) {
-        await this.withConversation(sessionId, () =>
-          this.exportAfterSettle(sessionId)
-        ).catch((error: unknown) => {
-          logAgent('session.workspace_export_failed', {
-            sessionId,
-            reason: error instanceof Error ? error.message : String(error),
-          });
-        });
-      }
     } finally {
       // A `remove` that landed while the copy was in flight deleted the prefix and
       // `syncUp` wrote it again; honour the deletion instead of leaving a removed
@@ -1614,228 +1139,6 @@ export class AgentSession extends DurableObject<Env> implements SessionGateway {
             });
           });
       }
-    }
-  }
-
-  /**
-   * Record that a turn may write the workspace, and finish an older export
-   * first.
-   *
-   * `workspace-used:` is written only by a turn that actually had the file
-   * tools, and it outlives both the flag and the binding — `purge`/`remove`
-   * read it to refuse erasing a workspace they cannot reach. `export-pending:`
-   * is written by the same turn, before the run can write a file, so a turn
-   * that settles (or dies) before its export leaves recovery something to find
-   * instead of a stranded SQLite body.
-   *
-   * A pending marker from an earlier turn is drained here, inside this submit's
-   * critical section and before the run changes the files it was meant to copy.
-   * Runs inside `withConversation`.
-   */
-  private async beginWorkspaceTurn(sessionId: string): Promise<void> {
-    const name = await this.backupNameFor(sessionId);
-    const pendingKey = exportPendingKey(name);
-    if ((await this.ctx.storage.get<ExportPending>(pendingKey)) !== undefined) {
-      await this.drainExportPending(sessionId);
-    }
-    if (!this.computerAllowed) return;
-    const now = Date.now();
-    await (
-      this.ctx.storage as unknown as {
-        put(
-          entries: Record<string, WorkspaceUsed | ExportPending>
-        ): Promise<void>;
-      }
-    ).put({
-      [workspaceUsedKey(name)]: { sessionId, at: now } satisfies WorkspaceUsed,
-      [pendingKey]: { sessionId, at: now } satisfies ExportPending,
-    });
-  }
-
-  /**
-   * Mark the R2 copy owed at settle time, then attempt it.
-   *
-   * Written before the attempt, so an eviction between the write and the pass
-   * is exactly the "settled but crashed before export" case recovery retries.
-   * Runs inside `withConversation`.
-   */
-  private async exportAfterSettle(sessionId: string): Promise<void> {
-    const name = await this.backupNameFor(sessionId);
-    const pendingKey = exportPendingKey(name);
-    if ((await this.ctx.storage.get<ExportPending>(pendingKey)) === undefined) {
-      if (!(await this.workspaceUsed(name))) return;
-      await this.ctx.storage.put(pendingKey, {
-        sessionId,
-        at: Date.now(),
-      } satisfies ExportPending);
-    }
-    await this.drainExportPending(sessionId);
-  }
-
-  /**
-   * Run the workspace export a pending marker says is owed.
-   *
-   * The marker is deleted only by `exportWorkspace`'s clean pass (`skipped ===
-   * 0`), which is what stamps `exported:<name>`; a partial or failed pass, or a
-   * Worker that no longer binds `WORKSPACE`, keeps it so the next submit or
-   * `onStart` retries. Claiming success over surviving files is the failure this
-   * exists to prevent.
-   *
-   * Assumes the caller holds the conversation's chain (`withConversation`), and
-   * never throws: an export is a rollback copy, not the run.
-   */
-  private async drainExportPending(sessionId: string): Promise<void> {
-    const name = await this.backupNameFor(sessionId);
-    const pendingKey = exportPendingKey(name);
-    if ((await this.ctx.storage.get<ExportPending>(pendingKey)) === undefined) {
-      return;
-    }
-    if (await this.isArchived(sessionId)) {
-      // A purge owns these files; exporting would recreate the prefix it is
-      // deleting. There is no rollback copy to keep for a removed conversation.
-      await this.ctx.storage.delete(pendingKey);
-      return;
-    }
-    if (!this.env.WORKSPACE) {
-      logAgent('session.workspace_export_binding_missing', { sessionId, name });
-      return;
-    }
-    let result: ExportResult | null;
-    try {
-      result = await this.exportWorkspaceToBackup(sessionId);
-    } catch (error) {
-      logAgent('session.workspace_export_failed', {
-        sessionId,
-        reason: error instanceof Error ? error.message : String(error),
-      });
-      return;
-    }
-    if (!result) {
-      logAgent('session.workspace_export_binding_missing', { sessionId, name });
-      return;
-    }
-    if (result.reason === 'exported' || result.reason === 'nothing-to-add') {
-      await this.ctx.storage.delete(pendingKey);
-      return;
-    }
-    logAgent('session.workspace_export_incomplete', {
-      sessionId,
-      reason: result.reason,
-      files: result.files,
-      skipped: result.skipped.length,
-    });
-  }
-
-  /**
-   * Add the files that live only in the conversation's SQLite workspace to the
-   * backup `syncUp` just wrote.
-   *
-   * The client is dialled here rather than taken from `WorkspaceToolbox`: the
-   * toolbox caches one per conversation for tool calls, and borrowing its map
-   * would couple a settlement-time pass to the tool lifecycle. The client is
-   * disposed in `finally`, so this is one stub per settled run, not a leak.
-   *
-   * `exportWorkspace` never overwrites a container path and never shrinks the
-   * manifest; this method only chooses which conversation's workspace to read,
-   * logs the outcome (if the caller does not), and reports it so the caller can
-   * tell a clean pass from a partial one. `null` means this Worker binds no
-   * workspace at all.
-   */
-  private async exportWorkspaceToBackup(
-    sessionId: string
-  ): Promise<ExportResult | null> {
-    const binding = this.env.WORKSPACE;
-    if (!binding) return null;
-    const owner = await this.workspaceConversation(sessionId);
-    const client = getWorkspace(
-      binding.getByName(
-        workspaceName(this.userId, owner)
-      ) as unknown as WorkspaceSource
-    );
-    try {
-      const result = await writeWorkspaceExport({
-        // `syncUp` names the backup after the Sandbox object, so the export has
-        // to use the same name or it would write a second prefix.
-        name: this.workspaceName(owner),
-        bucket: this.env.BACKUPS,
-        fs: {
-          readdir: (path) => client.fs.readdir(path),
-          readFile: (path) => client.fs.readFile(path),
-        },
-        storage: this.ctx.storage,
-      });
-      if (result.files > 0) {
-        logAgent('session.workspace_exported', {
-          sessionId,
-          files: result.files,
-          bytes: result.bytes,
-        });
-      }
-      return result;
-    } finally {
-      client[Symbol.dispose]();
-    }
-  }
-
-  /**
-   * Copy the conversation's R2 backup into its SQLite workspace, once.
-   *
-   * `syncDown` restores the container's copy; this is the other half, run next
-   * to it and only for a conversation whose effective `computer` gate is on. A
-   * flagged conversation that has never run the file tools has an empty
-   * workspace object and a backup full of real work, so without this its first
-   * prompt would see nothing. `importWorkspace` owns the once-only behaviour
-   * through `imported:<name>` and resumes a partial pass from `restore:<name>`.
-   *
-   * The markers live in **this object's storage** (`this.ctx.storage`), not the
-   * workspace object's: the Sandbox/workspace DO storage is not reachable over
-   * RPC (the workspace exposes a filesystem stub, not a key/value handle), and
-   * the session object already owns the per-conversation durability the submit
-   * path runs inside (`withConversation`). Keying them by the backup name keeps
-   * them a property of one conversation's migration.
-   *
-   * The client is dialled here rather than borrowed from `WorkspaceToolbox`, for
-   * the same reason as the export: the toolbox's cache belongs to the tool-call
-   * lifecycle. It is disposed in `finally`, so this is at most one stub per
-   * submitted prompt.
-   */
-  private async importWorkspaceFromBackup(sessionId: string): Promise<void> {
-    const binding = this.env.WORKSPACE;
-    if (!binding) return;
-    const owner = await this.workspaceConversation(sessionId);
-    const name = this.workspaceName(owner);
-    // Check the marker before dialling: a conversation that has already been
-    // imported must cost neither a workspace RPC nor an R2 read.
-    if ((await this.ctx.storage.get<number>(importedKey(name))) !== undefined) {
-      return;
-    }
-    const client = getWorkspace(
-      binding.getByName(
-        workspaceName(this.userId, owner)
-      ) as unknown as WorkspaceSource
-    );
-    try {
-      const result = await importWorkspace({
-        // `syncDown` names the backup after the Sandbox object, so the import has
-        // to read the same prefix.
-        name,
-        bucket: this.env.BACKUPS,
-        fs: {
-          mkdir: (path, options) => client.fs.mkdir(path, options),
-          writeFile: (path, content) => client.fs.writeFile(path, content),
-        },
-        storage: this.ctx.storage,
-      });
-      if (result.files > 0) {
-        logAgent('session.workspace_imported', {
-          sessionId,
-          files: result.files,
-          bytes: result.bytes,
-          skipped: result.skipped.length,
-        });
-      }
-    } finally {
-      client[Symbol.dispose]();
     }
   }
 

@@ -106,13 +106,6 @@ export function getSettingGroups(): SettingGroup[] {
       description: 'The exec tool: off by default, allowlisted per user',
       tab: 'user',
     },
-    {
-      name: 'agent_workspace',
-      title: 'Agent Workspace',
-      description:
-        'File tools backed by the conversation workspace: off by default, allowlisted per user',
-      tab: 'user',
-    },
 
     // Auth
     {
@@ -491,27 +484,6 @@ export function getSettings(): Setting[] {
         'Allowed users (comma-separated emails or user ids; empty = nobody)',
       type: 'text',
       group: 'agent_exec',
-      tab: 'user',
-    },
-
-    // ─── Users / Agent workspace ─────────────────────────────────────
-    // The workspace file tools (read, ls, find, grep, write, edit, delete).
-    // Same two-part gate as exec: the switch alone, or an allowlist alone,
-    // opens nothing, and an empty allowlist is nobody.
-    {
-      name: 'agent_computer_enabled',
-      title: 'Enable the workspace file tools',
-      type: 'switch',
-      group: 'agent_workspace',
-      tab: 'user',
-      defaultValue: 'false',
-    },
-    {
-      name: 'agent_computer_allowlist',
-      title:
-        'Allowed users (comma-separated emails or user ids; empty = nobody)',
-      type: 'text',
-      group: 'agent_workspace',
       tab: 'user',
     },
 

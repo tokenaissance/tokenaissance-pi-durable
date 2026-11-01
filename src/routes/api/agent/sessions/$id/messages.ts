@@ -1,6 +1,5 @@
 import { createFileRoute } from '@tanstack/react-router';
 import { chargeAgentPrompt, type ChargeResult } from '@/server/agent/billing';
-import { computerAllowedForUser } from '@/server/agent/computer-gate';
 import { execAllowedFor } from '@/server/agent/exec-gate';
 import {
   AGENT_QUOTA,
@@ -121,14 +120,6 @@ async function POST({
         id: session.user.id,
         email: session.user.email,
       });
-      // The same two-part gate for the workspace file tools: switch + allowlist,
-      // resolved where the config table and the identity are both reachable. The
-      // object checks its own binding and degrades to the container tools if it
-      // is absent.
-      const computer = await computerAllowedForUser({
-        id: session.user.id,
-        email: session.user.email,
-      });
 
       const receipt = await sessionGatewayFor(session.user.id).submit({
         sessionId: params.id,
@@ -140,7 +131,6 @@ async function POST({
         // charge the tokens it is about to spend.
         freeRun: charge.free,
         exec,
-        computer,
       });
       // Audit: the submission is what spends model tokens.
       await recordEvent({

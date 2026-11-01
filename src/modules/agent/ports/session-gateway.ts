@@ -91,8 +91,6 @@ export interface SessionGateway {
    *   charge its tokens (optional for the same rolling-deploy reason)
    * - exec: the request path's code-execution gate for this user; absent means
    *   off, so an older Worker calling a newer object cannot open the tool
-   * - computer: the request path's workspace file-tools gate for this user;
-   *   absent means off, so an older Worker keeps the container file tools
    */
   submit(input: {
     sessionId: string;
@@ -102,7 +100,6 @@ export interface SessionGateway {
     reserved?: number;
     freeRun?: boolean;
     exec?: boolean;
-    computer?: boolean;
   }): Promise<{ accepted: boolean; operationId: string }>;
 
   /**
