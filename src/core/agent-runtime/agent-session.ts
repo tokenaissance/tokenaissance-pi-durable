@@ -389,13 +389,17 @@ export class AgentSession extends DurableObject<Env> implements SessionGateway {
   private async setExecAllowed(allowed: boolean): Promise<void> {
     const changed = this.execAllowed !== allowed;
     this.execAllowed = allowed;
-    const extension = execToolExtension(this.env, {
-      env: this.env,
-      // `ctx.exports` is how the loaded worker reaches the egress gateway;
-      // a service binding back to this Worker deadlocks the response body.
-      exports: this.ctx.exports as unknown as ExecEgressExports,
-      allowed: () => this.execAllowed,
-    });
+    // With the workspace installed, `exec` is one of its tools (phase 2): the
+    // legacy loader path must not also register a tool with that name.
+    const extension = this.computerAllowed
+      ? null
+      : execToolExtension(this.env, {
+          env: this.env,
+          // `ctx.exports` is how the loaded worker reaches the egress gateway;
+          // a service binding back to this Worker deadlocks the response body.
+          exports: this.ctx.exports as unknown as ExecEgressExports,
+          allowed: () => this.execAllowed,
+        });
 
     if (!extension) {
       if (this.execExtension) {
@@ -417,6 +421,9 @@ export class AgentSession extends DurableObject<Env> implements SessionGateway {
             reason: error instanceof Error ? error.message : String(error),
           });
         });
+      // With the workspace installed, `exec` is one of its tools; flipping the
+      // gate has to rebuild that set or the old capability outlives the check.
+      if (this.computerAllowed) this.applyComputerTools(true);
     }
   }
 
@@ -462,13 +469,24 @@ export class AgentSession extends DurableObject<Env> implements SessionGateway {
 
   /** Point the registry at the tool set the effective gate selects. */
   private applyComputerTools(enabled: boolean): void {
+    // The workspace tool set is rebuilt per gate state: `exec` is only offered
+    // when this run is allowed to run it.
+    this.workspaceTools?.setExecAllowed(this.execAllowed);
     if (enabled) {
+      if (this.execExtension) {
+        this.registry.uninstall(this.execExtension);
+        this.execExtension = undefined;
+      }
       if (!this.containerToolsInstalled) {
         // `coding-tools` also owns read/write/edit; those now come from the
         // workspace, so the whole extension goes and only `bash` comes back.
         this.registry.uninstall(CodingTools);
         this.registry.install(ContainerTools);
         this.containerToolsInstalled = true;
+      }
+      if (this.workspaceExtension) {
+        this.registry.uninstall(this.workspaceExtension);
+        this.workspaceExtension = undefined;
       }
       const extension = this.workspaceTools
         ? workspaceToolExtension({
@@ -491,6 +509,11 @@ export class AgentSession extends DurableObject<Env> implements SessionGateway {
       this.registry.uninstall(ContainerTools);
       this.registry.install(CodingTools);
       this.containerToolsInstalled = false;
+    }
+    // Back on the container tool set, `exec` comes from the legacy loader again
+    // when the account is allowed it.
+    if (this.execAllowed && !this.execExtension) {
+      void this.setExecAllowed(true);
     }
   }
 

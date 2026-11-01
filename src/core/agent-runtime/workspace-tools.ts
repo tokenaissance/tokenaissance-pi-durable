@@ -49,6 +49,7 @@ import {
   type BridgeContainerFs,
   type BridgeWorkspaceFs,
 } from './workspace-bridge';
+import { EXEC_BACKEND_ID } from './workspace-ids';
 
 /** Tools an interrupted call may safely repeat. */
 export const REPLAY_SAFE = new Set([
@@ -388,11 +389,15 @@ export function sandboxContainerFs(
 
 /** The Pi file tools as registry registrations. */
 export function createWorkspaceTools(
-  source: WorkspaceToolSource
+  source: WorkspaceToolSource,
+  execAllowed = false
 ): ToolRegistration[] {
   const { tools, execute } = createPiTools({
     workspace: routedWorkspace,
     root: WORKSPACE_ROOT,
+    // `{}` offers no backend, so `exec` is absent exactly as it is for an
+    // account outside the allowlist; the gate is the only thing that flips it.
+    exec: execAllowed ? { [EXEC_BACKEND_ID]: {} } : {},
   });
   return tools.map((tool) =>
     toWorkspaceToolRegistration(tool, execute, (conversationId) =>
@@ -436,13 +441,26 @@ export class WorkspaceToolbox {
   private readonly containers = new Map<string, BridgeContainerFs>();
   private tools?: ToolRegistration[];
   private cachedExtension?: Extension;
+  private execAllowed = false;
 
   constructor(options: WorkspaceToolboxOptions) {
     this.options = options;
     this.env = options.env;
   }
 
-  /** The registry extension, built once on first install. */
+  /**
+   * Flip the `exec` gate. The registrations are rebuilt because `exec` is
+   * declared at construction time: a cached tool list would keep offering it
+   * after the account lost the gate.
+   */
+  setExecAllowed(allowed: boolean): void {
+    if (this.execAllowed === allowed) return;
+    this.execAllowed = allowed;
+    this.tools = undefined;
+    this.cachedExtension = undefined;
+  }
+
+  /** The registry extension, built once per gate state. */
   extension(): Extension {
     this.cachedExtension ??= {
       name: WORKSPACE_EXTENSION,
@@ -453,9 +471,12 @@ export class WorkspaceToolbox {
 
   /** The registrations, built once. */
   registrations(): readonly ToolRegistration[] {
-    this.tools ??= createWorkspaceTools({
-      workspaceFor: (conversationId) => this.workspaceFor(conversationId),
-    });
+    this.tools ??= createWorkspaceTools(
+      {
+        workspaceFor: (conversationId) => this.workspaceFor(conversationId),
+      },
+      this.execAllowed
+    );
     return this.tools;
   }
 

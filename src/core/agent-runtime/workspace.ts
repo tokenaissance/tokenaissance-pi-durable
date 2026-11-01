@@ -11,17 +11,60 @@
  * dials once per conversation and then holds — the filesystem is an RPC target,
  * never a per-call client.
  *
- * Phase 1 has no backends. `WorkerJavaScriptBackend` arrives in phase 2 and the
- * container backend in phase 3, so `workspace.runtime` is empty for now and
- * `stats()` reads the local filesystem directly.
+ * The `WorkerJavaScriptBackend` runs the model's `exec` code here: same
+ * `LOADER`, same `ExecEgressGateway` as `globalOutbound`, so the model writes
+ * JavaScript against this workspace and the network still goes through
+ * `assertEgressUrl`. The container backend arrives in phase 3.
  */
 import { Workspace, type WorkspaceStub } from '@cloudflare/computer';
+import { WorkerJavaScriptBackend } from '@cloudflare/computer/backends/worker-javascript';
 import { DurableObject } from 'cloudflare:workers';
 
 import type { Env } from './env';
+import { EXEC_BACKEND_ID } from './workspace-ids';
 
 /** Root the file tools see. */
 const WORKSPACE_ROOT = '/workspace';
+
+export { EXEC_BACKEND_ID } from './workspace-ids';
+
+/** The CPU budget one `exec` call gets; the platform kills the run at this. */
+const MAX_CPU_MS = 10_000;
+
+/** Wall clock per `exec` call, matching the previous tool's ceiling. */
+const EXEC_TIMEOUT_MS = 30_000;
+
+/** The slice of the Worker Loader binding the runtime backend calls. */
+interface RuntimeLoader {
+  load(code: {
+    compatibilityDate: string;
+    compatibilityFlags?: string[];
+    limits?: { cpuMs?: number };
+    mainModule: string;
+    modules: Record<string, string | { js?: string }>;
+    globalOutbound?: Fetcher | null;
+  }): { getEntrypoint(name?: string): unknown };
+}
+
+/** The exported egress entrypoint this object hands the backend as a `Fetcher`. */
+interface WorkspaceExports {
+  ExecEgressGateway(input: { props: { conversationId: string } }): Fetcher;
+}
+
+/**
+ * The conversation a workspace object serves, from its own name.
+ *
+ * `workspaceName()` builds `ws:<userId>:<conversationId>`; the runtime props only
+ * need the conversation, because the gateway keys its token by it.
+ */
+export function conversationIdFromWorkspaceName(
+  name: string | undefined
+): string | null {
+  if (!name) return null;
+  const cut = name.lastIndexOf(':');
+  if (cut < 0 || cut === name.length - 1) return null;
+  return name.slice(cut + 1);
+}
 
 /** What the quota check needs to know about one workspace. */
 export interface WorkspaceStats {
@@ -44,7 +87,53 @@ export function isFreshWorkspaceError(error: unknown): boolean {
 }
 
 export class ConversationWorkspace extends DurableObject<Env> {
-  readonly workspace = new Workspace({ storage: this.ctx.storage });
+  readonly workspace = new Workspace({
+    storage: this.ctx.storage,
+    backends: this.execBackends(),
+  });
+
+  /**
+   * The JavaScript runtime, when this deployment can host one.
+   *
+   * No `LOADER` means no backend: the file tools still work (that is the point
+   * of phase 1), and `createPiTools` simply offers no `exec`. The egress gateway
+   * is the same exported entrypoint the hand-rolled exec worker used, so
+   * `assertEgressUrl` keeps deciding and the secret never reaches the loaded
+   * worker.
+   */
+  private execBackends(): WorkerJavaScriptBackend[] {
+    const loader = this.env.LOADER;
+    if (!loader) {
+      console.log(
+        JSON.stringify({
+          scope: 'agent',
+          event: 'workspace.backend_missing',
+          reason: 'no LOADER binding',
+        })
+      );
+      return [];
+    }
+    const conversationId = conversationIdFromWorkspaceName(this.ctx.id.name);
+    if (!conversationId) return [];
+    const exports = this.ctx.exports as unknown as WorkspaceExports;
+    return [
+      new WorkerJavaScriptBackend({
+        // The binding's `load()` is optional in our `Env` (a test stub only
+        // implements `get`); the platform always provides it.
+        loader: loader as unknown as RuntimeLoader,
+        id: EXEC_BACKEND_ID,
+        root: WORKSPACE_ROOT,
+        maxCpuMs: MAX_CPU_MS,
+        defaultTimeoutMs: EXEC_TIMEOUT_MS,
+        maxTimeoutMs: EXEC_TIMEOUT_MS,
+        onInterrupt: 'fail',
+        egress: {
+          mode: 'http-gateway',
+          gateway: exports.ExecEgressGateway({ props: { conversationId } }),
+        },
+      }),
+    ];
+  }
 
   /**
    * The handle `getWorkspace()` expects. `Workspace` is a local class, not an

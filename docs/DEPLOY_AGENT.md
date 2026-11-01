@@ -579,6 +579,14 @@ killed inside 2× the CPU budget while the session still answers; `/api/health` 
 child shares the parent's container. Verified 11/11 on dev at 0.3.0; the workspace
 health assertion is the twelfth check.
 
+**Which path `exec` takes (since 0.4.1).** An account with the Computer flag runs
+`exec` on the workspace's `WorkerJavaScriptBackend` — same `LOADER`, same
+`ctx.exports.ExecEgressGateway` as `globalOutbound`, CPU capped at 10 s, `onInterrupt: 'fail'`.
+An account with `agent_exec_enabled` but not the Computer flag keeps the legacy loader path in
+`exec-worker.ts`, because it has no workspace to run in. Both answer the same gate and the same
+gateway; only the host of the program differs. Phase 3 removes the legacy path once the
+container backend stops being experimental and `bash`/`/files` move with it.
+
 ## 3e. The conversation workspace: SQLite-backed file tools
 
 `ConversationWorkspace` is a second Durable Object a conversation can own: one per

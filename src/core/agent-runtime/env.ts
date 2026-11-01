@@ -94,6 +94,23 @@ export interface AgentSessionEnv extends SandboxEnv {
    */
   readonly LOADER?: {
     get(name: string | null, loader: () => unknown): Promise<unknown>;
+    /**
+     * The Dynamic Worker form Cloudflare Computer's runtime uses: it compiles
+     * the module once and hands back a stub, so the backend owns the cache.
+     */
+    load?(code: {
+      compatibilityDate: string;
+      compatibilityFlags?: string[];
+      limits?: { cpuMs?: number };
+      mainModule: string;
+      modules: Record<string, string | { js?: string }>;
+      globalOutbound?: Fetcher | null;
+    }): {
+      getEntrypoint(
+        name?: string,
+        options?: { limits?: { cpuMs?: number } }
+      ): unknown;
+    };
   };
 
   /**
