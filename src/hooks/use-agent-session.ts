@@ -5,11 +5,13 @@ import { queryOptions, useQuery, useQueryClient } from '@tanstack/react-query';
 
 import {
   emptyView,
+  streamFailureFromError,
   type AgentView,
   type TranscriptEntry,
 } from '@/modules/agent/domain';
 import { apiGet } from '@/lib/api-client';
 import { agentKeys } from '@/hooks/agent-keys';
+import { applyStreamFailure } from '@/hooks/agent-stream-cache';
 
 export const agentViewQueryOptions = (id: string) =>
   queryOptions({
@@ -36,7 +38,21 @@ export const agentViewQueryOptions = (id: string) =>
 
 export function useAgentView(id: string): AgentView {
   const queryClient = useQueryClient();
-  const { data } = useQuery({ ...agentViewQueryOptions(id), enabled: !!id });
+  const { data, error } = useQuery({
+    ...agentViewQueryOptions(id),
+    enabled: !!id,
+  });
+
+  // The transcript read can be the first request to learn that the
+  // conversation is missing (a foreign id, a removed one, an expired session).
+  // Fold that into the same cached view the stream writes, so the page has one
+  // answer: an error the page never renders is how a 404 became an empty
+  // conversation with a live composer.
+  useEffect(() => {
+    if (!id || !error) return;
+    const failure = streamFailureFromError(error);
+    if (failure) applyStreamFailure(queryClient, id, failure);
+  }, [id, error, queryClient]);
 
   // Unmount and a conversation change both unsubscribe this observer, and the
   // consumer above turns that into an abort. Cancelling explicitly keeps the

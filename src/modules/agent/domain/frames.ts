@@ -17,6 +17,7 @@ import type {
   ToolSlot,
   TranscriptEntry,
 } from './session';
+import type { StreamFailure } from './stream-failure';
 
 /** What the conversation view holds: committed entries plus in-flight text. */
 export interface AgentView {
@@ -49,6 +50,13 @@ export interface AgentView {
    * `host_lost` / `retired`) never sets it.
    */
   streamError?: string;
+  /**
+   * A refusal that was not a frame: the typed failure the transport (or the
+   * transcript read) stopped on. `streamError` is the sentence to show; this is
+   * what the page reasons about, so a missing conversation is not rendered as an
+   * empty one.
+   */
+  streamFailure?: StreamFailure;
 }
 
 export const emptyView: AgentView = {
@@ -616,4 +624,48 @@ export function applyFrames(
   frames: readonly StreamFrame[]
 ): AgentView {
   return frames.reduce(applyFrame, view);
+}
+
+/**
+ * Record a terminal refusal in the view.
+ *
+ * It ends whatever this page believed was running (the stream is gone, so the
+ * next frame will never arrive) and keeps the sentence visible. A later
+ * snapshot rebuilds the view from scratch and clears it, which is the only way
+ * back: the refusal itself is final.
+ */
+export function applyStreamFailure(
+  view: AgentView,
+  failure: StreamFailure
+): AgentView {
+  return {
+    ...view,
+    running: false,
+    streamError: failure.message,
+    streamFailure: failure,
+  };
+}
+
+/**
+ * Whether the server said this conversation does not exist (or was removed).
+ *
+ * A foreign id and a removed conversation are both final, and both must not be
+ * rendered as "an empty conversation you can talk to": the composer would post
+ * into a route that will answer 404.
+ */
+export function conversationMissing(view: AgentView): boolean {
+  return (
+    view.streamFailure?.kind === 'not_found' ||
+    view.streamFailure?.kind === 'gone'
+  );
+}
+
+/**
+ * Whether the page should show its "ask the agent" placeholder.
+ *
+ * Extracted from the page so the empty state has one definition: a refusal is
+ * not an empty conversation, and neither is one that already has text.
+ */
+export function showsEmptyConversation(view: AgentView): boolean {
+  return view.entries.length === 0 && !view.live && !view.streamError;
 }

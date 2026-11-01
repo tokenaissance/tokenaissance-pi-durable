@@ -63,25 +63,6 @@ export interface RestoreWatermark {
   lastKey: string | null;
 }
 
-export interface SyncResult {
-  files: number;
-  bytes: number;
-  skipped: string[];
-  /**
-   * Why nothing was copied, or which side of the restore failed, when it did.
-   * Diagnostic, not logic.
-   */
-  reason?:
-    | 'no-binding'
-    | 'workspace-not-empty'
-    | 'no-manifest'
-    | 'restored'
-    | 'restore-failed'
-    | 'restore-list-failed'
-    | 'empty-workspace-kept-backup'
-    | 'collect-failed';
-}
-
 /** `workspaces/<userId>:<conversation>/…`; one prefix per conversation, so removal can delete one. */
 export function workspaceKey(sessionId: string, path: string): string {
   return `workspaces/${sessionId}/${path}`;

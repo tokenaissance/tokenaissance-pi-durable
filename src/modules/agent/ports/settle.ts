@@ -7,8 +7,8 @@
  * the object's own accounting, not a client request that could pay nothing.
  *
  * Why a port?
- * - The entities and use-cases stay free of `fetch`, service bindings and
- *   Cloudflare types; the adapter lives in `src/core/agent-runtime/`.
+ * - The entities and the request path stay free of `fetch`, service bindings
+ *   and Cloudflare types; the adapter lives in `src/core/agent-runtime/`.
  * - Testable: the counting fake the settlement tests use implements this.
  * - The intent is also the durable record of a settlement that has not been
  *   accepted yet, so it must be JSON — plain fields only.

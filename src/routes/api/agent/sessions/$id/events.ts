@@ -35,12 +35,22 @@ const HEARTBEAT_MS = 15 * 1000;
 const IDLE_ROTATE_MS = 5 * 60 * 1000;
 
 /**
- * Backlog guard: this many host chunks inside one second means the consumer is
- * not draining (slow network, backgrounded tab), so we end with `lag` and let it
- * reconnect into a fresh snapshot instead of buffering without bound.
+ * There is deliberately no `lag` guard on this route.
+ *
+ * The heuristic it replaces counted `pull` calls per second, and `pull` runs
+ * only when the consumer wants more: the stream calls it after the reader takes
+ * the previous chunk, so the count measures the consumer's own pace. It could
+ * therefore never fire for a slow consumer (a slow consumer simply pulls
+ * slower) and it did fire for a fast one whenever the host produced more than
+ * 500 frames inside a second — a snapshot plus a long batch, which is a burst,
+ * not lag. The backlog it claimed to bound cannot accumulate here either: one
+ * `pull` reads one host chunk and enqueues one chunk into a queue whose
+ * high-water mark is one chunk, so a consumer that stops reading stops `pull`
+ * and the backpressure reaches the host reader. What still recycles a
+ * connection is measured, not inferred: ROTATE_MS and IDLE_ROTATE_MS below.
+ * (`lag` remains a reason the *client* tolerates and reconnects on, so an older
+ * server still speaking it stays compatible.)
  */
-const LAG_WINDOW_MS = 1_000;
-const LAG_MAX_CHUNKS = 500;
 
 const encoder = new TextEncoder();
 const keepalive = encoder.encode(': keepalive\n\n');
@@ -59,15 +69,14 @@ function endFrame(reason: string): Uint8Array {
  * never parses or rewrites frames: the client still treats `snapshot` as a
  * rebuild, `batch` as an append and `end` as the close signal.
  *
- * Three end reasons originate *here* rather than in the host (which only emits
+ * Two end reasons originate *here* rather than in the host (which only emits
  * stopped/cancelled/session_closed/retired/listener_error):
  * - `rotate` — the connection hit ROTATE_MS, or the host went idle for
  *   IDLE_ROTATE_MS.
- * - `lag` — chunks arrived faster than the consumer drained them.
  * - `host_lost` — the host pipe ended or threw without forwarding its own end.
  *   That is an eviction or a deploy, not a failed run: the client reconnects
  *   into a fresh snapshot. It must not read as a terminal `error`.
- * The client reconnects on all three, and on the host's `retired` (the document
+ * The client reconnects on both, and on the host's `retired` (the document
  * incarnation is gone, which is what a deploy looks like from the host side).
  * Every other host reason is final.
  *
@@ -120,7 +129,6 @@ async function GET({
   const startedAt = Date.now();
 
   let closed = false;
-  let recentChunks: number[] = [];
   // Whether the host's own `end` frame already went downstream. A second,
   // fabricated end after it would overwrite the real reason on the client.
   let forwardedEnd = false;
@@ -197,12 +205,6 @@ async function GET({
         }
 
         const now = Date.now();
-        recentChunks = recentChunks.filter((at) => now - at < LAG_WINDOW_MS);
-        recentChunks.push(now);
-        if (recentChunks.length > LAG_MAX_CHUNKS) {
-          closeWith(controller, 'lag', !forwardedEnd);
-          return;
-        }
 
         // The DO emits one frame per chunk; the tail closes the case where a
         // transport splits `event: end` across two reads. Match the SSE field

@@ -30,7 +30,12 @@ import { Files } from '@cloudflare/sandbox';
 import { DurableObject } from 'cloudflare:workers';
 
 import type { SandboxEnv } from './env';
-import type { SandboxStub } from './sandbox-env';
+import type {
+  ExecResult,
+  ExecStatus,
+  SandboxRpc,
+  SyncResult,
+} from './sandbox-rpc';
 import {
   collectWorkspace,
   escapingType,
@@ -47,7 +52,6 @@ import {
   type BackupFile,
   type BackupManifest,
   type RestoreWatermark,
-  type SyncResult,
 } from './workspace-backup';
 
 /** How long an idle container is kept alive (drawing: 官方示例 10 分钟). */
@@ -67,29 +71,11 @@ const DEFAULT_EXEC_TIMEOUT_MS = 30_000;
 /** Workspace root; every session gets a directory under it. */
 const WORKSPACE_ROOT = '/workspace';
 
-/**
- * What ended a command.
- *
- * `exitCode` alone cannot say: a cancelled command and a timed-out one both end
- * without an exit status of their own, and the old code folded both into 124. The
- * status is what lets a caller tell "the user pressed Stop" from "the command ran
- * too long" without reading a message.
- */
-export type ExecStatus = 'ok' | 'failed' | 'timeout' | 'cancelled';
-
 /** The conventional shell status for a command interrupted by SIGINT. */
 const CANCELLED_EXIT_CODE = 130;
 
 /** The conventional status for a command killed by its own timeout. */
 const TIMEOUT_EXIT_CODE = 124;
-
-export interface ExecResult {
-  exitCode: number;
-  stdout: string;
-  stderr: string;
-  /** Whether the command succeeded, exited non-zero, timed out, or was cancelled. */
-  status: ExecStatus;
-}
 
 /** Why a command's controller was aborted; stored as the signal's reason. */
 type AbortCause = 'timeout' | 'cancelled';
@@ -139,15 +125,35 @@ export class OutsideWorkspaceError extends Error {
   }
 }
 
-export class Sandbox extends DurableObject<SandboxEnv> implements SandboxStub {
+export class Sandbox extends DurableObject<SandboxEnv> implements SandboxRpc {
   constructor(ctx: DurableObjectState, env: SandboxEnv) {
     super(ctx, env);
     // A fresh instance starts with no container, but the object may have been
     // evicted while the container kept running: re-arm the timeout so the
     // instance we hand out is the instance that gets reclaimed.
     const container = this.ctx.container;
-    if (container?.running)
-      container.setInactivityTimeout(INACTIVITY_TIMEOUT_MS);
+    if (container?.running) this.armInactivityTimeout(container);
+  }
+
+  /**
+   * The in-flight `setInactivityTimeout` call, if one was made.
+   *
+   * `setInactivityTimeout` is async in the platform (the local shim used to
+   * declare it `void`). Both call sites are synchronous — the constructor cannot
+   * await, and `container()` stays sync so `files()` can build on it — so the
+   * promise is remembered and awaited by `dispose()` before `deleteAll()`.
+   */
+  private inactivityTimeout: Promise<void> | null = null;
+
+  private armInactivityTimeout(container: Container): void {
+    // A timeout that could not be armed is not a reason to break a running
+    // container, but it is a fact an operator should see. `dispose()` still
+    // waits for the attempt to settle.
+    this.inactivityTimeout = container
+      .setInactivityTimeout(INACTIVITY_TIMEOUT_MS)
+      .catch((error: unknown) => {
+        logAgentError('sandbox.inactivity_timeout_failed', error);
+      });
   }
 
   /** The container, started on first use in this instance. */
@@ -168,7 +174,7 @@ export class Sandbox extends DurableObject<SandboxEnv> implements SandboxStub {
         // exposure is the user's own workspace plus whatever they ask for.
         enableInternet: true,
       });
-      container.setInactivityTimeout(INACTIVITY_TIMEOUT_MS);
+      this.armInactivityTimeout(container);
     }
     return container;
   }
@@ -189,19 +195,36 @@ export class Sandbox extends DurableObject<SandboxEnv> implements SandboxStub {
   }
 
   /**
+   * The R2 prefix this object owns: its own name, `<userId>:<conversationId>`.
+   *
+   * The object is addressed by that name (`addressing.ts`), so this is the same value
+   * every caller used to pass in — with no way for the two to disagree, which is how
+   * the files route came to send the bare conversation id to one method and the
+   * namespaced name to another.
+   */
+  private get workspaceId(): string {
+    const name = this.ctx.id.name;
+    if (!name) {
+      throw new Error(
+        'The Sandbox object must be named "<userId>:<conversationId>" (addressing.ts)'
+      );
+    }
+    return name;
+  }
+
+  /**
    * The workspace root.
    *
    * One container serves one conversation, so the container's `/workspace` *is* the
    * workspace — there is no per-conversation subdirectory, and no parent directory
-   * for a run to escape into. `sessionId` stays in the signature because callers
-   * address the Sandbox object with it.
+   * for a run to escape into.
    */
-  workspaceDir(_sessionId: string): string {
+  workspaceDir(): string {
     return WORKSPACE_ROOT;
   }
 
   /** Absolute path inside the workspace; anything else is refused. */
-  workspacePath(_sessionId: string, path: string): string {
+  workspacePath(path: string): string {
     if (path.includes('\0')) throw new OutsideWorkspaceError(path);
     const absolute = path.startsWith('/')
       ? path
@@ -217,8 +240,8 @@ export class Sandbox extends DurableObject<SandboxEnv> implements SandboxStub {
   }
 
   /** Create the workspace if missing. */
-  async ensureWorkspace(sessionId: string): Promise<string> {
-    const dir = this.workspaceDir(sessionId);
+  async ensureWorkspace(): Promise<string> {
+    const dir = this.workspaceDir();
     const files = this.files();
     try {
       await files.stat(dir);
@@ -237,10 +260,11 @@ export class Sandbox extends DurableObject<SandboxEnv> implements SandboxStub {
   /**
    * Processes this object started and has not seen exit.
    *
-   * `killAll` needs them at teardown. A single command is stopped through
-   * `killCommand`, by the id its caller chose.
+   * One object is one conversation, so one set is enough: `killAll` needs them at
+   * teardown. A single command is stopped through `killCommand`, by the id its caller
+   * chose.
    */
-  private readonly running = new Map<string, Set<ExecProcess>>();
+  private readonly running = new Set<ExecProcess>();
 
   /**
    * Commands a caller can still stop, keyed by the id it supplied.
@@ -262,16 +286,10 @@ export class Sandbox extends DurableObject<SandboxEnv> implements SandboxStub {
    */
   private readonly stopped = new Set<string>();
 
-  private track(sessionId: string, process: ExecProcess): () => void {
-    let set = this.running.get(sessionId);
-    if (!set) {
-      set = new Set();
-      this.running.set(sessionId, set);
-    }
-    set.add(process);
+  private track(process: ExecProcess): () => void {
+    this.running.add(process);
     return () => {
-      set.delete(process);
-      if (set.size === 0) this.running.delete(sessionId);
+      this.running.delete(process);
     };
   }
 
@@ -329,16 +347,15 @@ export class Sandbox extends DurableObject<SandboxEnv> implements SandboxStub {
   }
 
   /**
-   * Kill every command this session still has running; returns how many were signalled.
+   * Kill every command this conversation still has running; returns how many were
+   * signalled.
    *
    * Teardown only — `cleanup` and shutdown, never one request. Killing is best
    * effort: a process that exited a moment ago is gone, not an error.
    */
-  async killAll(sessionId: string): Promise<number> {
-    const set = this.running.get(sessionId);
-    if (!set) return 0;
+  async killAll(): Promise<number> {
     let killed = 0;
-    for (const process of [...set]) {
+    for (const process of [...this.running]) {
       try {
         process.kill();
         killed += 1;
@@ -349,9 +366,9 @@ export class Sandbox extends DurableObject<SandboxEnv> implements SandboxStub {
     // The ids go with the processes; a later `killCommand` must not abort a
     // controller for a command this teardown just killed.
     for (const [commandId, command] of this.commands) {
-      if (set.has(command.process)) this.commands.delete(commandId);
+      if (this.running.has(command.process)) this.commands.delete(commandId);
     }
-    this.running.delete(sessionId);
+    this.running.clear();
     return killed;
   }
 
@@ -405,7 +422,6 @@ export class Sandbox extends DurableObject<SandboxEnv> implements SandboxStub {
    * had no exit status of its own (timeout or cancellation).
    */
   async execStream(
-    sessionId: string,
     argv: string[],
     opts: {
       timeoutMs?: number;
@@ -414,7 +430,7 @@ export class Sandbox extends DurableObject<SandboxEnv> implements SandboxStub {
       commandId?: string;
     } = {}
   ): Promise<ReadableStream<Uint8Array>> {
-    const dir = await this.ensureWorkspace(sessionId);
+    const dir = await this.ensureWorkspace();
     const container = this.requireContainer();
 
     const timeoutMs = opts.timeoutMs ?? DEFAULT_EXEC_TIMEOUT_MS;
@@ -428,7 +444,7 @@ export class Sandbox extends DurableObject<SandboxEnv> implements SandboxStub {
       signal: controller.signal,
     });
 
-    const untrack = this.track(sessionId, process);
+    const untrack = this.track(process);
     const release = this.registerCommand(opts.commandId, process, controller);
 
     const encoder = new TextEncoder();
@@ -598,7 +614,6 @@ export class Sandbox extends DurableObject<SandboxEnv> implements SandboxStub {
   }
 
   async exec(
-    sessionId: string,
     argv: string[],
     opts: {
       timeoutMs?: number;
@@ -607,7 +622,7 @@ export class Sandbox extends DurableObject<SandboxEnv> implements SandboxStub {
       commandId?: string;
     } = {}
   ): Promise<ExecResult> {
-    const dir = await this.ensureWorkspace(sessionId);
+    const dir = await this.ensureWorkspace();
     const container = this.requireContainer();
 
     const timeoutMs = opts.timeoutMs ?? DEFAULT_EXEC_TIMEOUT_MS;
@@ -625,7 +640,7 @@ export class Sandbox extends DurableObject<SandboxEnv> implements SandboxStub {
         env: { HOME: dir, ...opts.env },
         signal: controller.signal,
       });
-      untrack = this.track(sessionId, process);
+      untrack = this.track(process);
       release = this.registerCommand(opts.commandId, process, controller);
       const { exitCode, stdout, stderr } = await process.output();
       // The command is over; a timeout firing from here on would mislabel it.
@@ -703,14 +718,9 @@ export class Sandbox extends DurableObject<SandboxEnv> implements SandboxStub {
    * looks inside it can read or overwrite something outside. `lstat` is used rather than
    * `stat` for exactly that reason: `stat` follows the link and reports a harmless file.
    */
-  private async assertNoSymlink(
-    sessionId: string,
-    path: string
-  ): Promise<void> {
+  private async assertNoSymlink(path: string): Promise<void> {
     const linked = await findSymlink(path, async (component) => {
-      const info = await this.files().lstat(
-        this.workspacePath(sessionId, component)
-      );
+      const info = await this.files().lstat(this.workspacePath(component));
       return { type: String(info.type) };
     });
     if (linked) throw new Error(`symlink refused: ${linked}`);
@@ -723,30 +733,20 @@ export class Sandbox extends DurableObject<SandboxEnv> implements SandboxStub {
    * would leave the workspace. Every file operation goes through this pair, so no
    * method can honour one guard and forget the other.
    */
-  private async resolveGuarded(
-    sessionId: string,
-    path: string
-  ): Promise<string> {
-    await this.assertNoSymlink(sessionId, path);
-    return this.workspacePath(sessionId, path);
+  private async resolveGuarded(path: string): Promise<string> {
+    await this.assertNoSymlink(path);
+    return this.workspacePath(path);
   }
 
-  async readFile(
-    sessionId: string,
-    path: string
-  ): Promise<{ body: Uint8Array; size: number }> {
-    const target = await this.resolveGuarded(sessionId, path);
+  async readFile(path: string): Promise<{ body: Uint8Array; size: number }> {
+    const target = await this.resolveGuarded(path);
     const response = await this.files().readFile(target);
     const body = new Uint8Array(await response.arrayBuffer());
     return { body, size: body.byteLength };
   }
 
-  async writeFile(
-    sessionId: string,
-    path: string,
-    content: string | Uint8Array
-  ): Promise<void> {
-    const target = await this.resolveGuarded(sessionId, path);
+  async writeFile(path: string, content: string | Uint8Array): Promise<void> {
+    const target = await this.resolveGuarded(path);
     // `Files.writeFile` requires the parent to exist; the tool path creates it itself and
     // the restore path did not, which failed on every file inside a directory.
     const parent = target.slice(0, target.lastIndexOf('/')) || WORKSPACE_ROOT;
@@ -757,16 +757,13 @@ export class Sandbox extends DurableObject<SandboxEnv> implements SandboxStub {
     // half-written file, and `Files.writeFile` is not atomic. The staging name is a
     // separate path and can be a pre-placed symlink of its own, which `writeFile`
     // would follow out of the workspace — check it like any other target.
-    await this.assertNoSymlink(sessionId, `${target}.tmp`);
+    await this.assertNoSymlink(`${target}.tmp`);
     await this.files().writeFile(`${target}.tmp`, content);
     await this.files().rename(`${target}.tmp`, target);
   }
 
-  async stat(
-    sessionId: string,
-    path: string
-  ): Promise<{ type: string; size: number }> {
-    const target = await this.resolveGuarded(sessionId, path);
+  async stat(path: string): Promise<{ type: string; size: number }> {
+    const target = await this.resolveGuarded(path);
     const info = await this.files().stat(target);
     return { type: String(info.type), size: Number(info.size) };
   }
@@ -778,9 +775,9 @@ export class Sandbox extends DurableObject<SandboxEnv> implements SandboxStub {
    * to decide whether overwriting a path would destroy a file written after the
    * backup was taken. A path that cannot be inspected reads as absent here.
    */
-  async lastModified(sessionId: string, path: string): Promise<number | null> {
+  async lastModified(path: string): Promise<number | null> {
     try {
-      const target = await this.resolveGuarded(sessionId, path);
+      const target = await this.resolveGuarded(path);
       const info = await this.files().stat(target);
       return info.modifiedAt.getTime();
     } catch {
@@ -789,10 +786,9 @@ export class Sandbox extends DurableObject<SandboxEnv> implements SandboxStub {
   }
 
   async readDirectory(
-    sessionId: string,
     path: string
   ): Promise<Array<{ name: string; type: string }>> {
-    const target = await this.resolveGuarded(sessionId, path);
+    const target = await this.resolveGuarded(path);
     const entries = await this.files().readDirectory(target);
     return entries.map((entry) => ({
       name: entry.name,
@@ -800,13 +796,13 @@ export class Sandbox extends DurableObject<SandboxEnv> implements SandboxStub {
     }));
   }
 
-  async mkdir(sessionId: string, path: string): Promise<void> {
-    const target = await this.resolveGuarded(sessionId, path);
+  async mkdir(path: string): Promise<void> {
+    const target = await this.resolveGuarded(path);
     await this.files().mkdir(target, { recursive: true });
   }
 
-  async remove(sessionId: string, path: string): Promise<void> {
-    const target = await this.resolveGuarded(sessionId, path);
+  async remove(path: string): Promise<void> {
+    const target = await this.resolveGuarded(path);
     await this.files().remove(target, { recursive: true });
   }
 
@@ -814,25 +810,20 @@ export class Sandbox extends DurableObject<SandboxEnv> implements SandboxStub {
    * Rename inside one directory tree. Cross-filesystem moves fail with EXDEV
    * upstream, so callers that edit a file must stage a sibling temp file first.
    */
-  async rename(sessionId: string, from: string, to: string): Promise<void> {
-    const source = await this.resolveGuarded(sessionId, from);
-    const destination = await this.resolveGuarded(sessionId, to);
+  async rename(from: string, to: string): Promise<void> {
+    const source = await this.resolveGuarded(from);
+    const destination = await this.resolveGuarded(to);
     await this.files().rename(source, destination);
   }
 
   /** Stop the container; the next call restarts it from the image. */
   async destroy(): Promise<void> {
-    if (this.ctx.container?.running) this.ctx.container.destroy();
+    // `destroy()` resolves when the container has actually stopped; the shim used
+    // to type it `void`, so not awaiting it let `dispose()` clear storage while
+    // the container was still running.
+    if (this.ctx.container?.running) await this.ctx.container.destroy();
   }
 
-  /**
-   * End this conversation's sandbox for good.
-   *
-   * The container is stopped and the object's storage cleared, which is what lets
-   * the platform reclaim the Durable Object instead of keeping an empty namespace
-   * around. Nothing reads from this object after the conversation is removed: a new
-   * message would create a fresh sandbox anyway.
-   */
   /**
    * Copy the workspace to R2.
    *
@@ -840,7 +831,9 @@ export class Sandbox extends DurableObject<SandboxEnv> implements SandboxStub {
    * requests instead of during one. Failure is reported, never thrown at the caller — a
    * conversation that worked should not fail because a backup did not.
    */
-  async syncUp(sessionId: string): Promise<SyncResult> {
+  async syncUp(): Promise<SyncResult> {
+    // The object's own name is the R2 prefix; see `workspaceId`.
+    const sessionId = this.workspaceId;
     const bucket = this.env.BACKUPS;
     const skipped: string[] = [];
     if (!bucket)
@@ -850,8 +843,8 @@ export class Sandbox extends DurableObject<SandboxEnv> implements SandboxStub {
     // without a container.
     const collected = await collectWorkspace(
       {
-        list: (path) => this.readDirectory(sessionId, path),
-        read: async (path) => (await this.readFile(sessionId, path)).body,
+        list: (path) => this.readDirectory(path),
+        read: async (path) => (await this.readFile(path)).body,
       },
       {}
     );
@@ -936,14 +929,15 @@ export class Sandbox extends DurableObject<SandboxEnv> implements SandboxStub {
    * object persists for exactly that case, because re-walking would re-write files the
    * restore already landed and could overwrite what a later run wrote.
    */
-  async syncDown(sessionId: string): Promise<SyncResult> {
+  async syncDown(): Promise<SyncResult> {
+    const sessionId = this.workspaceId;
     const bucket = this.env.BACKUPS;
     if (!bucket)
       return { files: 0, bytes: 0, skipped: [], reason: 'no-binding' };
 
     let existing: Array<{ name: string; type: string }>;
     try {
-      existing = await this.readDirectory(sessionId, '.');
+      existing = await this.readDirectory('.');
     } catch (error) {
       // An unlistable workspace is not an empty one. The old `catch(() => [])` turned a
       // dead container into "nothing to restore", so every file was then skipped for its
@@ -1016,9 +1010,7 @@ export class Sandbox extends DurableObject<SandboxEnv> implements SandboxStub {
     const mayExist = existing.length > 0;
     for (let index = start; index < manifest.files.length; index += 1) {
       const file = manifest.files[index];
-      const modifiedAt = mayExist
-        ? await this.lastModified(sessionId, file.path)
-        : null;
+      const modifiedAt = mayExist ? await this.lastModified(file.path) : null;
       if (newerThanBackup(modifiedAt, manifest.savedAt)) {
         // Newer than the snapshot: something wrote this after the backup (a later run,
         // or an earlier attempt of this restore). The backup is the stale copy.
@@ -1030,7 +1022,7 @@ export class Sandbox extends DurableObject<SandboxEnv> implements SandboxStub {
         } else {
           const body = new Uint8Array(await stored.arrayBuffer());
           try {
-            await this.writeFile(sessionId, file.path, body);
+            await this.writeFile(file.path, body);
             restored += 1;
             bytes += body.byteLength;
           } catch (error) {
@@ -1075,13 +1067,14 @@ export class Sandbox extends DurableObject<SandboxEnv> implements SandboxStub {
    * Measured with `du`, not summed over `readFile`: the container can hold a 900 MB dataset
    * that no read would touch, and the point is to notice it before the disk fills.
    */
-  async workspaceBytes(sessionId: string): Promise<number> {
-    const result = await this.exec(sessionId, ['du', '-sb', '/workspace']);
+  async workspaceBytes(): Promise<number> {
+    const result = await this.exec(['du', '-sb', '/workspace']);
     return parseDuBytes(result.stdout);
   }
 
   /** Drop a conversation's backup; called when the conversation is removed. */
-  async removeBackup(sessionId: string): Promise<void> {
+  async removeBackup(): Promise<void> {
+    const sessionId = this.workspaceId;
     const bucket = this.env.BACKUPS;
     if (!bucket) return;
     const prefix = `workspaces/${sessionId}/`;
@@ -1096,12 +1089,28 @@ export class Sandbox extends DurableObject<SandboxEnv> implements SandboxStub {
     }
   }
 
+  /**
+   * End this conversation's sandbox for good.
+   *
+   * The container is stopped and the object's storage cleared, which is what lets the
+   * platform reclaim the Durable Object instead of keeping an empty namespace around.
+   * Nothing reads from this object after the conversation is removed: a new message
+   * would create a fresh sandbox anyway.
+   *
+   * Idempotent: `destroy()` stops nothing when the container is already gone, and
+   * deleting empty storage is a no-op. Both container calls are promises in the
+   * runtime, so they are awaited before `deleteAll()` — otherwise storage is cleared
+   * while the container may still be running (or still being told how to idle out).
+   */
   async dispose(): Promise<void> {
     // An unreachable container must not leave the conversation undeletable: a destroy
     // that throws because the container is already gone is the normal case after a
     // sleep, and the platform reaps it with the object. The R2 prefix is the part whose
     // loss is unrecoverable, and that failure does keep the purge intent (removal.ts).
-    await this.destroy().catch(() => {});
+    await this.inactivityTimeout;
+    await this.destroy().catch((error: unknown) => {
+      logAgentError('sandbox.destroy_failed', error);
+    });
     // `cloudflare:workers` narrows `DurableObjectStorage` and omits `deleteAll`,
     // which the runtime does provide (workers-types: DurableObjectStorage.deleteAll).
     await (

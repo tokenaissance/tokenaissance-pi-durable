@@ -227,8 +227,6 @@ async function filesGet() {
     ),
     body: null,
     headers: new Headers(headers()),
-    userId,
-    sessionId,
     ownsConversation: () => conversationBelongsTo(userId, sessionId),
     // Ownership is decided first; a refused conversation must never get here.
     openSandbox: () => {

@@ -70,6 +70,8 @@ function ctxWith(
     container?: Container;
     onDeleteAll?: () => void;
     storage?: FakeStorage['storage'];
+    /** The object's own name; the backup prefix and the container address derive from it. */
+    name?: string;
   } = {}
 ): DurableObjectState {
   const storage = options.storage ?? storageWith().storage;
@@ -81,6 +83,7 @@ function ctxWith(
     };
   }
   return {
+    id: { name: options.name ?? '7' },
     container: options.container,
     storage,
   } as unknown as DurableObjectState;
@@ -89,14 +92,17 @@ function ctxWith(
 /** A container whose `exec` the test chooses; the rest is what `start()` touches. */
 function containerWith(
   exec: Container['exec'],
-  overrides: { destroy?: () => void } = {}
+  overrides: {
+    destroy?: Container['destroy'];
+    setInactivityTimeout?: Container['setInactivityTimeout'];
+  } = {}
 ): Container {
   return {
     running: true,
     images: {},
     start: () => {},
-    setInactivityTimeout: () => {},
-    destroy: overrides.destroy ?? (() => {}),
+    setInactivityTimeout: overrides.setInactivityTimeout ?? (async () => {}),
+    destroy: overrides.destroy ?? (async () => {}),
     exec,
   } as unknown as Container;
 }
@@ -204,12 +210,14 @@ function syncSandbox(
     bucket?: R2Bucket;
     container?: Container;
     storage?: FakeStorage['storage'];
+    name?: string;
   } = {}
 ): Sandbox {
   return new Sandbox(
     ctxWith({
       container: options.container,
       storage: options.storage,
+      name: options.name,
     }),
     {
       BACKUPS: options.bucket,
@@ -253,7 +261,7 @@ test('exec reports a timeout as exit 124 and kills the process', async () => {
     );
   });
 
-  const result = await execSandbox(container).exec('7', ['sleep', '100'], {
+  const result = await execSandbox(container).exec(['sleep', '100'], {
     timeoutMs: 20,
   });
 
@@ -280,7 +288,7 @@ test('exec clears its timer, so nothing aborts after the call settles', async ()
     }));
   });
 
-  const result = await execSandbox(container).exec('7', ['true'], {
+  const result = await execSandbox(container).exec(['true'], {
     timeoutMs: 20,
   });
   assert.equal(result.exitCode, 0);
@@ -302,22 +310,19 @@ test('a command exiting 3 reports failure with its output intact', async () => {
 
   // pi turns this into a tool result. Throwing here would read to the model as a broken
   // tool instead of a command that exited non-zero.
-  assert.deepEqual(
-    await execSandbox(container).exec('7', ['sh', '-c', 'exit 3']),
-    {
-      exitCode: 3,
-      stdout: 'half a line\n',
-      stderr: 'npm: command failed\n',
-      status: 'failed',
-    }
-  );
+  assert.deepEqual(await execSandbox(container).exec(['sh', '-c', 'exit 3']), {
+    exitCode: 3,
+    stdout: 'half a line\n',
+    stderr: 'npm: command failed\n',
+    status: 'failed',
+  });
 });
 
 test('a failure that is not a timeout still throws', async () => {
   // Only an abort becomes a result: a transport failure must stay an error, or a broken
   // sandbox would look like a command that ran and timed out.
   await assert.rejects(
-    () => execSandbox(unreachableContainer()).exec('7', ['ls']),
+    () => execSandbox(unreachableContainer()).exec(['ls']),
     /container unreachable/
   );
 });
@@ -325,6 +330,54 @@ test('a failure that is not a timeout still throws', async () => {
 test('dispose still clears storage when the container is already gone', async () => {
   let cleared = 0;
   let destroyed = 0;
+  const logged: string[] = [];
+  const originalError = console.error;
+  console.error = (...args: unknown[]) => {
+    logged.push(args.map(String).join(' '));
+  };
+  try {
+    const sandbox = new Sandbox(
+      ctxWith({
+        container: containerWith(
+          async () => {
+            throw new Error('never exec');
+          },
+          {
+            destroy: () => {
+              destroyed += 1;
+              throw new Error('container already gone');
+            },
+          }
+        ),
+        onDeleteAll: () => {
+          cleared += 1;
+        },
+      }),
+      {}
+    );
+
+    // An unreachable container must not leave the conversation undeletable: the failure is
+    // logged, not thrown past the caller, and the storage is cleared anyway.
+    await sandbox.dispose();
+  } finally {
+    console.error = originalError;
+  }
+  assert.equal(destroyed, 1);
+  assert.equal(cleared, 1);
+  assert.match(logged.join('\n'), /sandbox\.destroy_failed/);
+});
+
+test('dispose awaits both container promises before clearing storage', async () => {
+  const order: string[] = [];
+  let releaseTimeout!: () => void;
+  let releaseDestroy!: () => void;
+  const timeoutGate = new Promise<void>((resolve) => {
+    releaseTimeout = resolve;
+  });
+  const destroyGate = new Promise<void>((resolve) => {
+    releaseDestroy = resolve;
+  });
+
   const sandbox = new Sandbox(
     ctxWith({
       container: containerWith(
@@ -332,24 +385,37 @@ test('dispose still clears storage when the container is already gone', async ()
           throw new Error('never exec');
         },
         {
-          destroy: () => {
-            destroyed += 1;
-            throw new Error('container already gone');
+          setInactivityTimeout: async () => {
+            await timeoutGate;
+            order.push('inactivity-timeout');
+          },
+          destroy: async () => {
+            await destroyGate;
+            order.push('destroy');
           },
         }
       ),
       onDeleteAll: () => {
-        cleared += 1;
+        order.push('deleteAll');
       },
     }),
     {}
   );
 
-  // An unreachable container must not leave the conversation undeletable: the failure is
-  // swallowed and the storage is cleared anyway.
-  await sandbox.dispose();
-  assert.equal(destroyed, 1);
-  assert.equal(cleared, 1);
+  const disposed = sandbox.dispose();
+  await delay(0);
+  // Both platform calls are promises: neither has settled, so nothing has happened.
+  assert.deepEqual(order, []);
+
+  releaseTimeout();
+  await delay(0);
+  // The timeout settled; the container is now asked to stop, and still runs.
+  assert.deepEqual(order, ['inactivity-timeout']);
+
+  releaseDestroy();
+  await disposed;
+  // Storage is cleared only after both promises settled, in that order.
+  assert.deepEqual(order, ['inactivity-timeout', 'destroy', 'deleteAll']);
 });
 
 test('dispose clears storage when no container is configured at all', async () => {
@@ -370,8 +436,8 @@ test('dispose clears storage when no container is configured at all', async () =
 test('a missing backup binding is reported, not thrown', async () => {
   const sandbox = syncSandbox();
   const expected = { files: 0, bytes: 0, skipped: [], reason: 'no-binding' };
-  assert.deepEqual(await sandbox.syncUp('7'), expected);
-  assert.deepEqual(await sandbox.syncDown('7'), expected);
+  assert.deepEqual(await sandbox.syncUp(), expected);
+  assert.deepEqual(await sandbox.syncDown(), expected);
 });
 
 test('an empty workspace never overwrites an existing backup', async () => {
@@ -388,7 +454,7 @@ test('an empty workspace never overwrites an existing backup', async () => {
   const result = await syncSandbox({
     container: unreachableContainer(),
     bucket: backups.bucket,
-  }).syncUp('7');
+  }).syncUp();
 
   assert.deepEqual(result, {
     files: 0,
@@ -411,7 +477,7 @@ test('an unreadable workspace is not recorded as an empty one', async () => {
   const result = await syncSandbox({
     container: unreachableContainer(),
     bucket: backups.bucket,
-  }).syncUp('7');
+  }).syncUp();
 
   assert.deepEqual(result, {
     files: 0,
@@ -444,7 +510,7 @@ test('a restore that cannot list the workspace fails, and logs why', async () =>
     syncSandbox({
       container: unreachableContainer(),
       bucket: backups.bucket,
-    }).syncDown('7')
+    }).syncDown()
   );
 
   assert.equal(result.reason, 'restore-list-failed');
@@ -479,7 +545,7 @@ test('a restore that reaches R2 but not the disk is reported per file', async ()
   // are what fails, and each is reported with its cause.
   Object.assign(sandbox, { readDirectory: async () => [] });
 
-  const { result } = await capturingLogs(() => sandbox.syncDown('7'));
+  const { result } = await capturingLogs(() => sandbox.syncDown());
 
   assert.equal(result.reason, 'restore-failed');
   assert.equal(result.files, 0);
@@ -508,12 +574,12 @@ test('a restore counts only the files that landed', async () => {
   Object.assign(sandbox, {
     // An empty disk, and one write that fails the way a full disk does.
     readDirectory: async () => [],
-    writeFile: async (_sessionId: string, path: string) => {
+    writeFile: async (path: string) => {
       if (path.endsWith('full.txt')) throw new Error('no space left');
     },
   });
 
-  const result = await sandbox.syncDown('7');
+  const result = await sandbox.syncDown();
 
   assert.equal(result.files, 1);
   assert.equal(result.bytes, 4);
@@ -558,12 +624,12 @@ test('a restore that stops halfway resumes from the watermark and keeps newer fi
   });
   Object.assign(first, {
     readDirectory: async () => [],
-    writeFile: async (_sessionId: string, path: string) => {
+    writeFile: async (path: string) => {
       firstWrites.push(path);
     },
   });
 
-  await assert.rejects(() => first.syncDown('7'), /R2 unavailable/);
+  await assert.rejects(() => first.syncDown(), /R2 unavailable/);
   // Two files landed, and the marker says exactly where the walk stopped.
   assert.deepEqual(firstWrites, ['a.txt', 'b.txt']);
   assert.deepEqual(storage.map.get('restore:7'), {
@@ -588,14 +654,14 @@ test('a restore that stops halfway resumes from the watermark and keeps newer fi
       { name: 'b.txt', type: 'file' },
       { name: 'd.txt', type: 'file' },
     ],
-    lastModified: async (_sessionId: string, path: string) =>
+    lastModified: async (path: string) =>
       path.endsWith('d.txt') ? backupMs + 60_000 : backupMs,
-    writeFile: async (_sessionId: string, path: string) => {
+    writeFile: async (path: string) => {
       secondWrites.push(path);
     },
   });
 
-  const result = await second.syncDown('7');
+  const result = await second.syncDown();
 
   // Only the remainder. Re-walking from the top would rewrite a and b and clobber d,
   // which is newer than the snapshot the backup owns.
@@ -636,12 +702,12 @@ test('a fresh container re-walks the whole manifest even with a watermark', asyn
   Object.assign(sandbox, {
     readDirectory: async () => [],
     lastModified: async () => null,
-    writeFile: async (_sessionId: string, path: string) => {
+    writeFile: async (path: string) => {
       writes.push(path);
     },
   });
 
-  const result = await sandbox.syncDown('7');
+  const result = await sandbox.syncDown();
 
   assert.deepEqual(writes, ['a.txt', 'b.txt', 'c.txt']);
   assert.equal(result.files, 3);
@@ -664,7 +730,7 @@ test('a restore leaves a workspace that already has files alone', async () => {
 
   // A warm container keeps its files. Restoring over it would resurrect what the user
   // deleted, so the manifest is not even read.
-  assert.deepEqual(await sandbox.syncDown('7'), {
+  assert.deepEqual(await sandbox.syncDown(), {
     files: 0,
     bytes: 0,
     skipped: [],
@@ -684,7 +750,7 @@ test('an unknown manifest version is skipped, not fatal', async () => {
   const sandbox = syncSandbox({ bucket: backups.bucket });
   Object.assign(sandbox, { readDirectory: async () => [] });
 
-  assert.deepEqual(await sandbox.syncDown('7'), {
+  assert.deepEqual(await sandbox.syncDown(), {
     files: 0,
     bytes: 0,
     skipped: ['unknown manifest version'],
@@ -706,7 +772,7 @@ test('an empty manifest restores nothing instead of reporting a warm workspace',
   const sandbox = syncSandbox({ bucket: backups.bucket });
   Object.assign(sandbox, { readDirectory: async () => [] });
 
-  assert.deepEqual(await sandbox.syncDown('7'), {
+  assert.deepEqual(await sandbox.syncDown(), {
     files: 0,
     bytes: 0,
     skipped: [],
@@ -718,7 +784,7 @@ test('a backup writes every file before the manifest that lists them', async () 
   const backups = bucketWith();
   const sandbox = syncSandbox({ bucket: backups.bucket });
   Object.assign(sandbox, {
-    readDirectory: async (_sessionId: string, path: string) =>
+    readDirectory: async (path: string) =>
       path === '.'
         ? [
             { name: 'notes', type: 'directory' },
@@ -726,13 +792,13 @@ test('a backup writes every file before the manifest that lists them', async () 
             { name: 'README.md', type: 'file' },
           ]
         : [{ name: 'state.txt', type: 'file' }],
-    readFile: async (_sessionId: string, path: string) => ({
+    readFile: async (path: string) => ({
       body: encoder.encode(path === 'README.md' ? '# hi' : 'kept'),
       size: 4,
     }),
   });
 
-  const result = await sandbox.syncUp('7');
+  const result = await sandbox.syncUp();
 
   assert.deepEqual(result, {
     files: 2,
@@ -769,7 +835,7 @@ test('the files route restores a cold workspace before it lists it', async () =>
     [workspaceKey(workspace, 'state.txt')]: 'ok!',
   });
 
-  const sandbox = syncSandbox({ bucket: backups.bucket });
+  const sandbox = syncSandbox({ bucket: backups.bucket, name: workspace });
   const disk = new Map<string, Uint8Array>();
   Object.assign(sandbox, {
     readDirectory: async () =>
@@ -777,14 +843,10 @@ test('the files route restores a cold workspace before it lists it', async () =>
         name: path.slice(path.lastIndexOf('/') + 1),
         type: 'file',
       })),
-    writeFile: async (
-      _sessionId: string,
-      path: string,
-      content: Uint8Array
-    ) => {
+    writeFile: async (path: string, content: Uint8Array) => {
       disk.set(path, content);
     },
-    stat: async (_sessionId: string, path: string) => ({
+    stat: async (path: string) => ({
       type: 'file',
       size: disk.get(path)?.byteLength ?? 0,
     }),
@@ -795,8 +857,6 @@ test('the files route restores a cold workspace before it lists it', async () =>
     url: new URL('https://app.test/api/agent/sessions/7/files?dir='),
     body: null,
     headers: new Headers(),
-    userId: 'user-1',
-    sessionId: '7',
     ownsConversation: async () => true,
     openSandbox: () => sandbox,
   });
@@ -842,7 +902,7 @@ test('removing a backup deletes every page of the prefix, not just the first', a
     },
   } as unknown as R2Bucket;
 
-  await syncSandbox({ bucket }).removeBackup('7');
+  await syncSandbox({ bucket }).removeBackup();
 
   // One pass deleted one page and left the rest in the bucket, where a later restore
   // would bring a removed conversation back. The loop keeps listing until the prefix

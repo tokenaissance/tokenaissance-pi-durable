@@ -38,21 +38,21 @@ export default {
             '-c',
             'true',
           ];
-          const result = await sandbox.exec(session, argv);
+          const result = await sandbox.exec(argv);
           return json(result);
         }
         case '/size':
-          return json({ bytes: await sandbox.workspaceBytes(session) });
+          return json({ bytes: await sandbox.workspaceBytes() });
         case '/sync-up':
-          return json(await sandbox.syncUp(session));
+          return json(await sandbox.syncUp());
         case '/sync-down':
-          return json(await sandbox.syncDown(session));
+          return json(await sandbox.syncDown());
         // Start a command and return before it finishes, so a test can ask whether
         // stopping the run actually stops it.
         case '/spawn': {
           const { argv } = body as { argv?: string[] };
           void sandbox
-            .exec(session, argv ?? ['sh', '-c', 'true'], { timeoutMs: 120_000 })
+            .exec(argv ?? ['sh', '-c', 'true'], { timeoutMs: 120_000 })
             .catch(() => undefined);
           return json({ started: true });
         }
@@ -66,23 +66,17 @@ export default {
             `[ "$d" = "/proc/$$" ] && continue; ` +
             `c=$(tr "\\0" " " < "$d/cmdline" 2>/dev/null) || continue; ` +
             `case "$c" in *${marker}*) n=$((n+1));; esac; done; echo $n`;
-          const result = await sandbox.exec(session, ['sh', '-c', script]);
+          const result = await sandbox.exec(['sh', '-c', script]);
           return json({ count: Number(String(result.stdout).trim()) });
         }
         case '/abort':
-          return json({ killed: await sandbox.killAll(session) });
+          return json({ killed: await sandbox.killAll() });
         // What `read` does to a file: open it as bytes, then scan lines. The judgement
         // about binary content lives in ContainerExecutionEnv, so the check goes
         // through that class rather than through the container directly.
         case '/read-lines': {
           const { path } = body as { path?: string };
-          const env = new ContainerExecutionEnv(
-            sandbox as unknown as ConstructorParameters<
-              typeof ContainerExecutionEnv
-            >[0],
-            session,
-            `sandbox:${session}`
-          );
+          const env = new ContainerExecutionEnv(sandbox, `sandbox:${session}`);
           const opened = await env.openBinaryReader(
             path ?? 'notes/state.txt',
             undefined,

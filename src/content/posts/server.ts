@@ -1,15 +1,15 @@
 import { createServerFn } from '@tanstack/react-start';
 
+import type { BlogPost, BlogPostDetail } from './index';
 import {
-  getLocalPosts,
-  loadLocalPost,
-  mergePosts,
-  type BlogPost,
-  type BlogPostDetail,
-} from './index';
+  blogPostInputSchema,
+  blogPostsInputSchema,
+  blogPreviewInputSchema,
+} from './schemas';
 
-// Database access stays behind server functions (dynamic import keeps
-// drizzle out of the client bundle), mirroring the analytics pattern.
+// The post modules and database access stay behind server functions (dynamic
+// imports keep the MDX glob and drizzle out of the module graph until a handler
+// runs), mirroring the analytics pattern.
 
 async function getDbPosts(): Promise<BlogPost[]> {
   try {
@@ -37,8 +37,9 @@ async function getDbPosts(): Promise<BlogPost[]> {
  * deduped by slug (database wins), newest first.
  */
 export const getBlogPostsFn = createServerFn()
-  .inputValidator((data: { locale: string; limit?: number }) => data)
+  .inputValidator(blogPostsInputSchema)
   .handler(async ({ data }) => {
+    const { getLocalPosts, mergePosts } = await import('./index');
     const dbPosts = await getDbPosts();
     return mergePosts(dbPosts, getLocalPosts(data.locale), {
       limit: data.limit,
@@ -51,7 +52,7 @@ export const getBlogPostsFn = createServerFn()
  * Content from the bundled glob map (components don't serialize).
  */
 export const getBlogPostFn = createServerFn()
-  .inputValidator((data: { slug: string; locale: string }) => data)
+  .inputValidator(blogPostInputSchema)
   .handler(async ({ data }): Promise<BlogPostDetail | null> => {
     try {
       const { findPublishedBySlug } = await import('@/modules/posts/service');
@@ -74,6 +75,7 @@ export const getBlogPostFn = createServerFn()
       // Database not configured/reachable — fall through to local posts.
     }
 
+    const { loadLocalPost } = await import('./index');
     const mod = loadLocalPost(data.slug, data.locale);
     if (!mod) return null;
     const meta = mod.meta;
@@ -105,7 +107,7 @@ export const getGuestPostsOpenFn = createServerFn().handler(async () => {
  * reviewer (admin.guest-posts.read). Null for anyone else, so the page 404s.
  */
 export const getBlogPreviewFn = createServerFn()
-  .inputValidator((data: { slug: string }) => data)
+  .inputValidator(blogPreviewInputSchema)
   .handler(async ({ data }): Promise<BlogPostDetail | null> => {
     try {
       const { getRequest } = await import('@tanstack/react-start/server');

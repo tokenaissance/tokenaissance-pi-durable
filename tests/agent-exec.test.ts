@@ -15,6 +15,7 @@ import {
 import { mintEgressToken } from '@/core/agent-runtime/egress-token';
 import type { AgentSessionEnv } from '@/core/agent-runtime/env';
 import {
+  EXEC_MAX_SUBREQUESTS,
   execModule,
   openExecWorker,
   type ExecEgressExports,
@@ -33,8 +34,12 @@ import {
 const SECRET = 'test-egress-secret';
 
 /** Run a program the way the loaded worker does: the body is module source. */
-async function runCode(code: string, input?: unknown): Promise<unknown> {
-  const source = execModule(code);
+async function runCode(
+  code: string,
+  input?: unknown,
+  wallClockMs?: number
+): Promise<unknown> {
+  const source = execModule(code, wallClockMs);
   const marker = 'async function __execMain(input) {';
   const from = source.indexOf(marker) + marker.length;
   const to = source.lastIndexOf('\n}\n\nexport class ExecWorker');
@@ -211,6 +216,14 @@ test('the runner lets a throw escape, so the tool can report it', async () => {
   await assert.rejects(runCode('const a = {}; a.self = a; return a'));
 });
 
+test('a program that only waits still ends at the wall-clock deadline', async () => {
+  // cpuMs cannot end this one: awaiting costs no CPU. The deadline must.
+  await assert.rejects(
+    runCode('await new Promise(function () {}); return 1;', undefined, 25),
+    /wall-clock deadline exceeded \(25 ms\)/
+  );
+});
+
 // ─── The tool ────────────────────────────────────────────────────────────────
 
 test('exec returns { output } for a returned value', async () => {
@@ -273,6 +286,30 @@ test('exec refuses without LOADER instead of pretending to run', async () => {
   );
   assert.equal(result.isError, true);
   assert.match(result.content[0].text!, /LOADER/);
+});
+
+test('a different cpuMs loads a different worker, and the same cpuMs reuses it', async () => {
+  const { env, calls } = deployment();
+  const exports = fakeExports();
+
+  await openExecWorker(env, exports, 'conversation-cpu', 'return 1;', 500);
+  await openExecWorker(env, exports, 'conversation-cpu', 'return 1;', 2_000);
+  await openExecWorker(env, exports, 'conversation-cpu', 'return 1;', 500);
+
+  // Two loads: the third call reuses the 500 ms worker, the second did not.
+  assert.equal(calls.length, 2);
+  assert.match(calls[0].name ?? '', /:500$/);
+  assert.match(calls[1].name ?? '', /:2000$/);
+  assert.notEqual(calls[0].name, calls[1].name);
+
+  // The budget is baked into the compiled worker, not only into its id.
+  const limits = (call: { code: unknown }) =>
+    (call.code as { limits: { cpuMs: number; subRequests: number } }).limits;
+  assert.equal(limits(calls[0]).cpuMs, 500);
+  assert.equal(limits(calls[1]).cpuMs, 2_000);
+  // `subRequests` is a member of the loader's `limits` (`workerdResourceLimits`),
+  // so the cap is a real limit on the loaded worker rather than a wish.
+  assert.equal(limits(calls[0]).subRequests, EXEC_MAX_SUBREQUESTS);
 });
 
 // ─── The egress proxy ────────────────────────────────────────────────────────

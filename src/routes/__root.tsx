@@ -27,6 +27,7 @@ import {
   THEME_COOKIE,
 } from '@/config/appearance';
 import { parseCookieConsent } from '@/lib/cookie-consent';
+import { requireSession } from '@/lib/route-guard';
 import { getLocale, locales, localizeUrl } from '@/paraglide/runtime.js';
 import { useAppearance } from '@/hooks/use-appearance';
 import { useCookieConsent } from '@/hooks/use-cookie-consent';
@@ -119,6 +120,11 @@ const getAnalyticsConfigs = createServerFn().handler(async () => {
 export const Route = createRootRouteWithContext<{
   queryClient: QueryClient;
 }>()({
+  // The signed-in areas are gated here, in the router, rather than from an effect
+  // inside the shell: a signed-out request for /settings, /admin or /agent is
+  // answered with a 302 to /sign-in instead of 200 plus a shell that redirects
+  // only after hydration. Public paths return before the session read.
+  beforeLoad: requireSession,
   loader: () => getAnalyticsConfigs(),
   head: () => {
     // head() runs on the SSR server AND again on the client during hydration.

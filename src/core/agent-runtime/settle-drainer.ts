@@ -30,6 +30,10 @@
  * holds `blockConcurrencyWhile` and resets the object after 30 seconds, so a
  * slow network call there would take the whole object down. `recoverPending` is
  * held to the same rule: it may read local state and write intents, never POST.
+ *
+ * The fresh-settlement path is `settle`, not `enqueue`: it posts first and only
+ * leaves the alarm a job when that post failed. Queueing before the flush cost
+ * every successful settlement an alarm wake it never used.
  */
 
 import { logAgent } from '@/server/agent/telemetry';
@@ -92,8 +96,27 @@ export class SettleDrainer extends LifecycleCapability {
     }
   }
 
-  /** Queue a newly failed settlement; called by the composition root. */
-  async enqueue(operationId: string): Promise<void> {
+  /**
+   * Deliver a fresh settlement now, and hand it to the queue only if that failed.
+   *
+   * The intent is already durable when this is called, so the two outcomes are
+   * both safe: a successful post cancels whatever retry startup recovery may have
+   * queued for it, and a failed one queues exactly one retry. A crash between the
+   * intent write and this call is still recovered by `onStart`, which lists every
+   * intent on disk — the durable record, not an in-memory job, is what makes the
+   * charge impossible to lose.
+   */
+  async settle(operationId: string): Promise<void> {
+    const result = await this.flush(operationId);
+    if (result.ok) {
+      await this.cancel(operationId);
+      return;
+    }
+    await this.enqueue(operationId);
+  }
+
+  /** Queue one settlement for the alarm; the failure path of `settle`. */
+  private async enqueue(operationId: string): Promise<void> {
     const state = await this.state(operationId);
     await this.schedule(operationId, state ?? this.fresh(), 0);
   }
@@ -104,16 +127,7 @@ export class SettleDrainer extends LifecycleCapability {
     if (!operationId) return;
 
     const state = (await this.state(operationId)) ?? this.fresh();
-    const result = await this.ports
-      .flush(operationId)
-      // A closure that throws is transport trouble, not a refusal.
-      .catch(
-        (error: unknown): SettleResult => ({
-          ok: false,
-          retryable: true,
-          reason: error instanceof Error ? error.message : String(error),
-        })
-      );
+    const result = await this.flush(operationId);
     if (result.ok) {
       await this.lifecycle.storage.delete(stateKey(operationId));
       return;
@@ -158,6 +172,26 @@ export class SettleDrainer extends LifecycleCapability {
       attempts,
     } satisfies RetryState);
     return { rescheduleAt: nextAt };
+  }
+
+  /**
+   * Post one intent; a closure that throws is transport trouble, not a refusal,
+   * so it is reported as a retryable failure rather than escaping.
+   */
+  private flush(operationId: string): Promise<SettleResult> {
+    return this.ports.flush(operationId).catch(
+      (error: unknown): SettleResult => ({
+        ok: false,
+        retryable: true,
+        reason: error instanceof Error ? error.message : String(error),
+      })
+    );
+  }
+
+  /** Forget a queued retry and its backoff state, after a delivery that landed. */
+  private async cancel(operationId: string): Promise<void> {
+    await this.lifecycle.jobs.cancel(jobId(operationId));
+    await this.lifecycle.storage.delete(stateKey(operationId));
   }
 
   private fresh(): RetryState {

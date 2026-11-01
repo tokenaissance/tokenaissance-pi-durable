@@ -13,6 +13,8 @@ import {
   type DeviceRequestView,
 } from '@/server/oauth/device-view';
 
+import { getSessionUser } from '@/lib/route-guard';
+
 import {
   authorizeContextSchema,
   authorizeDecisionSchema,
@@ -20,11 +22,13 @@ import {
   deviceLookupSchema,
 } from './-schemas';
 
-export interface OAuthSessionUser {
-  id: string;
-  email: string;
-  name: string | null;
-}
+/**
+ * The consent pages' name for the one server-side session read
+ * (`src/lib/route-guard.ts`). Same function, not a second implementation: a
+ * second copy is how one page reads the session of a request differently from
+ * the guard that already let the request through.
+ */
+export { getSessionUser as getOAuthSession };
 
 export type AuthorizeView =
   | {
@@ -62,22 +66,6 @@ function callbackUrl(
   }
   return url.toString();
 }
-
-export const getOAuthSession = createServerFn({ method: 'GET' }).handler(
-  async (): Promise<OAuthSessionUser | null> => {
-    const { getRequest } = await import('@tanstack/react-start/server');
-    const { getAuth } = await import('@/core/auth');
-    const session = await getAuth().api.getSession({
-      headers: getRequest().headers,
-    });
-    if (!session?.user) return null;
-    return {
-      id: session.user.id,
-      email: session.user.email,
-      name: session.user.name ?? null,
-    };
-  }
-);
 
 /**
  * Validate GET /oauth/authorize against the registered client.
@@ -275,7 +263,7 @@ export const getDeviceRequest = createServerFn({ method: 'GET' })
   .handler(async ({ data }): Promise<DeviceRequestView> => {
     // The page guard is not a server boundary: this server function is
     // callable directly, so require a session before revealing client/scopes.
-    const session = await getOAuthSession();
+    const session = await getSessionUser();
     if (!session) return { status: 'empty' };
 
     const { oauthDeps } = await import('@/server/oauth/deps');

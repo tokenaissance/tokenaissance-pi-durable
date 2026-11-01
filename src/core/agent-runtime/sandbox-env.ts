@@ -39,87 +39,17 @@ import {
 } from '@earendil-works/pi-durable/env';
 
 import { looksBinary } from './binary-sniff';
-import type { ExecResult, ExecStatus } from './sandbox';
+import type { ExecResult, ExecStatus, SandboxRpc } from './sandbox-rpc';
 
 /** The part of chord's `Context` this adapter reads; the rest stays opaque. */
 type Context = { readonly abortSignal?: AbortSignal };
-
-/** What `Sandbox` exposes over RPC; kept narrow on purpose. */
-export interface SandboxStub {
-  ensureWorkspace(sessionId: string): Promise<string>;
-  workspaceDir(sessionId: string): string;
-  exec(
-    sessionId: string,
-    argv: string[],
-    opts?: {
-      timeoutMs?: number;
-      env?: Record<string, string>;
-      commandId?: string;
-    }
-  ): Promise<ExecResult>;
-  /** Kill the commands this session still has running; returns how many. */
-  killAll(sessionId: string): Promise<number>;
-  /**
-   * Stop one command by the id it was started with.
-   *
-   * String in, boolean out: an `AbortSignal` cannot cross Durable Object RPC without
-   * an experimental workerd flag, so cancellation is addressed by id instead.
-   */
-  killCommand(commandId: string): Promise<boolean>;
-  /**
-   * Same command, streamed as newline-delimited JSON frames:
-   * `{"t":"out"}` / `{"t":"err"}` per stdout / stderr chunk, then
-   * `{"t":"end","code":N,"status":"ok|failed|timeout|cancelled"}`.
-   */
-  execStream(
-    sessionId: string,
-    argv: string[],
-    opts?: {
-      timeoutMs?: number;
-      env?: Record<string, string>;
-      commandId?: string;
-    }
-  ): Promise<ReadableStream<Uint8Array>>;
-  readFile(
-    sessionId: string,
-    path: string
-  ): Promise<{ body: Uint8Array; size: number }>;
-  writeFile(
-    sessionId: string,
-    path: string,
-    content: string | Uint8Array
-  ): Promise<void>;
-  stat(
-    sessionId: string,
-    path: string
-  ): Promise<{ type: string; size: number }>;
-  readDirectory(
-    sessionId: string,
-    path: string
-  ): Promise<Array<{ name: string; type: string }>>;
-  mkdir(sessionId: string, path: string): Promise<void>;
-  remove(sessionId: string, path: string): Promise<void>;
-  destroy(): Promise<void>;
-  dispose(): Promise<void>;
-  syncUp(sessionId: string): Promise<{
-    files: number;
-    bytes: number;
-    skipped: string[];
-    reason?: string;
-  }>;
-  workspaceBytes(sessionId: string): Promise<number>;
-  syncDown(sessionId: string): Promise<{ files: number; bytes: number }>;
-  removeBackup(sessionId: string): Promise<void>;
-  rename(sessionId: string, from: string, to: string): Promise<void>;
-}
 
 export class ContainerExecutionEnv implements ExecutionEnv {
   readonly id: string;
   cwd: string;
 
   constructor(
-    private readonly sandbox: SandboxStub,
-    private readonly sessionId: string,
+    private readonly sandbox: SandboxRpc,
     id: string
   ) {
     this.id = id;
@@ -265,10 +195,7 @@ export class ContainerExecutionEnv implements ExecutionEnv {
     path: string
   ): Promise<Result<Uint8Array, FileError>> {
     try {
-      const { body } = await this.sandbox.readFile(
-        this.sessionId,
-        this.resolve(path)
-      );
+      const { body } = await this.sandbox.readFile(this.resolve(path));
       return ok(body);
     } catch (error) {
       return err(toFileError(error, path));
@@ -287,8 +214,8 @@ export class ContainerExecutionEnv implements ExecutionEnv {
       // `writeFile` requires the parent to exist; create it first so the tool
       // contract ("write this path") holds for new directories too.
       const parent = target.slice(0, target.lastIndexOf('/')) || '/';
-      await this.sandbox.mkdir(this.sessionId, parent).catch(() => {});
-      await this.sandbox.writeFile(this.sessionId, target, content);
+      await this.sandbox.mkdir(parent).catch(() => {});
+      await this.sandbox.writeFile(target, content);
       return ok(undefined);
     } catch (error) {
       return err(toFileError(error, path));
@@ -332,7 +259,6 @@ export class ContainerExecutionEnv implements ExecutionEnv {
   ): Promise<Result<void, FileError>> {
     try {
       await this.sandbox.rename(
-        this.sessionId,
         this.resolve(sourcePath),
         this.resolve(destinationPath)
       );
@@ -348,7 +274,7 @@ export class ContainerExecutionEnv implements ExecutionEnv {
     _context: Context
   ): Promise<Result<void, FileError>> {
     try {
-      await this.sandbox.remove(this.sessionId, this.resolve(path));
+      await this.sandbox.remove(this.resolve(path));
       return ok(undefined);
     } catch (error) {
       return err(toFileError(error, path));
@@ -361,7 +287,7 @@ export class ContainerExecutionEnv implements ExecutionEnv {
     _context: Context
   ): Promise<Result<void, FileError>> {
     try {
-      await this.sandbox.mkdir(this.sessionId, this.resolve(path));
+      await this.sandbox.mkdir(this.resolve(path));
       return ok(undefined);
     } catch (error) {
       return err(toFileError(error, path));
@@ -376,7 +302,7 @@ export class ContainerExecutionEnv implements ExecutionEnv {
   ): Promise<Result<FileInfo, FileError>> {
     const target = this.resolve(path);
     try {
-      const info = await this.sandbox.stat(this.sessionId, target);
+      const info = await this.sandbox.stat(target);
       return ok({
         name: target.slice(target.lastIndexOf('/') + 1),
         path: target,
@@ -395,7 +321,7 @@ export class ContainerExecutionEnv implements ExecutionEnv {
   ): Promise<Result<FileInfo[], FileError>> {
     const target = this.resolve(path);
     try {
-      const entries = await this.sandbox.readDirectory(this.sessionId, target);
+      const entries = await this.sandbox.readDirectory(target);
       return ok(
         entries.map((entry) => ({
           name: entry.name,
@@ -469,7 +395,7 @@ export class ContainerExecutionEnv implements ExecutionEnv {
       // into a `tool_execution_update` event, which is what lets a long command
       // show output while it runs instead of looking like a hang.
       if (options?.onOutput) {
-        const frames = await this.sandbox.execStream(this.sessionId, argv, {
+        const frames = await this.sandbox.execStream(argv, {
           timeoutMs,
           env: options?.env,
           commandId,
@@ -572,7 +498,7 @@ export class ContainerExecutionEnv implements ExecutionEnv {
         return ok({ exitCode });
       }
 
-      const result = await this.sandbox.exec(this.sessionId, argv, {
+      const result = await this.sandbox.exec(argv, {
         timeoutMs,
         env: options?.env,
         commandId,
@@ -615,7 +541,7 @@ export class ContainerExecutionEnv implements ExecutionEnv {
    * belt at the end of a run.
    */
   async cleanup(_context: Context): Promise<void> {
-    await this.sandbox.killAll(this.sessionId).catch(() => 0);
+    await this.sandbox.killAll().catch(() => 0);
   }
 
   // ── Not supported on this host ───────────────────────────────────────────

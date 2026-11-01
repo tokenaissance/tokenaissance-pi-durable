@@ -53,7 +53,7 @@ test('readTextFile refuses binary with a message that names the file', async () 
     ensureWorkspace: async () => '/workspace',
   } as unknown as ConstructorParameters<typeof ContainerExecutionEnv>[0];
 
-  const env = new ContainerExecutionEnv(sandbox, 'session', 'sandbox:test');
+  const env = new ContainerExecutionEnv(sandbox, 'sandbox:test');
   const result = await env.readTextFile('deck.png', {});
 
   assert.equal(result.ok, false);
@@ -69,7 +69,7 @@ test('readTextFile still returns text unchanged', async () => {
     ensureWorkspace: async () => '/workspace',
   } as unknown as ConstructorParameters<typeof ContainerExecutionEnv>[0];
 
-  const env = new ContainerExecutionEnv(sandbox, 'session', 'sandbox:test');
+  const env = new ContainerExecutionEnv(sandbox, 'sandbox:test');
   const result = await env.readTextFile('notes.txt', {});
 
   assert.equal(result.ok, true);
@@ -87,7 +87,7 @@ test('the path `read` actually takes refuses binary (scanLines)', async () => {
     ensureWorkspace: async () => '/workspace',
   } as unknown as ConstructorParameters<typeof ContainerExecutionEnv>[0];
 
-  const env = new ContainerExecutionEnv(sandbox, 'session', 'sandbox:test');
+  const env = new ContainerExecutionEnv(sandbox, 'sandbox:test');
   const opened = await env.openBinaryReader(
     'bundle.zip',
     undefined,
@@ -110,7 +110,7 @@ test('a text file still scans normally', async () => {
     ensureWorkspace: async () => '/workspace',
   } as unknown as ConstructorParameters<typeof ContainerExecutionEnv>[0];
 
-  const env = new ContainerExecutionEnv(sandbox, 'session', 'sandbox:test');
+  const env = new ContainerExecutionEnv(sandbox, 'sandbox:test');
   const opened = await env.openBinaryReader(
     'notes.txt',
     undefined,

@@ -19,8 +19,9 @@
  *
  * The program is spliced into the module **source**, because a deployed Worker
  * refuses `new Function` ("Code generation from strings disallowed for this
- * context"). That is also why the loader id carries a hash of the program: the
- * loader caches a compiled worker by id, across redeploys.
+ * context"). That is also why the loader id carries a hash of the program and the
+ * run's CPU budget: the loader caches a compiled worker by id, across redeploys,
+ * and `cpuMs` is baked into that worker's `limits`.
  */
 import type { AgentSessionEnv } from './env';
 
@@ -43,6 +44,25 @@ export const EXEC_COMPATIBILITY_DATE = '2026-10-01';
 export const DEFAULT_CPU_MS = 2_000;
 /** Hard ceiling: callers may lower it, never raise it past this. */
 export const MAX_CPU_MS = 10_000;
+
+/**
+ * Wall-clock ceiling for one run, independent of its CPU budget.
+ *
+ * `cpuMs` stops a loop that computes; it cannot stop one that only waits (a
+ * `fetch()` that never answers uses no CPU). This deadline ends the invocation
+ * so the caller stops waiting. The platform exposes no terminate call for a
+ * loaded worker, so code abandoned this way is still bounded by `cpuMs` and
+ * `subRequests`; nothing it does can outlive those.
+ */
+export const EXEC_WALL_CLOCK_MS = 30_000;
+
+/**
+ * Outbound subrequests per run — the `subRequests` member of the loader's
+ * `limits` (`workerdResourceLimits`). Every `fetch()` (via `globalOutbound`)
+ * and every `connect()` counts; a program that calls the internet in a loop
+ * should fail on this instead of running until its CPU budget is gone.
+ */
+export const EXEC_MAX_SUBREQUESTS = 32;
 
 /** The part of a Worker Loader stub this module needs. */
 export interface ExecWorkerStub {
@@ -71,12 +91,19 @@ export interface ExecEgressExports {
   ExecEgressGateway(options: { props: { conversationId: string } }): Fetcher;
 }
 
-/** Loader ID for one conversation and program: stable, and distinct per both. */
+/**
+ * Loader ID for one conversation, program and CPU budget.
+ *
+ * The budget is part of the id because the loader caches the compiled worker by
+ * id, and `cpuMs` is one of its `limits`: without it here, a 500 ms call would
+ * reuse a worker compiled with the 2000 ms limit.
+ */
 export function execWorkerName(
   conversationId: string,
-  codeHash: string
+  codeHash: string,
+  cpuMs: number
 ): string {
-  return `${EXEC_WORKER_ID}:${conversationId}:${codeHash}`;
+  return `${EXEC_WORKER_ID}:${conversationId}:${codeHash}:${cpuMs}`;
 }
 
 const MAX_CACHED_PROGRAMS = 8;
@@ -101,9 +128,10 @@ async function codeHash(code: string): Promise<string> {
 /**
  * The loaded worker for one program, loading it on first use.
  *
- * Cached per `env` and keyed by conversation + program hash: the loaded worker
- * carries the conversation in its env, so a cache keyed by the id alone would
- * hand user B's conversation "1" the CTX of user A's "1".
+ * Cached per `env` and keyed by conversation + program hash + CPU budget: the
+ * loaded worker carries the conversation in its env, so a cache keyed by the id
+ * alone would hand user B's conversation "1" the CTX of user A's "1", and the
+ * budget is baked into the compiled worker's limits.
  */
 export async function openExecWorker(
   env: AgentSessionEnv,
@@ -113,7 +141,8 @@ export async function openExecWorker(
   cpuMs: number = DEFAULT_CPU_MS
 ): Promise<ExecWorkerStub> {
   const hash = await codeHash(code);
-  const key = `${conversationId}:${hash}`;
+  const effectiveCpuMs = clampCpuMs(cpuMs);
+  const key = `${conversationId}:${hash}:${effectiveCpuMs}`;
 
   let perInstance = execWorkers.get(env);
   if (!perInstance) {
@@ -139,7 +168,7 @@ export async function openExecWorker(
     conversationId,
     code,
     hash,
-    clampCpuMs(cpuMs)
+    effectiveCpuMs
   );
   perInstance.set(key, loaded);
   if (perInstance.size > MAX_CACHED_PROGRAMS) {
@@ -164,8 +193,9 @@ async function load(
     props: { conversationId },
   });
 
-  const stub = (await loader.get(execWorkerName(conversationId, hash), () =>
-    execWorkerCode(code, cpuMs, gateway, conversationId)
+  const stub = (await loader.get(
+    execWorkerName(conversationId, hash, cpuMs),
+    () => execWorkerCode(code, cpuMs, gateway, conversationId)
   )) as ExecWorkerStub | undefined;
 
   if (!stub || typeof stub.getEntrypoint !== 'function') {
@@ -191,7 +221,10 @@ function execWorkerCode(
     // Every fetch() and connect() lands in the exported gateway, which applies
     // `assertEgressUrl` before it reaches the network.
     globalOutbound: gateway,
-    limits: { cpuMs },
+    // The platform accepts both members (`workerdResourceLimits`): CPU stops a
+    // compute loop, `subRequests` stops a program that keeps calling the
+    // internet.
+    limits: { cpuMs, subRequests: EXEC_MAX_SUBREQUESTS },
   };
 }
 
@@ -225,6 +258,12 @@ function clampCpuMs(cpuMs: number): number {
   return Math.max(1, Math.min(Math.floor(cpuMs), MAX_CPU_MS));
 }
 
+function clampWallClockMs(wallClockMs: number): number {
+  if (!Number.isFinite(wallClockMs) || wallClockMs <= 0)
+    return EXEC_WALL_CLOCK_MS;
+  return Math.max(1, Math.floor(wallClockMs));
+}
+
 /**
  * The loaded worker's module for one program.
  *
@@ -232,15 +271,38 @@ function clampCpuMs(cpuMs: number): number {
  * deployed Worker refuses `new Function`/`eval`. The result has to cross back as
  * JSON, so `undefined` and functions become `null` and a circular value throws,
  * which the tool reports as an error.
+ *
+ * `__execMain` races the program against a wall-clock deadline (`wallClockMs`,
+ * overridable so a test does not have to wait 30 s). `cpuMs` cannot cover a
+ * program that only waits: an unanswered `fetch()` burns no CPU.
  */
-export function execModule(code: string): string {
+export function execModule(
+  code: string,
+  wallClockMs: number = EXEC_WALL_CLOCK_MS
+): string {
   return `
 import { WorkerEntrypoint } from 'cloudflare:workers';
 
 var nativeCpuLimit = ${clampCpuMs(DEFAULT_CPU_MS)};
 
 async function __execMain(input) {
+  var __wallMs = ${clampWallClockMs(wallClockMs)};
+  var __timer = null;
+  var __deadline = new Promise(function (_, reject) {
+    __timer = setTimeout(function () {
+      reject(new Error('exec wall-clock deadline exceeded (' + __wallMs + ' ms)'));
+    }, __wallMs);
+  });
+  try {
+    return await Promise.race([
+      (async function () {
 ${code}
+      })(),
+      __deadline,
+    ]);
+  } finally {
+    clearTimeout(__timer);
+  }
 }
 
 export class ExecWorker extends WorkerEntrypoint {
@@ -253,7 +315,16 @@ export class ExecWorker extends WorkerEntrypoint {
       return new Response('exec worker: POST /run', { status: 405 });
     }
     var payload = await request.json().catch(function () { return null; });
-    var output = await __execMain(payload && payload.input);
+    var output;
+    try {
+      output = await __execMain(payload && payload.input);
+    } catch (error) {
+      var message = String((error && error.message) || error);
+      if (message.indexOf('exec wall-clock deadline exceeded') === 0) {
+        return new Response(message, { status: 504 });
+      }
+      throw error;
+    }
     if (output === undefined) output = null;
     try {
       return Response.json({ output: output === undefined ? null : output });

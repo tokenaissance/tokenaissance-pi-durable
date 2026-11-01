@@ -11,7 +11,7 @@ import { describe, expect, it } from 'vitest';
 
 /** The sandbox surface a removal reaches, without a container. */
 interface SandboxFake {
-  removeBackup(name: string): Promise<void>;
+  removeBackup(): Promise<void>;
   dispose(): Promise<void>;
 }
 
@@ -91,7 +91,7 @@ describe('removing a conversation', () => {
     expect(await env.BACKUPS.get(`${other}manifest.json`)).not.toBeNull();
   });
 
-  it('refuses to read a transcript or open a stream for an archived conversation', async () => {
+  it('refuses every read and mutation on an archived conversation', async () => {
     const userId = 'user-removal-4';
     const stub = env.SESSION.get(env.SESSION.idFromName(userId));
 
@@ -106,6 +106,12 @@ describe('removing a conversation', () => {
         // transcript it just deleted; the stream is refused at the door.
         watch: await refusal(instance.watch(created.id)),
         pending: await refusal(instance.pending(created.id)),
+        // The two mutations that used to skip the tombstone (N2): reset rebases
+        // the settlement watermark and setModel reopens pi's session.
+        reset: await refusal(instance.reset(created.id)),
+        setModel: await refusal(
+          instance.setModel(created.id, { provider: 'test', id: 'test' })
+        ),
       };
     });
 
@@ -113,6 +119,8 @@ describe('removing a conversation', () => {
       messages: 'ArchivedConversationError',
       watch: 'ArchivedConversationError',
       pending: 'ArchivedConversationError',
+      reset: 'ArchivedConversationError',
+      setModel: 'ArchivedConversationError',
     });
   });
 
@@ -140,11 +148,11 @@ describe('removing a conversation', () => {
       seams.sandboxFor = (id) => {
         const sandbox = real(id);
         return {
-          removeBackup: async (name) => {
+          removeBackup: async () => {
             attempts += 1;
             // The first teardown loses R2. The intent must survive that.
             if (attempts === 1) throw new Error('r2 down');
-            await sandbox.removeBackup(name);
+            await sandbox.removeBackup();
           },
           dispose: () => sandbox.dispose(),
         };
@@ -272,9 +280,9 @@ describe('removing a conversation', () => {
       seams.sandboxFor = (id) => {
         const sandbox = real(id);
         return {
-          removeBackup: async (name) => {
+          removeBackup: async () => {
             backups += 1;
-            await sandbox.removeBackup(name);
+            await sandbox.removeBackup();
           },
           dispose: async () => {
             disposals += 1;
@@ -339,9 +347,9 @@ describe('removing a conversation', () => {
       seams.sandboxFor = (id) => {
         const sandbox = real(id);
         return {
-          removeBackup: async (name) => {
+          removeBackup: async () => {
             backups += 1;
-            await sandbox.removeBackup(name);
+            await sandbox.removeBackup();
           },
           dispose: async () => {
             disposals += 1;

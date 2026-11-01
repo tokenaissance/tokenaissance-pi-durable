@@ -2,7 +2,7 @@
  * Agent Domain (Entities Layer)
  *
  * Pure business models with no framework dependencies.
- * These types form the contract between use-cases and adapters.
+ * These types are the vocabulary the routes, ports and runtime share.
  */
 
 export type {
@@ -26,14 +26,29 @@ export { createOperationId } from './session';
 export {
   applyFrame,
   applyFrames,
+  applyStreamFailure,
+  conversationMissing,
   emptyView,
   nextBackoff,
   shouldReconnect,
+  showsEmptyConversation,
   toSnapshotFrame,
   toTranscriptEntry,
   type AgentView,
   type SnapshotSource,
 } from './frames';
+
+export {
+  classifyStreamRefusal,
+  isTerminalStatus,
+  isUnauthorizedMessage,
+  streamFailure,
+  streamFailureFromError,
+  STREAM_FAILURE_MESSAGE,
+  type StreamFailure,
+  type StreamFailureKind,
+  type StreamRefusalSource,
+} from './stream-failure';
 
 export {
   planSettlement,

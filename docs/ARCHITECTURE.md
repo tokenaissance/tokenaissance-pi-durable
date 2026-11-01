@@ -196,6 +196,8 @@ AgentSession DO（沙箱外）                    Sandbox DO → Container（沙
 
 **每个文件/命令调用都是一次 RPC**：`AgentSession` 从不碰 `ctx.container`（`sandbox-env.ts` 顶部注释写明），容器只由 `Sandbox` 对象持有；`Sandbox` 把工作根钉在 `/workspace`——一个会话一个容器，所以容器里不需要按会话分子目录。
 
+RPC 的方法集合只在 `sandbox-rpc.ts` 的 `SandboxRpc` 里声明一次（纯类型、无 import）：`Sandbox` 实现它，`sandbox-env.ts`、`agent-session.ts` 和 files 路由 import 同一份，调用方不再自带一个接口再强转。方法不带 `sessionId`——对象自己的名字就是 `<用户 id>:<会话 id>`（`addressing.ts`），容器、工作区与 R2 前缀都由它推导；多传一个 id 只会让两边对"是哪个会话"产生分歧。
+
 三条推论，做改动前值得先知道：
 
 1. **模型看不到容器**。它只看到工具返回的文本；容器里的文件、进程、网络不在上下文里，除非用工具读出来。
@@ -206,14 +208,16 @@ AgentSession DO（沙箱外）                    Sandbox DO → Container（沙
 
 ---
 
-## 3. 四层映射（对齐模板现状）
+## 3. 四层映射（对齐 0.3.0 现状）
 
-| 层                       | 目录                                                                                                                                                                        | 内容                                                                                                               | 允许依赖                                                                                        |
-| ------------------------ | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------ | ----------------------------------------------------------------------------------------------- |
-| **Entities**             | `src/modules/agent/domain/`                                                                                                                                                 | `SessionSummary`、`TranscriptEntry`、`StreamFrame`、`ToolCall`、`Usage`；不变量（`queued/placed/done/unanswered`） | 无（纯 TS）                                                                                     |
-| **Use Cases**            | `src/modules/agent/use-cases/`                                                                                                                                              | `submitPrompt`、`abortSession`、`listSessions`、`forkSession`、`readTranscript`                                    | 只依赖 `domain` + `ports`                                                                       |
-| **Interface Adapters**   | `src/server/agent/`（API route 的编排 + gateway 实现）、`src/hooks/agent-keys.ts` / `use-agent-*.ts`（Query keys/queries/mutations，扁平单文件）、`src/routes/api/agent/**` | `SessionGateway` 实现、SSE 帧映射                                                                                  | ports + domain + api-client + TanStack + `@/core`（**仅组合根**：注入 DO 命名空间与 `getAuth`） |
-| **Frameworks & Drivers** | `src/core/agent-runtime/`、`src/core/{auth,db}`、`src/server.ts`、`exports.cloudflare.ts`                                                                                   | TanStack Start/Nitro、better-auth、Drizzle、DO、PiHarness、Sandbox、pi-ai                                          | 任意                                                                                            |
+| 层                       | 目录                                                                                                                                                       | 内容                                                                                                               | 允许依赖                                                                                        |
+| ------------------------ | ---------------------------------------------------------------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------ | ----------------------------------------------------------------------------------------------- |
+| **Entities**             | `src/modules/agent/domain/`                                                                                                                                | `SessionSummary`、`TranscriptEntry`、`StreamFrame`、`ToolCall`、`Usage`；不变量（`queued/placed/done/unanswered`） | 无（纯 TS）                                                                                     |
+| **Use Cases**            | 无独立目录：编排在 `src/routes/api/agent/**` + `src/server/agent/**`；落位是 `src/core/agent-runtime/agent-session.ts` 的 gateway 方法                     | `submit`、`abort`、`fork`、`reset`、`list`、`messages`；route 负责鉴权/配额/审计                                   | 只经 `domain` + `ports`；不新增第三套目录                                                       |
+| **Interface Adapters**   | `src/server/agent/`（gateway 组合根）、`src/hooks/agent-keys.ts` / `use-agent-*.ts`（Query keys/queries/mutations，扁平单文件）、`src/routes/api/agent/**` | `SessionGateway` 组合根（DO stub）、SSE 帧映射                                                                     | ports + domain + api-client + TanStack + `@/core`（**仅组合根**：注入 DO 命名空间与 `getAuth`） |
+| **Frameworks & Drivers** | `src/core/agent-runtime/`、`src/core/{auth,db}`、`src/server.ts`、`exports.cloudflare.ts`                                                                  | TanStack Start/Nitro、better-auth、Drizzle、DO、PiHarness、Sandbox、pi-ai                                          | 任意                                                                                            |
+
+> `src/modules/agent/` 只有 `domain/` + `ports/`；`use-cases/` 与 `domain/types.ts` / `domain/constants.ts` 已在 0.3.0 删除（没有调用方，且重复声明了 `SessionSummary` / `StreamFrame`）。
 
 **模板约束（AGENTS.md）**：
 
@@ -229,18 +233,18 @@ AgentSession DO（沙箱外）                    Sandbox DO → Container（沙
 src/routes/api/agent/**  ·  src/hooks/use-agent-*.ts   (Adapters / Controllers)
               │
               ▼
-src/server/agent/**  ──►  src/modules/agent/use-cases  ──►  src/modules/agent/ports
-   (adapter 实现)                    │                              ▲
-                                    ▼                              │ implements
-                        src/modules/agent/domain        src/core/agent-runtime/**  (Frameworks)
+src/server/agent/**  ──►  src/modules/agent/ports  ◄──  src/core/agent-runtime/**
+   (组合根：DO stub)                  ▲           implements      (Frameworks)
+              │                       │
+              └──────────►  src/modules/agent/domain  ◄──（纯类型，谁都可以 import）
 ```
 
 **铁律**
 
 1. `domain` 不 import 任何外部包；
-2. `use-cases` 不 import `cloudflare:workers`、`@cloudflare/sandbox`、`drizzle-orm`、`react-query`；
+2. 没有独立 `use-cases` 层：编排留在 `routes/api/agent/**` + `server/agent/**`，用例实现是 `AgentSession` 的 gateway 方法；不新增第三套目录；
 3. `src/hooks/use-agent-*.ts` 不 import `core/agent-runtime`（只经 API route 拿数据）；
-4. `core/agent-runtime` 只被 **`src/server/agent/adapters`（组合根）** 与 `exports.cloudflare.ts` 引用；组合根允许 import `@/core`，但 use-case 层不行。
+4. `core/agent-runtime` 只被 **`src/server/agent/session-gateway.ts`（组合根）** 与 `exports.cloudflare.ts` 引用；组合根允许 import `@/core`，hook/route 不行。
 
 ---
 
@@ -387,6 +391,7 @@ queryClient.setQueryData(agentKeys.detail(id), (prev) =>
 | 项       | 做法                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                               |
 | -------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
 | 身份来源 | **只从会话取**：`getAuth().api.getSession({ headers: request.headers })` → `session.user.id`；**绝不接受客户端传 userId**                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                          |
+| 路由门禁 | 已登录区域（`/settings`、`/admin`、`/agent`，含子路径）在 `src/routes/__root.tsx` 的 `beforeLoad` 里过 `src/lib/route-guard.ts` 的 `requireSession`：读当次请求的会话，未登录 302 到 `/sign-in?callbackUrl=…`，公共路径连会话都不读。**这是 UX / 数据加载策略，不是安全边界**——API 路由仍各自校验；会话不跨请求缓存（`getRequest()` 每次请求读一次）。                                                                                                                                                                                                                                                                                                                                                             |
 | DO 定位  | `env.SESSION.getByName(userId)`；DO 名不下发前端                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                   |
 | 归属校验 | 列表来自 `sessions.list()`；单会话操作前校验归属，不属于返回 404                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                   |
 | 变更保护 | 非 GET 复用 `checkSessionOrigin`（`src/server/admin/auth.ts` 的模式）                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                              |
@@ -402,13 +407,15 @@ queryClient.setQueryData(agentKeys.detail(id), (prev) =>
 
 ## 9. SSE 契约（与 DESIGN §8 对齐）
 
-| 帧         | data                                                                         | 客户端行为                                                                                                                                                                                                                                   |
-| ---------- | ---------------------------------------------------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `snapshot` | `{ entries, run, generation, tools, compactions, inbox, agent, usage }`      | 整体替换缓存                                                                                                                                                                                                                                 |
-| `batch`    | `AgentEvent[]`（`message_update` / `tool_execution_*` / `entry_appended` …） | 追加                                                                                                                                                                                                                                         |
-| `end`      | `{ reason }`                                                                 | `stop` / `session_closed` / `error` / `timeout` 收尾；`rotate` / `lag` / `host_lost` / `retired` 退避重连（0.5 s→8 s）。**`run_end` 是 batch 内事件，不是 end 原因**——它只表示本轮结束，连接继续。帧与原因的完整定义见 `docs/DESIGN.md` §8.2 |
+| 帧         | data                                                                         | 客户端行为                                                                                                                                                                                                                                                            |
+| ---------- | ---------------------------------------------------------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `snapshot` | `{ entries, run, generation, tools, compactions, inbox, agent, usage }`      | 整体替换缓存                                                                                                                                                                                                                                                          |
+| `batch`    | `AgentEvent[]`（`message_update` / `tool_execution_*` / `entry_appended` …） | 追加                                                                                                                                                                                                                                                                  |
+| `end`      | `{ reason }`                                                                 | `stop` / `session_closed` / `error` / `timeout` 收尾；`rotate` / `host_lost` / `retired`（以及旧服务端可能仍在发的 `lag`）退避重连（0.5 s→8 s）。**`run_end` 是 batch 内事件，不是 end 原因**——它只表示本轮结束，连接继续。帧与原因的完整定义见 `docs/DESIGN.md` §8.2 |
 
 - 组件卸载 / 切会话：`AbortController.abort()`；
+- 终止拒绝不重试：SSE 打开被 `401` / `404` / `410` / `429` 拒绝，或 200 信封写着失败（`code !== 0`：`message` 是 `Unauthorized` 的归为未登录，其余归为 `refused`），都是终止状态——客户端只发一次请求，把类型化错误写进视图；缺失或已移除的会话渲染 not-found 卡片并禁用输入框，而不是空对话 + 可用输入框。5xx 与网络错误仍走 8 次有界退避。分类在 `src/modules/agent/domain/stream-failure.ts`，连接策略在 `src/hooks/agent-stream-client.ts`；
+- 服务端不再产生 `lag`：原判据数的是 `pull` 速率，而 `pull` 只在消费者取走上一块之后才被调用——它测的是消费者自己的节奏，慢消费者永远触发不了，反而在 1 s 内超过 500 帧的突发（snapshot + 长 batch）时误关。这一侧的积压也不存在：一次 `pull` 只入队一块，队列高水位就是一块，背压直接传回宿主 reader；真正回收连接的是 `ROTATE_MS` / `IDLE_ROTATE_MS`。客户端仍容忍 `lag` 并重连；
 - 空闲流不沉默：15 s 一条 `: keepalive` 注释；宿主 5 min 没转发任何字节、或连接到 15 min，都以 `end{reason:"rotate"}` 关闭，客户端重连拿新 snapshot（细节见 `docs/DESIGN.md` §8.3）；
 - SSE 打开有 1 s 最小间隔（IP + 用户两级桶）；超出返回 `429 + Retry-After`，UI 提示重试。没有并发条数上限。
 
@@ -431,48 +438,31 @@ export interface SessionGateway {
 ```
 
 ```ts
-// ── Use Case（modules/agent/use-cases/submit-prompt.ts）──
-import type { SessionGateway, SubmitInput } from '../ports/session-gateway';
-
-export async function submitPrompt(
-  deps: { gateway: SessionGateway },
-  input: SubmitInput
-) {
-  return deps.gateway.submit({ ...input, text: input.text.trim() });
-}
+// ── 没有 use-case 函数：route 直接调 port ─────────────────
+// 鉴权/解析/配额在 route；用例实现是 DO 上的 gateway 方法
+// （src/core/agent-runtime/agent-session.ts），不经过模块层函数。
 ```
 
 ```ts
-// ── Adapter（server/agent/adapters/session-gateway.ts）───
-import type { AgentSession } from '@/core/agent-runtime/agent-session';
-import type { SessionGateway } from '@/modules/agent/ports/session-gateway';
+// ── Adapter（server/agent/session-gateway.ts，组合根）─────
+import type { Env } from '@/core/agent-runtime/env';
+import type { SessionGateway } from '@/modules/agent/ports';
 
-export function createSessionGateway(env: Env, userId: string): SessionGateway {
-  const stub = () =>
-    env.SESSION.getByName(userId) as DurableObjectStub<AgentSession>;
-  return {
-    submit: async (i) => {
-      const r = await stub().prompt(
-        i.sessionId,
-        i.text,
-        i.operationId,
-        i.whenBusy
-      );
-      return { accepted: r.accepted, operationId: r.operationId }; // 不透出 session
-    },
-  };
+export function sessionGatewayFor(userId: string): SessionGateway {
+  const env = (globalThis as { __CF_ENV__?: Env }).__CF_ENV__;
+  if (!env?.SESSION) throw new Error('SESSION binding missing');
+  const id = env.SESSION.idFromName(userId);
+  return env.SESSION.get(id) as unknown as SessionGateway;
 }
 ```
 
 ```ts
 // ── API Route（routes/api/agent/sessions/$id/prompt.ts）──
 import { createFileRoute } from '@tanstack/react-router';
-import { getBindings } from '@/server/agent/adapters/env'; // 需新增
-import { createSessionGateway } from '@/server/agent/adapters/session-gateway';
+import { sessionGatewayFor } from '@/server/agent/session-gateway';
 import { z } from 'zod';
 
 import { getAuth } from '@/core/auth';
-import { submitPrompt } from '@/modules/agent/use-cases/submit-prompt';
 import { respData, respErr } from '@/lib/resp';
 
 const Body = z.object({
@@ -501,12 +491,9 @@ export const Route = createFileRoute('/api/agent/sessions/$id/prompt')({
         }
         const parsed = Body.safeParse(body);
         if (!parsed.success) return respErr('Invalid input', { status: 400 });
-        const gateway = createSessionGateway(getBindings(), session.user.id);
+        const gateway = sessionGatewayFor(session.user.id);
         return respData(
-          await submitPrompt(
-            { gateway },
-            { sessionId: params.id, ...parsed.data }
-          ),
+          await gateway.submit({ sessionId: params.id, ...parsed.data }),
           { status: 202 }
         );
       },
@@ -515,9 +502,9 @@ export const Route = createFileRoute('/api/agent/sessions/$id/prompt')({
 });
 ```
 
-> `Env` / `DurableObjectStub` 来自 `wrangler types` 生成的 `worker-configuration.d.ts`；
-> `getBindings()` 是**需新增**的本地辅助：`export const getBindings = () => (globalThis as any).__CF_ENV__ as Env;`（模板 `src/server.ts:25` 已把 env stash 到 `__CF_ENV__`）。
-> 读操作与 `abort` 用 `respData(...)` 返回 200 —— **不要用 `respOk()`**（它不带 `data`，客户端拿到 `undefined`），也不要用 204（`api-client` 固定 `res.json()`）。模型没有 `model` / `reset` 路由：换模型与 reset 都发生在对象方法里，不经过 HTTP。
+> `Env` 来自 `wrangler types` 生成的 `worker-configuration.d.ts`；
+> `sessionGatewayFor()` 即 `src/server/agent/session-gateway.ts` 的组合根：bindings 从 `globalThis.__CF_ENV__` 读（`src/server.ts` 已 stash），route 不碰 `idFromName`。
+> 读操作与 `abort` 用 `respData(...)` 返回 200 —— **不要用 `respOk()`**（它不带 `data`，客户端拿到 `undefined`），也不要用 204（`api-client` 固定 `res.json()`）。模型没有 `model` / `reset` 路由：换模型与 reset 都发生在对象方法里，不经过 HTTP；两者与 `submit` 一样拒绝已归档会话。
 
 ## 11. 反过度设计判定（Musk 五步）
 
@@ -545,14 +532,14 @@ export const Route = createFileRoute('/api/agent/sessions/$id/prompt')({
 │   │   ├── agent-session.ts              # DO + PiHarness（Frameworks 层）
 │   │   ├── sandbox.ts                    # DO + Container
 │   │   ├── sandbox-env.ts                # ContainerExecutionEnv：pi 的 ExecutionEnv 实现
+│   │   ├── sandbox-rpc.ts                # Sandbox 的 RPC 契约（SandboxRpc：纯类型、无 import）
 │   │   ├── settle-drainer.ts / settle-port.ts
 │   │   ├── removal.ts / workspace-backup.ts
 │   │   ├── exec-worker.ts / egress.ts    # exec 的隔离子 Worker（工具已注册、默认关闭）与共享出网策略
 │   │   └── tools/{exec,fetch-url,read-image,subagent}.ts   # 工具注册；pi 内置四个都没声明 replay → 默认 unsafe
-│   ├── modules/agent/
-│   │   ├── domain/{session,frames,settlement}.ts
-│   │   ├── ports/{session-gateway,settle}.ts
-│   │   └── use-cases/{submit-prompt,abort-session,list-sessions,fork-session,read-transcript}.ts
+│   ├── modules/agent/                    # 无 use-cases/：编排在 routes + AgentSession 方法（见 §3）
+│   │   ├── domain/{session,frames,settlement,subagent,title,exec,errors,limits}.ts
+│   │   └── ports/{session-gateway,settle}.ts
 │   ├── server/agent/
 │   │   ├── session-gateway.ts            # SessionGateway 的组合根（DO stub）
 │   │   └── billing.ts / limits.ts / telemetry.ts
@@ -594,8 +581,9 @@ phase 1/2 实现并部署到 dev；但它的文件系统与 `exec` 后端依赖�
 
 **② exec —— 已上线，白名单默认关是刻意设计，不是待办。**
 `exec` 跑在独立加载的 Dynamic Worker 里，`globalOutbound` 只指向 `ctx.exports.ExecEgressGateway`，
-2 s CPU 硬杀。默认关 + `agent_exec_allowlist` 空名单即拒绝，是因为它执行的是模型写的代码；
-开放给某个账号是运维动作（改 `config` 两行），不是代码里程碑。
+2 s CPU 硬杀（默认，调用方最多可设到 10 s，且预算进 loader id 与缓存键）、32 个子请求上限、
+30 s 墙钟截止（只等待不计算的程序靠它结束）。默认关 + `agent_exec_allowlist` 空名单即拒绝，
+是因为它执行的是模型写的代码；开放给某个账号是运维动作（改 `config` 两行），不是代码里程碑。
 
 **③ subagent —— 已发布。**
 深度 1、并发 2、120 s、答案截断 8 000 字符；子会话复用父容器，结算按子树计。

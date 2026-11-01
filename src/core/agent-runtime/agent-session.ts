@@ -66,7 +66,8 @@ import type { Env } from './env';
 import type { ExecEgressExports } from './exec-worker';
 import { createWorkerModels, defaultModel } from './models';
 import { performRemoval, removalRefusal } from './removal';
-import { ContainerExecutionEnv, type SandboxStub } from './sandbox-env';
+import { ContainerExecutionEnv } from './sandbox-env';
+import type { SandboxRpc } from './sandbox-rpc';
 import { SettleDrainer } from './settle-drainer';
 import { createSettlePort } from './settle-port';
 import { execToolExtension } from './tools/exec';
@@ -165,7 +166,7 @@ export class AgentSession extends DurableObject<Env> implements SessionGateway {
   private readonly conversationChains = new Map<string, Promise<unknown>>();
 
   /** The conversation's container handle, for the paths that outlive a run. */
-  private readonly sandboxFor: (sessionId: string) => SandboxStub;
+  private readonly sandboxFor: (sessionId: string) => SandboxRpc;
   /** The user this object belongs to; set from its own id, never from a request. */
   private readonly userId: string;
 
@@ -242,9 +243,7 @@ export class AgentSession extends DurableObject<Env> implements SessionGateway {
     // bare name made eleven dev accounts share one container.
     this.userId = this.ctx.id.name ?? 'default';
     this.sandboxFor = (sessionId: string) =>
-      env.SANDBOX.getByName(
-        sandboxName(this.userId, sessionId)
-      ) as unknown as SandboxStub;
+      env.SANDBOX.getByName(sandboxName(this.userId, sessionId));
 
     this.harness = new PiHarness({
       harness: ({ storage, context }) => {
@@ -271,7 +270,6 @@ export class AgentSession extends DurableObject<Env> implements SessionGateway {
               const name = sandboxName(this.userId, workspace);
               return new ContainerExecutionEnv(
                 this.sandboxFor(workspace),
-                name,
                 `sandbox:${name}`
               );
             },
@@ -421,15 +419,6 @@ export class AgentSession extends DurableObject<Env> implements SessionGateway {
     );
     // Newest first: the list is a "continue where you left off" surface.
     return summaries.sort((a, b) => b.updatedAt.localeCompare(a.updatedAt));
-  }
-
-  /**
-   * The name a conversation is addressed by outside this object: its Sandbox
-   * object and its R2 prefix. Derived from this object's own user, so a request
-   * cannot choose which user's namespace it lands in.
-   */
-  private workspaceName(sessionId: string): string {
-    return sandboxName(this.userId, sessionId);
   }
 
   /**
@@ -616,7 +605,7 @@ export class AgentSession extends DurableObject<Env> implements SessionGateway {
         markDeleted: () => this.putPendingPurge(sessionId),
         removeBackup: async () => {
           try {
-            await sandbox.removeBackup(this.workspaceName(sessionId));
+            await sandbox.removeBackup();
           } catch (error) {
             complete = false;
             throw error;
@@ -854,7 +843,7 @@ export class AgentSession extends DurableObject<Env> implements SessionGateway {
       if (subagents.has(`subagent:${info.id}`)) continue;
       // Before the wipe: after it the ids are unrecoverable.
       await this.sandboxFor(info.id)
-        .removeBackup(this.workspaceName(info.id))
+        .removeBackup()
         .catch((error: unknown) => {
           logAgent('session.backup_remove_failed', {
             sessionId: info.id,
@@ -1020,7 +1009,7 @@ export class AgentSession extends DurableObject<Env> implements SessionGateway {
       // copied back before this one starts. It is a no-op when the workspace still has
       // files (a warm container) or when this conversation has never written anything.
       await this.sandboxFor(input.sessionId)
-        .syncDown(this.workspaceName(input.sessionId))
+        .syncDown()
         .catch((error: unknown) => {
           logAgent('session.backup_restore_failed', {
             sessionId: input.sessionId,
@@ -1034,7 +1023,7 @@ export class AgentSession extends DurableObject<Env> implements SessionGateway {
       // A workspace that has filled the disk cannot run anything useful, and the failure would
       // surface as a random command error. Refuse the prompt with the number instead.
       const bytes = await this.sandboxFor(input.sessionId)
-        .workspaceBytes(this.workspaceName(input.sessionId))
+        .workspaceBytes()
         .catch(() => 0);
       await this.ctx.storage.put(`workspace-bytes:${input.sessionId}`, bytes);
       if (isWorkspaceFull(bytes)) {
@@ -1155,6 +1144,10 @@ export class AgentSession extends DurableObject<Env> implements SessionGateway {
     // settlement that read the old total while this ran would either price the
     // wrong range or leave a watermark above every future total.
     return this.withConversation(sessionId, async () => {
+      // `remove` archives a conversation; a reset afterwards would rebase the
+      // settlement watermark on a transcript that is being purged, and reopen
+      // pi's session under the tombstone. Refuse it like `submit` does.
+      await this.assertLive(sessionId);
       await this.harness.session(sessionId).reset(handoff);
       // Rebase the watermark on what the transcript holds now. The old total
       // describes history that no longer exists, and keeping it made every run
@@ -1173,7 +1166,13 @@ export class AgentSession extends DurableObject<Env> implements SessionGateway {
     sessionId: string,
     model: { provider: string; id: string }
   ): Promise<void> {
-    await this.harness.session(sessionId).setModel(model);
+    // Same tombstone rule as `submit`/`fork`/`reset`: switching the model on an
+    // archived conversation would reopen pi's session and write under a purge.
+    // Serialized for the same reason as `reset`.
+    return this.withConversation(sessionId, async () => {
+      await this.assertLive(sessionId);
+      await this.harness.session(sessionId).setModel(model);
+    });
   }
 
   /**
@@ -1237,9 +1236,7 @@ export class AgentSession extends DurableObject<Env> implements SessionGateway {
     // still leave the fact that files are owed.
     await this.putWorkspaceSyncPending(sessionId);
     try {
-      const bytes = await sandbox
-        .workspaceBytes(this.workspaceName(sessionId))
-        .catch(() => null);
+      const bytes = await sandbox.workspaceBytes().catch(() => null);
       if (bytes !== null) {
         await this.ctx.storage.put(`workspace-bytes:${sessionId}`, bytes);
         logAgent('session.workspace_size', { sessionId, bytes });
@@ -1261,14 +1258,12 @@ export class AgentSession extends DurableObject<Env> implements SessionGateway {
       // from the walk, the byte count, or `syncUp` itself used to skip it, and the
       // marker goes with it: a removed conversation has nothing left to copy.
       if (await this.isArchived(sessionId)) {
-        await sandbox
-          .removeBackup(this.workspaceName(sessionId))
-          .catch((error: unknown) => {
-            logAgent('session.backup_remove_failed', {
-              sessionId,
-              reason: error instanceof Error ? error.message : String(error),
-            });
+        await sandbox.removeBackup().catch((error: unknown) => {
+          logAgent('session.backup_remove_failed', {
+            sessionId,
+            reason: error instanceof Error ? error.message : String(error),
           });
+        });
         await this.clearWorkspaceSyncPending(sessionId, { force: true });
       }
     }
@@ -1285,7 +1280,7 @@ export class AgentSession extends DurableObject<Env> implements SessionGateway {
    */
   private syncWorkspace(sessionId: string): Promise<void> {
     return this.sandboxFor(sessionId)
-      .syncUp(this.workspaceName(sessionId))
+      .syncUp()
       .then(async (result) => {
         // A backup that copied nothing is a fact worth having: `no-binding`,
         // `collect-failed` and `empty-workspace-kept-backup` are three different
@@ -1314,7 +1309,7 @@ export class AgentSession extends DurableObject<Env> implements SessionGateway {
   private async drainWorkspaceSync(sessionId: string): Promise<void> {
     const sandbox = this.sandboxFor(sessionId);
     if (await this.isArchived(sessionId)) {
-      await sandbox.removeBackup(this.workspaceName(sessionId));
+      await sandbox.removeBackup();
       await this.clearWorkspaceSyncPending(sessionId, { force: true });
       return;
     }
@@ -1453,10 +1448,10 @@ export class AgentSession extends DurableObject<Env> implements SessionGateway {
     // recovery must not re-price a range that already has an intent.
     await this.ctx.storage.delete(pendingKey);
     if (options.recovering) return;
-    // The drainer owns retries on the alarm; the immediate flush only makes
-    // the common case (the Worker is up) settle without waiting for one.
-    await this.settleDrainer.enqueue(operationId);
-    await this.flushSettleIntent(operationId);
+    // The drainer owns retries on the alarm. It flushes first and only queues a
+    // job when that flush failed, so the common case (the Worker is up) settles
+    // without waiting for — or paying — an alarm wake.
+    await this.settleDrainer.settle(operationId);
   }
 
   /**

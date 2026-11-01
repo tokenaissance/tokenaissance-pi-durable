@@ -4,7 +4,8 @@
  * Clean Architecture: Port defining the boundary to external RPC (DO/PiHarness).
  *
  * Why a port?
- * - Use-cases don't know about Cloudflare, DO, PiHarness, or RPC mechanics
+ * - Callers (routes, composition root) don't know about Cloudflare, DO,
+ *   PiHarness, or RPC mechanics
  * - Testable: mock this interface for unit tests
  * - Replaceable: develop with local in-memory impl, deploy with RPC
  * - Single Responsibility: all session state management behind this contract
@@ -132,11 +133,15 @@ export interface SessionGateway {
 
   /**
    * Reset session to new conversation (optionally with handoff prompt)
+   *
+   * Refused for an archived conversation, like `submit`.
    */
   reset(sessionId: string, handoff?: string): Promise<void>;
 
   /**
    * Switch model for the session
+   *
+   * Refused for an archived conversation, like `submit`.
    */
   setModel(
     sessionId: string,

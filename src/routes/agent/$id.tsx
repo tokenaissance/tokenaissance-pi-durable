@@ -5,6 +5,10 @@ import { toast } from 'sonner';
 
 import { Link } from '@/core/i18n/navigation';
 import {
+  conversationMissing,
+  showsEmptyConversation,
+} from '@/modules/agent/domain';
+import {
   browserOperationStorage,
   forgetSubmission,
 } from '@/lib/agent-operation';
@@ -43,6 +47,9 @@ function AgentSessionPage() {
   const title =
     sessions.data?.find((session) => session.id === id)?.title ??
     m['settings.agent.conversation']();
+  // A conversation the server says does not exist is not one to talk to: the
+  // composer would post into a 404 that the page could never show the answer to.
+  const missing = conversationMissing(view);
   const submit = useSubmitPrompt();
   const abort = useAbortSession();
   const [text, setText] = useState('');
@@ -62,8 +69,9 @@ function AgentSessionPage() {
   // still sit in `live`. The composer follows the view, not that leftover text:
   // once the transport is gone, Send (and the error banner) is the honest action.
   const running =
-    (view.streamError ? false : view.running || Boolean(view.live)) ||
-    submit.isPending;
+    !missing &&
+    ((view.streamError ? false : view.running || Boolean(view.live)) ||
+      submit.isPending);
 
   // A submission's operationId is its retry key only while the run it started
   // is still being watched. Once the host reports that run ended, the next send
@@ -197,6 +205,9 @@ function AgentSessionPage() {
   const send = () => {
     const prompt = text.trim();
     if (!prompt) return;
+    // No conversation to send to: `missing` is the server's own answer, not a
+    // guess about the transport, so a prompt would only make a 404 louder.
+    if (missing) return;
     // A retry (the turn action prefills, the reader sends) must not start a
     // second run while the host is still working on the first: Stop is the only
     // meaningful action then. `submit.isPending` is part of `running`, so this
@@ -264,7 +275,33 @@ function AgentSessionPage() {
         <MessageScroller className="min-h-0 flex-1">
           <MessageScrollerViewport>
             <MessageScrollerContent className="mx-auto w-full max-w-3xl px-4 pb-24 sm:pb-16 md:px-6">
-              {view.streamError ? (
+              {missing ? (
+                // The server says this conversation does not exist (a foreign
+                // id, or one that was removed). Saying so beats rendering an
+                // empty transcript with a composer that posts into a 404.
+                <div
+                  role="alert"
+                  className="flex flex-col items-center gap-2 py-16 text-center"
+                >
+                  <p className="text-sm font-medium">
+                    {m['settings.agent.not_found_title']()}
+                  </p>
+                  <p className="text-muted-foreground text-sm">
+                    {m['settings.agent.not_found_body']()}
+                  </p>
+                  <Link
+                    href="/agent"
+                    className={cn(
+                      buttonVariants({ variant: 'outline', size: 'sm' }),
+                      'mt-2 min-h-11 sm:min-h-0'
+                    )}
+                  >
+                    {m['settings.agent.not_found_action']()}
+                  </Link>
+                </div>
+              ) : null}
+
+              {!missing && view.streamError ? (
                 // The stream ended for good. Say why and offer a way back; an
                 // endless spinner reads as "still working" when nothing is.
                 <div
@@ -284,7 +321,7 @@ function AgentSessionPage() {
                 </div>
               ) : null}
 
-              {view.entries.length === 0 && !view.live && !view.streamError ? (
+              {showsEmptyConversation(view) ? (
                 <p className="text-muted-foreground py-16 text-center text-sm">
                   {m['settings.agent.placeholder']()}
                 </p>
@@ -447,7 +484,8 @@ function AgentSessionPage() {
             onSend={send}
             onStop={() => abort.mutate({ sessionId: id })}
             running={running}
-            disabled={submit.isPending}
+            // A missing conversation is read-only here, not merely quiet.
+            disabled={submit.isPending || missing}
           />
         </div>
       </div>

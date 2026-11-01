@@ -7,6 +7,7 @@ import { conversationBelongsTo } from '@/server/agent/session-gateway';
 
 import { sandboxName } from '@/core/agent-runtime/addressing';
 import type { Env } from '@/core/agent-runtime/env';
+import type { SandboxRpc, SyncResult } from '@/core/agent-runtime/sandbox-rpc';
 import { getAuth } from '@/core/auth';
 import { envConfigs } from '@/config';
 import { respData, respErr, respJson } from '@/lib/resp';
@@ -54,40 +55,6 @@ import {
 /** How many entry sizes one listing asks for at a time. */
 const STAT_CONCURRENCY = 6;
 
-/** What this route uses from the Sandbox Durable Object; every path is pinned there. */
-export interface WorkspaceSandbox {
-  readFile(
-    sessionId: string,
-    path: string
-  ): Promise<{ body: Uint8Array; size: number }>;
-  stat(
-    sessionId: string,
-    path: string
-  ): Promise<{ type: string; size: number }>;
-  readDirectory(
-    sessionId: string,
-    path: string
-  ): Promise<Array<{ name: string; type: string }>>;
-  /** Present on the real object; optional so a read-only test double is enough. */
-  writeFile?(
-    sessionId: string,
-    path: string,
-    content: Uint8Array
-  ): Promise<void>;
-  /** Copy the conversation's R2 backup back onto a cold container. */
-  syncDown?(workspaceName: string): Promise<WorkspaceSyncResult>;
-  /** Bytes the container's `/workspace` occupies, for the upload quota. */
-  workspaceBytes?(workspaceName: string): Promise<number>;
-}
-
-/** The part of the Sandbox's `SyncResult` the route reads. */
-export interface WorkspaceSyncResult {
-  files: number;
-  bytes: number;
-  skipped?: string[];
-  reason?: string;
-}
-
 /**
  * Restore reasons that mean "the files exist but this read could not reach them".
  *
@@ -98,10 +65,7 @@ export interface WorkspaceSyncResult {
  */
 const RESTORE_FAILURES = new Set(['restore-failed', 'restore-list-failed']);
 
-function sandboxFor(
-  userId: string,
-  sessionId: string
-): WorkspaceSandbox | null {
+function sandboxFor(userId: string, sessionId: string): SandboxRpc | null {
   const env = (globalThis as { __CF_ENV__?: Env }).__CF_ENV__;
   if (!env?.SANDBOX) return null;
   // One container per conversation, named with the *caller's* user id: pi counts
@@ -109,9 +73,7 @@ function sandboxFor(
   // The namespace comes from the session, never from the request, so asking for
   // someone else's conversation id addresses the caller's own container — which
   // the ownership check below has already refused to serve.
-  return env.SANDBOX.getByName(
-    sandboxName(userId, sessionId)
-  ) as unknown as WorkspaceSandbox;
+  return env.SANDBOX.getByName(sandboxName(userId, sessionId));
 }
 
 /**
@@ -210,8 +172,7 @@ function byDirectoryThenName(
  * through). It renders without a size instead.
  */
 async function sizesOf(
-  sandbox: WorkspaceSandbox,
-  sessionId: string,
+  sandbox: SandboxRpc,
   paths: string[]
 ): Promise<Map<string, number>> {
   const sizes = new Map<string, number>();
@@ -223,7 +184,7 @@ async function sizesOf(
       if (index >= paths.length) return;
       const path = paths[index];
       try {
-        const info = await sandbox.stat(sessionId, path);
+        const info = await sandbox.stat(path);
         sizes.set(path, Number(info.size));
       } catch {
         // No size for this row; the listing is still true.
@@ -236,16 +197,12 @@ async function sizesOf(
 }
 
 /** One directory's entries, without recursing and without leaving the workspace. */
-async function listDirectory(
-  sandbox: WorkspaceSandbox,
-  sessionId: string,
-  dir: string
-) {
+async function listDirectory(sandbox: SandboxRpc, dir: string) {
   let entries: Array<{ name: string; type: string }>;
   try {
     // `.` is the workspace root: the object resolves it through `workspacePath`, so
     // the route still never builds an absolute path.
-    entries = await sandbox.readDirectory(sessionId, dir || '.');
+    entries = await sandbox.readDirectory(dir || '.');
   } catch (error) {
     // A missing directory and a container that will not start are both "the panel
     // cannot show this"; the panel says which one from the message.
@@ -257,7 +214,7 @@ async function listDirectory(
   const files = listed
     .filter((entry) => entry.type === 'file')
     .map((entry) => childPath(dir, entry.name));
-  const sizes = await sizesOf(sandbox, sessionId, files);
+  const sizes = await sizesOf(sandbox, files);
 
   const listing: WorkspaceListing = {
     path: dir,
@@ -302,12 +259,7 @@ function contentDisposition(path: string): string {
 }
 
 /** One file's bytes: inline when it is a raster image, otherwise an attachment. */
-async function readOne(
-  sandbox: WorkspaceSandbox,
-  sessionId: string,
-  path: string,
-  download: boolean
-) {
+async function readOne(sandbox: SandboxRpc, path: string, download: boolean) {
   if (!path) return respErr('Missing path');
 
   const preview = download
@@ -321,7 +273,7 @@ async function readOne(
     // Size before bytes: the object's read has no early stop, so a 900 MB file would
     // otherwise be buffered whole — on the container, across the RPC, and in the
     // Worker — only to be refused afterwards.
-    const info = await sandbox.stat(sessionId, path);
+    const info = await sandbox.stat(path);
     if (Number(info.size) > cap) return respErr(tooLarge(preview));
   } catch {
     // Missing, or a symlink (which the object refuses to follow). Both read as "no
@@ -330,7 +282,7 @@ async function readOne(
   }
 
   try {
-    const file = await sandbox.readFile(sessionId, path);
+    const file = await sandbox.readFile(path);
     if (file.size > cap) return respErr(tooLarge(preview));
     const headers: Record<string, string> = {
       // Not cacheable: the file behind this URL is mutable (the agent may rewrite it)
@@ -364,7 +316,7 @@ function tooLarge(preview: string | undefined): string {
 }
 
 /** The 500 for a restore that could not read the backup, carrying its reason. */
-function restoreFailed(result: WorkspaceSyncResult): Response {
+function restoreFailed(result: SyncResult): Response {
   const reason = result.reason ?? 'restore-failed';
   return respJson(
     -1,
@@ -383,13 +335,11 @@ function restoreFailed(result: WorkspaceSyncResult): Response {
  * otherwise be indistinguishable from "the backup could not be read".
  */
 async function restoreBeforeRead(
-  sandbox: WorkspaceSandbox,
-  workspaceName: string
+  sandbox: SandboxRpc
 ): Promise<Response | null> {
-  if (!sandbox.syncDown) return null;
-  let result: WorkspaceSyncResult;
+  let result: SyncResult;
   try {
-    result = await sandbox.syncDown(workspaceName);
+    result = await sandbox.syncDown();
   } catch (error) {
     return restoreFailed({
       files: 0,
@@ -413,9 +363,7 @@ async function restoreBeforeRead(
  * Nothing is written until the whole body fits.
  */
 async function uploadOne(
-  sandbox: WorkspaceSandbox,
-  sessionId: string,
-  workspaceName: string,
+  sandbox: SandboxRpc,
   path: string,
   body: ReadableStream<Uint8Array> | null,
   declaredBytes: number,
@@ -424,20 +372,12 @@ async function uploadOne(
   if (!path || path === '.' || path === '/') {
     return respErr('A file path is required', { status: 400 });
   }
-  if (!sandbox.writeFile) {
-    return respErr('Uploads are not supported by this deployment', {
-      status: 501,
-    });
-  }
 
   // The container's own measure, not a sum of what this route remembers: the agent
   // writes too, and a sum kept here would drift on the first `bash` command.
   let used = 0;
   try {
-    used =
-      (sandbox.workspaceBytes
-        ? await sandbox.workspaceBytes(workspaceName)
-        : 0) ?? 0;
+    used = await sandbox.workspaceBytes();
   } catch {
     // Unmeasurable is not empty, but refusing every upload because `du` failed is a
     // worse answer than enforcing the body cap alone.
@@ -465,7 +405,7 @@ async function uploadOne(
     return uploadTooLarge(used, quota, remaining, maxBody, read.bytes);
   }
 
-  await sandbox.writeFile(sessionId, path, read.bytes);
+  await sandbox.writeFile(path, read.bytes);
   return respData({
     path,
     size: read.bytes.byteLength,
@@ -497,18 +437,23 @@ function uploadTooLarge(
   );
 }
 
-/** Everything a request needs, injected so the decisions are testable without a DO. */
+/**
+ * Everything a request needs, injected so the decisions are testable without a DO.
+ *
+ * The caller's identity and the conversation id travel inside the two closures, not
+ * as fields: the decision layer never names a conversation of its own, so it cannot
+ * address one namespace while checking another (which it once did — the bare id went
+ * to the file methods and the namespaced name to the backup).
+ */
 export interface WorkspaceRequestInput {
   method: string;
   url: URL;
   body: ReadableStream<Uint8Array> | null;
   headers: Headers;
-  userId: string;
-  sessionId: string;
   /** Whether the conversation is in the caller's own session list. */
   ownsConversation(): Promise<boolean>;
-  /** Only called after ownership is established. */
-  openSandbox(): WorkspaceSandbox | null;
+  /** The caller's own Sandbox object; only called after ownership is established. */
+  openSandbox(): SandboxRpc | null;
   /** Per-conversation byte quota; defaults to the compiled-in cap. */
   quotaBytes?: number;
 }
@@ -542,7 +487,6 @@ export async function serveWorkspaceRequest(
     return respErr('Sandbox is not configured', { status: 500 });
   }
 
-  const workspaceName = sandboxName(input.userId, input.sessionId);
   const quota = workspaceQuotaBytes(
     input.quotaBytes ?? envConfigs.agent_workspace_max_bytes
   );
@@ -552,12 +496,10 @@ export async function serveWorkspaceRequest(
     if (path === null) return respErr('Invalid path', { status: 400 });
     // An upload is a write: on a cold container it must land on top of the backup,
     // not on an empty disk that would then look warm and suppress the next restore.
-    const failed = await restoreBeforeRead(sandbox, workspaceName);
+    const failed = await restoreBeforeRead(sandbox);
     if (failed) return failed;
     return uploadOne(
       sandbox,
-      input.sessionId,
-      workspaceName,
       path,
       input.body,
       Number(input.headers.get('content-length') ?? 0),
@@ -571,21 +513,16 @@ export async function serveWorkspaceRequest(
   if (listing) {
     const dir = workspacePathParam(input.url.searchParams.get('dir') ?? '');
     if (dir === null) return respErr('Invalid path', { status: 400 });
-    const failed = await restoreBeforeRead(sandbox, workspaceName);
+    const failed = await restoreBeforeRead(sandbox);
     if (failed) return failed;
-    return listDirectory(sandbox, input.sessionId, dir);
+    return listDirectory(sandbox, dir);
   }
 
   const path = workspacePathParam(input.url.searchParams.get('path') ?? '');
   if (path === null) return respErr('Invalid path', { status: 400 });
-  const restored = await restoreBeforeRead(sandbox, workspaceName);
+  const restored = await restoreBeforeRead(sandbox);
   if (restored) return restored;
-  return readOne(
-    sandbox,
-    input.sessionId,
-    path,
-    input.url.searchParams.get('download') === '1'
-  );
+  return readOne(sandbox, path, input.url.searchParams.get('download') === '1');
 }
 
 async function handleRequest({
@@ -604,8 +541,6 @@ async function handleRequest({
       url: new URL(request.url),
       body: request.body,
       headers: request.headers,
-      userId: session.user.id,
-      sessionId: params.id,
       // Ownership is structural *only after this check*: the container and the R2
       // prefix are named `<userId>:<conversationId>`, so the id alone cannot select
       // another user's workspace — but a foreign id still must answer 404 rather

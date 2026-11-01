@@ -72,8 +72,8 @@ matters:
   lore server; ingress-nginx is the PEP and vcs-authz is the PDP. The bridge is
   gone; there is no second VCS or public 41337.
 - **Shipped, in miniature — branching.** A conversation forks from a checkpoint
-  (`forkSession`, `src/modules/agent/use-cases/fork-session.ts`), and a fork is
-  still one person's conversation.
+  (`fork`, `src/core/agent-runtime/agent-session.ts`), and a fork is still one
+  person's conversation.
 - **Not built — the multi-agent and multi-person half.** One agent per
   conversation: no subagent tool, no agent-to-agent path. Nothing is shared
   between people: a conversation belongs to one user, the Durable Object holds one

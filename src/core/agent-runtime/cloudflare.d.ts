@@ -42,8 +42,14 @@ declare module 'cloudflare:workers' {
       env?: Record<string, string>;
       entrypoint?: string[];
     }): void;
-    setInactivityTimeout(ms: number): void;
-    destroy(): void;
+    /**
+     * Promise-returning in the runtime (`Container.setInactivityTimeout`):
+     * resolving it means the timeout is armed, so a caller that clears state
+     * afterwards must await it first.
+     */
+    setInactivityTimeout(ms: number): Promise<void>;
+    /** Resolves once the container has actually stopped, not when it is asked to. */
+    destroy(): Promise<void>;
     exec(
       argv: string[],
       options?: {

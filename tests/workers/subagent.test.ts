@@ -330,11 +330,9 @@ describe('subagent settlement', () => {
     harnessContext?: unknown;
     settlePort: SettlePort;
     sandboxFor(id: string): {
-      workspaceBytes(id: string): Promise<number>;
-      syncUp(
-        id: string
-      ): Promise<{ files: number; bytes: number; skipped: string[] }>;
-      removeBackup(id: string): Promise<void>;
+      workspaceBytes(): Promise<number>;
+      syncUp(): Promise<{ files: number; bytes: number; skipped: string[] }>;
+      removeBackup(): Promise<void>;
     };
     settleWhenDone(
       sessionId: string,

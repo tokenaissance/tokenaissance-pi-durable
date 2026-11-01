@@ -25,7 +25,7 @@ const stub = {} as never;
 const encoder = new TextEncoder();
 
 function env(): ContainerExecutionEnv {
-  return new ContainerExecutionEnv(stub, '7', 'sandbox:probe');
+  return new ContainerExecutionEnv(stub, 'sandbox:probe');
 }
 
 test('the workspace is the container root, not a per-conversation directory', () => {
@@ -134,6 +134,9 @@ test('a backup of an empty workspace keeps the previous manifest', async () => {
 
 function ctxWith(container: Container | undefined): DurableObjectState {
   return {
+    // The object is named `<userId>:<conversationId>` on the platform; the backup
+    // keys and the container address are both derived from that name.
+    id: { name: '7' },
     container,
     storage: { deleteAll: async () => {} },
   } as unknown as DurableObjectState;
@@ -144,8 +147,8 @@ function containerWith(exec: Container['exec']): Container {
     running: true,
     images: {},
     start: () => {},
-    setInactivityTimeout: () => {},
-    destroy: () => {},
+    setInactivityTimeout: async () => {},
+    destroy: async () => {},
     exec,
   } as unknown as Container;
 }
@@ -214,7 +217,7 @@ test('a caller abort is reported as cancelled, not as a timeout', async () => {
   });
 
   const caller = new AbortController();
-  const call = execSandbox(container).exec('7', ['sleep', '100'], {
+  const call = execSandbox(container).exec(['sleep', '100'], {
     timeoutMs: 5_000,
     signal: caller.signal,
   });
@@ -247,7 +250,7 @@ test('the caller listener is removed once the call settles', async () => {
   });
 
   const caller = new AbortController();
-  const result = await execSandbox(container).exec('7', ['true'], {
+  const result = await execSandbox(container).exec(['true'], {
     signal: caller.signal,
   });
   assert.equal(result.exitCode, 0);
@@ -275,7 +278,7 @@ test('the timeout still fires when a caller signal is supplied', async () => {
   });
 
   const caller = new AbortController();
-  const result = await execSandbox(container).exec('7', ['sleep', '100'], {
+  const result = await execSandbox(container).exec(['sleep', '100'], {
     timeoutMs: 20,
     signal: caller.signal,
   });
@@ -306,7 +309,7 @@ test('a signal aborted before the call still ends it as aborted', async () => {
 
   const caller = new AbortController();
   caller.abort();
-  const result = await execSandbox(container).exec('7', ['true'], {
+  const result = await execSandbox(container).exec(['true'], {
     signal: caller.signal,
   });
 
@@ -345,13 +348,9 @@ test('a caller abort ends execStream with the end frame', async () => {
   });
 
   const caller = new AbortController();
-  const frames = await execSandbox(container).execStream(
-    '7',
-    ['sleep', '100'],
-    {
-      signal: caller.signal,
-    }
-  );
+  const frames = await execSandbox(container).execStream(['sleep', '100'], {
+    signal: caller.signal,
+  });
   const reader = frames.getReader();
   caller.abort();
 
@@ -402,7 +401,7 @@ test('a command exiting 3 reports failure with its output intact', async () => {
     kill: () => {},
   }));
   const sandbox = execSandbox(container);
-  const result = await sandbox.exec('7', ['sh', '-c', 'exit 3']);
+  const result = await sandbox.exec(['sh', '-c', 'exit 3']);
 
   // `exec` never consumed the streams, so `output()` is its source of bytes; the
   // check here is that its failure still reports the real exit code instead of 0.
@@ -410,7 +409,7 @@ test('a command exiting 3 reports failure with its output intact', async () => {
   assert.equal(result.status, 'failed');
 
   const frames = await framesOf(
-    await sandbox.execStream('7', ['sh', '-c', 'exit 3'])
+    await sandbox.execStream(['sh', '-c', 'exit 3'])
   );
   const output = frames
     .filter((frame) => frame.t === 'out')
@@ -452,7 +451,7 @@ test('a stderr-only command surfaces its text as stderr', async () => {
   }));
 
   const frames = await framesOf(
-    await execSandbox(container).execStream('7', ['sh', '-c', 'echo >&2'])
+    await execSandbox(container).execStream(['sh', '-c', 'echo >&2'])
   );
   const output = frames
     .filter((frame) => frame.t === 'out')
@@ -503,7 +502,7 @@ test('killCommand stops a running command by id', async () => {
   });
 
   const sandbox = execSandbox(container);
-  const call = sandbox.exec('7', ['sleep', '100'], {
+  const call = sandbox.exec(['sleep', '100'], {
     commandId: 'cmd-running',
     timeoutMs: 5_000,
   });
@@ -542,7 +541,7 @@ test('a stop that arrives before the command is applied on start', async () => {
 
   // No command yet: the id is remembered, and `exec` honours it on registration.
   assert.equal(await sandbox.killCommand('cmd-early'), false);
-  const result = await sandbox.exec('7', ['true'], {
+  const result = await sandbox.exec(['true'], {
     commandId: 'cmd-early',
     timeoutMs: 5_000,
   });
@@ -566,11 +565,7 @@ test('an aborted run stops its command by id over the stub', async () => {
   });
   const seen: string[] = [];
   const sandbox = {
-    async exec(
-      _sessionId: string,
-      _argv: string[],
-      opts?: { commandId?: string }
-    ) {
+    async exec(_argv: string[], opts?: { commandId?: string }) {
       seen.push(`exec ${opts?.commandId}`);
       started();
       return new Promise<{
@@ -594,7 +589,7 @@ test('an aborted run stops its command by id over the stub', async () => {
     },
   } as unknown as ConstructorParameters<typeof ContainerExecutionEnv>[0];
 
-  const env = new ContainerExecutionEnv(sandbox, '7', 'sandbox:probe');
+  const env = new ContainerExecutionEnv(sandbox, 'sandbox:probe');
   const caller = new AbortController();
   const call = env.exec('true', undefined, { abortSignal: caller.signal });
   // Wait for the command to reach the stub: the subject is the listener, not the race.
@@ -623,7 +618,7 @@ test('the abort listener is removed once the command settles', async () => {
     },
   } as unknown as ConstructorParameters<typeof ContainerExecutionEnv>[0];
 
-  const env = new ContainerExecutionEnv(sandbox, '7', 'sandbox:probe');
+  const env = new ContainerExecutionEnv(sandbox, 'sandbox:probe');
   const caller = new AbortController();
   const result = await env.exec('true', undefined, {
     abortSignal: caller.signal,
@@ -674,7 +669,7 @@ test('readDirectory refuses a symlinked directory instead of following it', asyn
   const { sandbox, calls } = symlinkSandbox(['outer/link']);
 
   await assert.rejects(
-    () => sandbox.readDirectory('7', 'outer/link'),
+    () => sandbox.readDirectory('outer/link'),
     /symlink refused: outer\/link/
   );
   // Refused before the path reached `Files`, so nothing was listed.
@@ -685,7 +680,7 @@ test('mkdir refuses a directory below a symlink', async () => {
   const { sandbox, calls } = symlinkSandbox(['escape']);
 
   await assert.rejects(
-    () => sandbox.mkdir('7', 'escape/new'),
+    () => sandbox.mkdir('escape/new'),
     /symlink refused: escape/
   );
   assert.deepEqual(calls, []);
@@ -697,7 +692,7 @@ test('writeFile refuses a symlinked staging path', async () => {
   const { sandbox, writes } = symlinkSandbox(['notes.txt.tmp']);
 
   await assert.rejects(
-    () => sandbox.writeFile('7', 'notes.txt', 'content'),
+    () => sandbox.writeFile('notes.txt', 'content'),
     /symlink refused: notes.txt\.tmp/
   );
   assert.deepEqual(writes, []);
@@ -708,7 +703,7 @@ test('a path with no symlink still reaches the operation', async () => {
   // guard rather than on a broken harness.
   const { sandbox, calls } = symlinkSandbox([]);
 
-  assert.deepEqual(await sandbox.readDirectory('7', 'notes'), [
+  assert.deepEqual(await sandbox.readDirectory('notes'), [
     { name: 'kept.txt', type: 'file' },
   ]);
   assert.deepEqual(calls, ['readDirectory /workspace/notes']);

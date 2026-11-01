@@ -35,12 +35,10 @@ function assistantEntry(text: string, turnTokens: number) {
 
 /** The sandbox surface `submit` and `settleWhenDone` reach, without a container. */
 interface SandboxFake {
-  workspaceBytes(sessionId: string): Promise<number>;
-  syncUp(
-    sessionId: string
-  ): Promise<{ files: number; bytes: number; skipped: string[] }>;
-  syncDown(sessionId: string): Promise<{ files: number; bytes: number }>;
-  removeBackup(sessionId: string): Promise<void>;
+  workspaceBytes(): Promise<number>;
+  syncUp(): Promise<{ files: number; bytes: number; skipped: string[] }>;
+  syncDown(): Promise<{ files: number; bytes: number }>;
+  removeBackup(): Promise<void>;
 }
 
 /** The transaction surface `subtreeTotalTokens` uses, without pi's SQLite. */
@@ -101,7 +99,10 @@ function seams(instance: AgentSession) {
     onJob(context: { job: { fn: string; payload?: unknown } }): Promise<void>;
     /** Replaced by the tests that observe what startup queued. */
     lifecycle: {
-      jobs: { push(options: MaintenanceJobPush): Promise<unknown> };
+      jobs: {
+        push(options: MaintenanceJobPush): Promise<unknown>;
+        list(): Array<{ id?: string }>;
+      };
     };
     settleWhenDone(
       sessionId: string,
@@ -112,6 +113,23 @@ function seams(instance: AgentSession) {
     sandboxFor(sessionId: string): SandboxFake;
     harnessContext?: unknown;
   };
+}
+
+/**
+ * The drainer's own queue.
+ *
+ * `Lifecycle.jobs` on the root is scoped to the root capability, so a settlement job
+ * pushed by the drainer is invisible there. This reads the queue the drainer owns —
+ * the one the alarm actually dispatches from.
+ */
+function drainerJobs(seam: ReturnType<typeof seams>): string[] {
+  const drainer = seam.settleDrainer as unknown as {
+    lifecycle: { jobs: { list(): Array<{ id?: string }> } };
+  };
+  return drainer.lifecycle.jobs
+    .list()
+    .map((job) => job.id ?? '')
+    .filter((id) => id.startsWith('settle:'));
 }
 
 function countingPort() {
@@ -532,8 +550,8 @@ describe('durable settlement intent', () => {
             archivedDuringCopy.value = true;
             throw new Error('syncUp exploded');
           }) as unknown as SandboxFake['syncUp'],
-          removeBackup: async (sessionId) => {
-            backupsRemoved.push(sessionId);
+          removeBackup: async () => {
+            backupsRemoved.push('removeBackup');
           },
         });
 
@@ -548,7 +566,7 @@ describe('durable settlement intent', () => {
 
     // The removal is honoured even though the backup threw, and the throw still
     // reaches the caller instead of being swallowed by the `finally`.
-    expect(result.backupsRemoved).toEqual(['user-settle-backup:conv-b']);
+    expect(result.backupsRemoved).toEqual(['removeBackup']);
     expect(result.failure).toBe('syncUp exploded');
   });
 });
@@ -752,6 +770,74 @@ describe('settle drainer', () => {
     expect(result.intent).toBeDefined();
     expect(result.retry?.attempts).toBe(1);
     expect(result.outcome).toEqual({ rescheduleAt: expect.any(Number) });
+  });
+
+  it('leaves no retry job behind when the Worker accepts the settlement', async () => {
+    const stub = env.SESSION.get(
+      env.SESSION.idFromName('user-settle-drain-ok')
+    );
+
+    const result = await runInDurableObject(stub, async (instance, state) => {
+      const seam = seams(instance);
+      seam.harness.session = () => ({
+        wait: async () => ({ status: 'done' }),
+        reset: async () => {},
+      });
+      seam.harness.messages = async () => [assistantEntry('answer', 100)];
+      seam.sandboxFor = () => quietSandbox();
+      seam.settlePort = { post: async () => ({ ok: true }) };
+
+      await seam.settleWhenDone('conv-drain-ok', 'op-drain-ok', 0);
+
+      return {
+        intent: await state.storage.get('settle-intent:op-drain-ok'),
+        retry: await state.storage.get('settle-retry:op-drain-ok'),
+        // The queue is the assertion: a successful delivery must not leave a
+        // settlement job for the alarm to wake for.
+        settleJobs: drainerJobs(seam),
+      };
+    });
+
+    // Delivered, so nothing is owed and nothing is scheduled. Queueing before the
+    // flush made every success carry a due job that could only wake and no-op.
+    expect(result.intent).toBeUndefined();
+    expect(result.retry).toBeUndefined();
+    expect(result.settleJobs).toEqual([]);
+  });
+
+  it('queues one retry only after a flush that failed', async () => {
+    const stub = env.SESSION.get(
+      env.SESSION.idFromName('user-settle-drain-fail')
+    );
+
+    const result = await runInDurableObject(stub, async (instance) => {
+      const seam = seams(instance);
+      seam.harness.session = () => ({
+        wait: async () => ({ status: 'done' }),
+        reset: async () => {},
+      });
+      seam.harness.messages = async () => [assistantEntry('answer', 100)];
+      seam.sandboxFor = () => quietSandbox();
+      let queuedAtFlush: string[] = [];
+      let flushed = false;
+      seam.settlePort = {
+        post: async () => {
+          flushed = true;
+          // Flush first: when the POST runs, nothing may be queued for it yet.
+          queuedAtFlush = drainerJobs(seam);
+          return { ok: false, retryable: true, reason: 'http 503' };
+        },
+      };
+
+      await seam.settleWhenDone('conv-drain-fail', 'op-drain-fail', 0);
+
+      return { flushed, queuedAtFlush, queued: drainerJobs(seam) };
+    });
+
+    // The failed flush is retried exactly once, and only after it failed.
+    expect(result.flushed).toBe(true);
+    expect(result.queuedAtFlush).toEqual([]);
+    expect(result.queued).toEqual(['settle:op-drain-fail']);
   });
 
   it('logs and drops a non-retryable refusal instead of retrying it', async () => {

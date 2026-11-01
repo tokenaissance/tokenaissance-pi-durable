@@ -8,6 +8,11 @@
  * the inner layers need, this describes what the platform gives us.
  */
 
+// Type-only, and deliberately the one import in this file: the SANDBOX binding is
+// typed with the class so `getByName()` answers a stub whose methods are the object's
+// own. That is what replaces the `as unknown as` casts at every call site.
+import type { Sandbox } from './sandbox';
+
 /** What the Sandbox DO needs from the platform. */
 export interface SandboxEnv {
   /** S3/R2 bucket that `DirectoryBackup` writes to, when workspace backups are on. */
@@ -123,7 +128,7 @@ export interface Env extends AgentSessionEnv {
   /** One AgentSession per user, addressed by `idFromName(userId)`. */
   readonly SESSION: DurableObjectNamespace;
   /** One Sandbox per conversation, named `<userId>:<conversationId>` (see addressing.ts). */
-  readonly SANDBOX: DurableObjectNamespace;
+  readonly SANDBOX: DurableObjectNamespace<Sandbox>;
   /**
    * The D1 binding. Only presence is inspected here (the health endpoint); the
    * request path reaches the database through `src/core/db`, which reads it from

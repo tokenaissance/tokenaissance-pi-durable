@@ -10,6 +10,9 @@ import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import { conversationIn } from '@/server/agent/session-gateway';
 
+// The validator and the request decisions live with the route they guard; importing
+// them is what keeps this suite about the rule instead of a copy of it.
+import type { SandboxRpc } from '@/core/agent-runtime/sandbox-rpc';
 import {
   formatBytes,
   isWorkspacePreviewImage,
@@ -24,14 +27,11 @@ import {
   workspaceQuotaBytes,
 } from '@/lib/workspace-files';
 
-// The validator and the request decisions live with the route they guard; importing
-// them is what keeps this suite about the rule instead of a copy of it.
 import {
   readBodyAtMost,
   serveWorkspaceRequest,
   workspacePathParam,
   type WorkspaceRequestInput,
-  type WorkspaceSandbox,
 } from '../src/routes/api/agent/sessions/$id/files';
 
 test('only raster images are shown inline', () => {
@@ -128,21 +128,49 @@ test('a path parameter that cannot be a workspace path is refused', () => {
 
 const encoder = new TextEncoder();
 
-/** A Sandbox double that records every call, so "did not touch it" is testable. */
-function sandboxDouble(overrides: Partial<WorkspaceSandbox> = {}) {
+/**
+ * A Sandbox double that records every call, so "did not touch it" is testable.
+ *
+ * The full contract, not just the six methods this route happens to use: the route is
+ * typed against `SandboxRpc` so a method it calls that the object does not serve is a
+ * compile error, and a double that cannot be passed as one would hide that.
+ */
+function sandboxDouble(overrides: Partial<SandboxRpc> = {}) {
   const touched: string[] = [];
-  const sandbox: WorkspaceSandbox = {
+  const sandbox: SandboxRpc = {
+    exec: async () => ({
+      exitCode: 0,
+      stdout: '',
+      stderr: '',
+      status: 'ok',
+    }),
+    execStream: async () => new ReadableStream<Uint8Array>(),
+    killCommand: async () => false,
+    killAll: async () => 0,
     readFile: async () => ({
       body: encoder.encode('hi'),
       size: 2,
     }),
     stat: async () => ({ type: 'file', size: 2 }),
     readDirectory: async () => [{ name: 'a.txt', type: 'file' }],
-    writeFile: async (_sessionId, path, content) => {
-      touched.push(`write:${path}:${content.byteLength}`);
+    mkdir: async () => {},
+    remove: async () => {},
+    rename: async () => {},
+    writeFile: async (path, content) => {
+      touched.push(
+        `write:${path}:${typeof content === 'string' ? content.length : content.byteLength}`
+      );
     },
-    syncDown: async () => ({ files: 0, bytes: 0, reason: 'no-manifest' }),
+    syncUp: async () => ({ files: 0, bytes: 0, skipped: [] }),
+    syncDown: async () => ({
+      files: 0,
+      bytes: 0,
+      skipped: [],
+      reason: 'no-manifest',
+    }),
     workspaceBytes: async () => 0,
+    removeBackup: async () => {},
+    dispose: async () => {},
     ...overrides,
   };
   return { sandbox, touched };
@@ -156,8 +184,6 @@ function serve(overrides: Partial<WorkspaceRequestInput> = {}) {
     url: new URL('https://app.test/api/agent/sessions/7/files?dir='),
     body: null,
     headers: new Headers(),
-    userId: 'user-1',
-    sessionId: '7',
     ownsConversation: async () => true,
     openSandbox: () => sandbox,
     quotaBytes: 1_000,
@@ -245,6 +271,7 @@ test('a failed restore is a 500 carrying its reason, not an empty listing', asyn
     syncDown: async () => ({
       files: 0,
       bytes: 0,
+      skipped: [],
       reason: 'restore-list-failed',
     }),
     readDirectory: async () => {
@@ -267,7 +294,12 @@ test('a failed restore is a 500 carrying its reason, not an empty listing', asyn
 test('a file read also restores first, and a failure does not read as "not found"', async () => {
   let read = false;
   const { sandbox } = sandboxDouble({
-    syncDown: async () => ({ files: 0, bytes: 0, reason: 'restore-failed' }),
+    syncDown: async () => ({
+      files: 0,
+      bytes: 0,
+      skipped: [],
+      reason: 'restore-failed',
+    }),
     readFile: async () => {
       read = true;
       return { body: encoder.encode('hi'), size: 2 };
@@ -292,7 +324,7 @@ test('the restore runs before the listing, so a cold container shows its files',
   const { sandbox } = sandboxDouble({
     syncDown: async () => {
       restored = true;
-      return { files: 1, bytes: 3, reason: 'restored' };
+      return { files: 1, bytes: 3, skipped: [], reason: 'restored' };
     },
     readDirectory: async () =>
       restored ? [{ name: 'state.txt', type: 'file' }] : [],

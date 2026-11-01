@@ -1,18 +1,19 @@
 // Consumes the session's SSE stream and folds it into the same Query key the
 // transcript query owns. After the first snapshot the stream is the only
 // writer, so the page never holds a second copy of the conversation.
+//
+// The connection policy (retry budget, terminal statuses) lives in
+// `agent-stream-client.ts`; this file only wires it to React's lifecycle and to
+// the cache.
 import { useEffect } from 'react';
 import { useQueryClient } from '@tanstack/react-query';
 
 import {
-  nextBackoff,
-  shouldReconnect,
-  type StreamFrame,
-} from '@/modules/agent/domain';
-import { applyStreamFrame } from '@/hooks/agent-stream-cache';
+  applyStreamFailure,
+  applyStreamFrame,
+} from '@/hooks/agent-stream-cache';
+import { openAgentStream } from '@/hooks/agent-stream-client';
 
-/** Give up after this many consecutive reconnects that never saw a frame. */
-const MAX_ATTEMPTS = 8;
 /** At most two streams per user; a third tab gets the UI hint instead. */
 const MAX_CONNECTIONS = 2;
 
@@ -40,136 +41,22 @@ export function useAgentStream({
       return;
     }
 
-    let cancelled = false;
-    let attempt = 0;
-    let controller: AbortController | null = null;
-    let timer: ReturnType<typeof setTimeout> | undefined;
-
-    const write = (frame: StreamFrame) => {
-      // The shared write path also refreshes the session list when this frame
+    const stream = openAgentStream({
+      sessionId,
+      // The shared write path also refreshes the session list when a frame
       // ends a run; a run that only streams tokens leaves the list alone.
-      applyStreamFrame(queryClient, sessionId, frame);
-    };
-
-    const scheduleReconnect = () => {
-      if (cancelled) return;
-      if (attempt >= MAX_ATTEMPTS) {
-        // Out of retries. Write the terminal frame into the cached view so the
-        // page can say why it stopped instead of spinning forever.
-        write({ kind: 'end', reason: 'error' });
-        return;
-      }
-      const delay = nextBackoff(attempt);
-      attempt += 1;
-      timer = setTimeout(() => void connect(), delay);
-    };
-
-    /** Reads the body, applies frames, and reports how the host closed it. */
-    const consume = async (
-      body: ReadableStream<Uint8Array>,
-      onFirstFrame: () => void
-    ): Promise<string | null> => {
-      const reader = body.getReader();
-      const decoder = new TextDecoder();
-      let buffer = '';
-      let endReason: string | null = null;
-      let sawFrame = false;
-
-      for (;;) {
-        const { value, done } = await reader.read();
-        if (done) break;
-        buffer += decoder.decode(value, { stream: true });
-        let boundary = buffer.indexOf('\n\n');
-        while (boundary !== -1) {
-          const block = buffer.slice(0, boundary);
-          buffer = buffer.slice(boundary + 2);
-          const data = block
-            .split('\n')
-            .filter((line) => line.startsWith('data:'))
-            .map((line) => line.slice(5).trim())
-            .join('');
-          if (data) {
-            try {
-              const frame = JSON.parse(data) as StreamFrame;
-              if (!sawFrame) {
-                sawFrame = true;
-                // Only a stream that actually produced a frame counts as
-                // healthy; a 200 that never speaks must keep consuming the
-                // attempt budget.
-                onFirstFrame();
-              }
-              if (frame.kind === 'end') {
-                // The first end wins. The transport may append a fabricated
-                // `error` after the host's own reason; keeping the first is
-                // what stops the page blaming the network for a clean stop.
-                if (endReason === null) {
-                  endReason = frame.reason;
-                  write(frame);
-                }
-              } else {
-                write(frame);
-              }
-            } catch {
-              // A malformed frame is dropped rather than killing the stream.
-            }
-          }
-          boundary = buffer.indexOf('\n\n');
-        }
-      }
-      return endReason;
-    };
-
-    const connect = async () => {
-      if (cancelled) return;
-      controller = new AbortController();
-      try {
-        const response = await fetch(
-          `/api/agent/sessions/${sessionId}/events`,
-          {
-            headers: { accept: 'text/event-stream' },
-            // Same-origin cookie auth: EventSource cannot send headers.
-            credentials: 'include',
-            signal: controller.signal,
-          }
-        );
-        const contentType = response.headers.get('content-type') ?? '';
-        if (
-          !response.ok ||
-          !response.body ||
-          // A 200 `respErr` body is JSON, not SSE. Parsing it as frames would
-          // leave the page on a spinner that never resolves.
-          !contentType.toLowerCase().includes('text/event-stream')
-        ) {
-          throw new Error(`Stream failed: ${response.status}`);
-        }
-        // The attempt budget resets only once this stream produces a frame;
-        // otherwise a server that returns an empty 200 would be retried forever.
-        const endReason = await consume(response.body, () => {
-          attempt = 0;
-        });
-        if (endReason === null) {
-          // The body ended without an `end` frame. Reconnect into a fresh
-          // snapshot rather than leaving the last frame as the final word.
-          scheduleReconnect();
-        } else if (shouldReconnect(endReason)) {
-          scheduleReconnect();
-        }
-        // A terminal end is finished: writing its frame already refreshed the
-        // session list, because that frame ended the run in the cached view.
-      } catch (error) {
-        if (cancelled || (error as Error)?.name === 'AbortError') return;
-        scheduleReconnect();
-      }
-    };
-
+      onFrame: (frame) => applyStreamFrame(queryClient, sessionId, frame),
+      // A refusal no retry can fix (404/410/401/429) reaches the view, so a
+      // foreign or removed id renders as missing instead of as an empty
+      // conversation whose composer would post into a 404.
+      onFailure: (failure) =>
+        applyStreamFailure(queryClient, sessionId, failure),
+    });
     openConnections += 1;
-    void connect();
 
     return () => {
-      cancelled = true;
       openConnections -= 1;
-      if (timer) clearTimeout(timer);
-      controller?.abort();
+      stream.stop();
     };
   }, [sessionId, enabled, queryClient, onLimitReached]);
 }
