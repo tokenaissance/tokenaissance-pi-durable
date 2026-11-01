@@ -2,7 +2,7 @@
 
 Decision in one line: **one `ConversationWorkspace` DO per conversation**, file tools from `createPiTools()`, container `bash` and our `exec` kept, in three phases behind one per-user flag.
 
-> Status (2026-10-31): phase 1 is implemented and being wired at the call sites; phases 2–3 are not started.
+> Status (2026-11-01): phase 1 and phase 2 shipped. Phase 1 (workspace DO, file tools, import/export, purge refusal, deploy guard) is 0.4.0 `25a2210`; phase 2 (exec on `WorkerJavaScriptBackend`) is `5c5a9a9`, dev smoke 12/12. Phase 3 waits on `ContainerBackend` leaving Experimental in the package README.
 
 ## 1. Where the Workspace lives
 
