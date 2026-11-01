@@ -4,14 +4,14 @@ What this deployment stores, what grows, what bounds it, and what is still owed.
 
 ## Where the data lives
 
-| Store                                    | Contents                                                                                         | Grows with                                  |
-| ---------------------------------------- | ------------------------------------------------------------------------------------------------ | ------------------------------------------- |
-| D1 `pi-durable-db`                       | users, sessions, accounts, config, credits, orders, audit `user_event`                           | users, purchases, events                    |
-| Durable Object `AgentSession` (per user) | pi's nine `pi_*` tables: conversations, entries, documents, revisions, submissions, tasks, usage | **conversations × turns**, tool output size |
-| Durable Object key-value                 | `created:<id>`, `deleted:<id>`, `purge-pending:<id>`, `usage:<id>`                               | conversations (bytes each)                  |
-| Cloudflare Logs                          | request metadata + agent JSON lines (`scope=agent`)                                              | requests, retention set by the plan         |
-| Container `/workspace`                   | files the tools wrote                                                                            | tool use, until the container is recycled   |
-| R2 `tokenaissance-workspaces`            | the same files, copied out after each run and back before the next one                           | conversations × workspace, 50 MB per one    |
+| Store                                    | Contents                                                                                          | Grows with                                  |
+| ---------------------------------------- | ------------------------------------------------------------------------------------------------- | ------------------------------------------- |
+| D1 `pi-durable-db`                       | users, sessions, accounts, config, credits, orders, audit `user_event`                            | users, purchases, events                    |
+| Durable Object `AgentSession` (per user) | pi's nine `pi_*` tables: conversations, entries, documents, revisions, submissions, tasks, usage  | **conversations × turns**, tool output size |
+| Durable Object key-value                 | `created:<id>`, `deleted:<id>`, `purge-pending:<id>`, `workspace-sync-pending:<id>`, `usage:<id>` | conversations (bytes each)                  |
+| Cloudflare Logs                          | request metadata + agent JSON lines (`scope=agent`)                                               | requests, retention set by the plan         |
+| Container `/workspace`                   | files the tools wrote                                                                             | tool use, until the container is recycled   |
+| R2 `tokenaissance-workspaces`            | the same files, copied out after each run and back before the next one                            | conversations × workspace, 50 MB per one    |
 
 The agent is the only unbounded one that matters: pi's tables keep every entry and
 every tool output. The workspace is bounded twice over — 50 MB per conversation in R2,
@@ -129,7 +129,9 @@ what is about to be thrown away.
 Each step is allowed to fail without keeping the conversation on the list. The marker is
 written first, so a removal whose backup delete or container stop fails still disappears
 from the user's list. A step that rejects keeps the `purge-pending:` intent on disk, and the
-next start retries it: a failed **backup delete** logs `session.backup_remove_failed`, a
+next start queues a `purge:<conversation>` job for it (startup itself never touches R2, so a
+slow bucket cannot hold the activation open); the job's failure leaves the intent for the
+start after that. A failed **backup delete** logs `session.backup_remove_failed`, a
 rejected **dispose()** logs `session.sandbox_dispose_failed`. The container stop inside
 `dispose()` is deliberately different: `Sandbox.dispose()` swallows a `container.destroy()`
 that throws, because an unreachable container must not leave the conversation undeletable —

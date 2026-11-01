@@ -33,7 +33,7 @@ import {
 } from '@earendil-works/pi-durable';
 import { CodingTools } from '@earendil-works/pi-durable/tools';
 import { PiHarness, type PiHarnessContext } from 'agents/harness/pi';
-import { Lifecycle } from 'agents/lifecycle';
+import { Lifecycle, type LifecycleJobContext } from 'agents/lifecycle';
 import { DurableObject } from 'cloudflare:workers';
 
 import {
@@ -100,6 +100,18 @@ interface PurgePending {
 }
 
 /**
+ * A workspace copy still owed.
+ *
+ * `settle-pending:` says "this run has not been priced yet"; this says "its
+ * files may not be in R2". They are written in one storage put before the run
+ * can end, because an eviction between `run_end` and the copy used to lose the
+ * workspace while the transcript reported success.
+ */
+interface WorkspaceSyncPending {
+  sessionId: string;
+}
+
+/**
  * The last `exec` gate the request path evaluated.
  *
  * A Durable Object can be evicted between two tool calls of the same run; on
@@ -107,6 +119,24 @@ interface PurgePending {
  * rebuilt from this key. The next prompt re-evaluates and overwrites it.
  */
 const EXEC_ALLOWED_KEY = 'exec-allowed';
+
+/** Where a teardown still owed and a workspace copy still owed are recorded. */
+const PURGE_PREFIX = 'purge-pending:';
+const SYNC_PREFIX = 'workspace-sync-pending:';
+const purgeKey = (sessionId: string) => `${PURGE_PREFIX}${sessionId}`;
+const syncKey = (sessionId: string) => `${SYNC_PREFIX}${sessionId}`;
+
+/**
+ * The host jobs that drain those markers.
+ *
+ * The job id is the conversation's, so a retry replaces the job it is retrying:
+ * the lifecycle queue keys by id, and stacking a second purge of one object
+ * would multiply the R2 work the job exists to bound.
+ */
+const PURGE_JOB = 'purge';
+const SYNC_JOB = 'workspace-sync';
+const purgeJobId = (sessionId: string) => `${PURGE_JOB}:${sessionId}`;
+const syncJobId = (sessionId: string) => `${SYNC_JOB}:${sessionId}`;
 
 export class AgentSession extends DurableObject<Env> implements SessionGateway {
   readonly harness: PiHarness;
@@ -545,9 +575,8 @@ export class AgentSession extends DurableObject<Env> implements SessionGateway {
   /** Whether this archived conversation's teardown is still owed. */
   private async isPurgePending(sessionId: string): Promise<boolean> {
     return (
-      (await this.ctx.storage.get<PurgePending>(
-        `purge-pending:${sessionId}`
-      )) !== undefined
+      (await this.ctx.storage.get<PurgePending>(purgeKey(sessionId))) !==
+      undefined
     );
   }
 
@@ -565,7 +594,7 @@ export class AgentSession extends DurableObject<Env> implements SessionGateway {
       }
     ).put({
       [`deleted:${sessionId}`]: Date.now(),
-      [`purge-pending:${sessionId}`]: { sessionId } satisfies PurgePending,
+      [purgeKey(sessionId)]: { sessionId } satisfies PurgePending,
     });
   }
 
@@ -605,7 +634,10 @@ export class AgentSession extends DurableObject<Env> implements SessionGateway {
       (event, data) => logAgent(event, data)
     );
     if (complete) {
-      await this.ctx.storage.delete(`purge-pending:${sessionId}`);
+      await this.ctx.storage.delete(purgeKey(sessionId));
+      // A removed conversation has no workspace to copy; a marker left behind
+      // would make every later start try to back up a conversation that is gone.
+      await this.ctx.storage.delete(syncKey(sessionId));
     }
     return complete;
   }
@@ -615,9 +647,11 @@ export class AgentSession extends DurableObject<Env> implements SessionGateway {
    *
    * `remove` writes the intent with the tombstone before it touches R2 or the
    * container, so a crash or a failed step leaves it on disk. Lifecycle calls
-   * this under `blockConcurrencyWhile` on every activation; a failure is logged
-   * and changes nothing, so the tombstone and the intent survive to the next
-   * start. Clearing the intent is the `gone` transition.
+   * this under `blockConcurrencyWhile` on every activation, which is why the work
+   * itself does not happen here: only a queue push does (see below).
+   *
+   * Clearing the intent is the `gone` transition, and it happens in the job, not
+   * in this method.
    */
   async onStart(): Promise<void> {
     // Rebuild the tool set a recovered run was using before Lifecycle resumes
@@ -629,23 +663,110 @@ export class AgentSession extends DurableObject<Env> implements SessionGateway {
       })
       .catch(() => {});
 
-    let pending: Map<string, PurgePending>;
+    await this.enqueuePendingMaintenance();
+  }
+
+  /**
+   * Hand every marker startup found to the alarm, without doing the work here.
+   *
+   * This runs inside `blockConcurrencyWhile`, and the platform resets the object
+   * after 30 seconds. `purgeConversation` used to run inline: an R2 `list`, one
+   * delete per object and a container destroy, for every pending key. A slow
+   * bucket therefore outlived the activation budget and made every restart of
+   * this user's object another restart doing the same purge. Enqueuing is one
+   * local write per key; the teardown runs on the alarm, where being slow costs
+   * a job instead of the whole start.
+   *
+   * The tombstone and the marker stay until the work succeeds, so the next start
+   * enqueues again — with the same job id, so a retry replaces its predecessor.
+   */
+  private async enqueuePendingMaintenance(): Promise<void> {
+    let purges: Map<string, PurgePending>;
+    let syncs: Map<string, WorkspaceSyncPending>;
     try {
-      pending = await this.ctx.storage.list<PurgePending>({
-        prefix: 'purge-pending:',
-      });
+      [purges, syncs] = await Promise.all([
+        this.ctx.storage.list<PurgePending>({ prefix: PURGE_PREFIX }),
+        this.ctx.storage.list<WorkspaceSyncPending>({ prefix: SYNC_PREFIX }),
+      ]);
     } catch (error) {
       logAgent('session.purge_retry_failed', {
         reason: error instanceof Error ? error.message : String(error),
       });
       return;
     }
-    for (const key of pending.keys()) {
-      const sessionId = key.slice('purge-pending:'.length);
+
+    for (const key of purges.keys()) {
+      const sessionId = key.slice(PURGE_PREFIX.length);
+      await this.enqueueMaintenanceJob(
+        purgeJobId(sessionId),
+        PURGE_JOB,
+        sessionId
+      ).catch((error: unknown) => {
+        logAgent('session.purge_retry_failed', {
+          sessionId,
+          reason: error instanceof Error ? error.message : String(error),
+        });
+      });
+    }
+
+    for (const key of syncs.keys()) {
+      const sessionId = key.slice(SYNC_PREFIX.length);
+      await this.enqueueMaintenanceJob(
+        syncJobId(sessionId),
+        SYNC_JOB,
+        sessionId
+      ).catch((error: unknown) => {
+        logAgent('session.workspace_sync_failed', {
+          sessionId,
+          reason: error instanceof Error ? error.message : String(error),
+        });
+      });
+    }
+  }
+
+  /** Push one durable maintenance job; a same-id push replaces the queued one. */
+  private async enqueueMaintenanceJob(
+    id: string,
+    fn: string,
+    sessionId: string
+  ): Promise<void> {
+    if (!this.lifecycle) return;
+    await this.lifecycle.jobs.push({
+      id,
+      fn,
+      time: Date.now(),
+      payload: { sessionId },
+    });
+  }
+
+  /**
+   * Run one maintenance job queued by {@link onStart}.
+   *
+   * Failures are logged and left on disk rather than thrown: the queue's own
+   * retry would re-enter R2 three times inside a single alarm, which is the
+   * restart loop (`purge`) or the lost copy (`workspace-sync`) under a slower
+   * clock. The marker is the retry — the next start enqueues the same job id.
+   */
+  async onJob({ job }: LifecycleJobContext): Promise<void> {
+    const sessionId = (job.payload as { sessionId?: string } | undefined)
+      ?.sessionId;
+    if (!sessionId) return;
+
+    if (job.fn === PURGE_JOB) {
       await this.withConversation(sessionId, () =>
         this.purgeConversation(sessionId)
       ).catch((error: unknown) => {
         logAgent('session.purge_retry_failed', {
+          sessionId,
+          reason: error instanceof Error ? error.message : String(error),
+        });
+      });
+      return;
+    }
+
+    if (job.fn === SYNC_JOB) {
+      await this.drainWorkspaceSync(sessionId).catch((error: unknown) => {
+        logAgent('session.workspace_sync_failed', {
           sessionId,
           reason: error instanceof Error ? error.message : String(error),
         });
@@ -947,11 +1068,27 @@ export class AgentSession extends DurableObject<Env> implements SessionGateway {
       // `run_end` and the intent write used to take the charge with the isolate.
       // `settleIfOwed` deletes this once the intent exists; startup recovery prices
       // whatever marker is left without one.
-      await this.ctx.storage.put(`settle-pending:${receipt.operationId}`, {
-        sessionId: input.sessionId,
-        reserved,
-        freeRun,
-      } satisfies SettlePending);
+      //
+      // The workspace marker rides the same atomic put. "This run has not been
+      // priced" and "its files may not be in R2" have to become durable together,
+      // or an eviction after `run_end` leaves a transcript that reports success
+      // with no workspace behind it and nothing recording a copy is owed.
+      await (
+        this.ctx.storage as unknown as {
+          put(
+            entries: Record<string, SettlePending | WorkspaceSyncPending>
+          ): Promise<void>;
+        }
+      ).put({
+        [`settle-pending:${receipt.operationId}`]: {
+          sessionId: input.sessionId,
+          reserved,
+          freeRun,
+        } satisfies SettlePending,
+        [syncKey(input.sessionId)]: {
+          sessionId: input.sessionId,
+        } satisfies WorkspaceSyncPending,
+      });
       // Settle when *this run* ends, not when a spectator happens to be watching:
       // the earlier hook lived in `watch()`, so a prompt submitted through the API
       // (or with the tab closed) was never charged.
@@ -1094,6 +1231,11 @@ export class AgentSession extends DurableObject<Env> implements SessionGateway {
     // A conversation `remove` archived has no workspace to keep.
     const sandbox = this.sandboxFor(sessionId);
     if (await this.isArchived(sessionId)) return;
+    // `submit` wrote the marker with the settle plan, but an earlier settlement
+    // of this conversation may have cleared it while this run was still going.
+    // Re-assert it before the copy: from here until `syncUp` answers, a crash must
+    // still leave the fact that files are owed.
+    await this.putWorkspaceSyncPending(sessionId);
     try {
       const bytes = await sandbox
         .workspaceBytes(this.workspaceName(sessionId))
@@ -1103,32 +1245,21 @@ export class AgentSession extends DurableObject<Env> implements SessionGateway {
         logAgent('session.workspace_size', { sessionId, bytes });
       }
       if (await this.isArchived(sessionId)) return;
-      await sandbox
-        .syncUp(this.workspaceName(sessionId))
-        .then((result) => {
-          // A backup that copied nothing is a fact worth having: `no-binding`,
-          // `collect-failed` and `empty-workspace-kept-backup` are three different
-          // faults and, without this, all three were silent.
-          if (result.files === 0) {
-            logAgent('session.backup_skipped', {
-              sessionId,
-              reason: result.reason ?? 'no-files',
-              skipped: result.skipped.slice(0, 5).join(','),
-              skippedCount: result.skipped.length,
-            });
-          }
-        })
-        .catch((error: unknown) => {
-          logAgent('session.backup_failed', {
-            sessionId,
-            reason: error instanceof Error ? error.message : String(error),
-          });
+      // The marker is cleared inside `syncWorkspace`, and only on an answer. A
+      // rejection leaves it for the alarm's drain (logged as
+      // `session.workspace_sync_failed` there); this log is the settle-time one.
+      await this.syncWorkspace(sessionId).catch((error: unknown) => {
+        logAgent('session.backup_failed', {
+          sessionId,
+          reason: error instanceof Error ? error.message : String(error),
         });
+      });
     } finally {
       // A `remove` that landed while the copy was in flight deleted the prefix and
       // `syncUp` wrote it again; honour the deletion instead of leaving a removed
       // conversation's files in R2. The re-check is in `finally` because a throw
-      // from the walk, the byte count, or `syncUp` itself used to skip it.
+      // from the walk, the byte count, or `syncUp` itself used to skip it, and the
+      // marker goes with it: a removed conversation has nothing left to copy.
       if (await this.isArchived(sessionId)) {
         await sandbox
           .removeBackup(this.workspaceName(sessionId))
@@ -1138,8 +1269,86 @@ export class AgentSession extends DurableObject<Env> implements SessionGateway {
               reason: error instanceof Error ? error.message : String(error),
             });
           });
+        await this.clearWorkspaceSyncPending(sessionId, { force: true });
       }
     }
+  }
+
+  /**
+   * Copy one conversation's workspace to R2, clearing its marker on an answer.
+   *
+   * One code path for both callers — settlement and the marker drain — so the
+   * "was the copy written?" rule cannot drift. Written as a promise chain rather
+   * than `async`: a `syncUp` stub that throws before it returns a promise must
+   * still reach the caller's `finally`, which is what honours a removal that
+   * landed mid-copy (see the settlement backup test).
+   */
+  private syncWorkspace(sessionId: string): Promise<void> {
+    return this.sandboxFor(sessionId)
+      .syncUp(this.workspaceName(sessionId))
+      .then(async (result) => {
+        // A backup that copied nothing is a fact worth having: `no-binding`,
+        // `collect-failed` and `empty-workspace-kept-backup` are three different
+        // faults and, without this, all three were silent.
+        if (result.files === 0) {
+          logAgent('session.backup_skipped', {
+            sessionId,
+            reason: result.reason ?? 'no-files',
+            skipped: result.skipped.slice(0, 5).join(','),
+            skippedCount: result.skipped.length,
+          });
+        }
+        // `collect-failed` means the walk could not see the workspace: "no files"
+        // is "could not look", so the marker stays and the next start tries again.
+        // Every other resolved answer is definitive — files copied, nothing to
+        // copy, or no bucket configured at all.
+        if (result.reason === 'collect-failed') return;
+        await this.clearWorkspaceSyncPending(sessionId);
+      });
+  }
+
+  /**
+   * The alarm's version of the copy: back up a live conversation, or finish the
+   * deletion of a removed one.
+   */
+  private async drainWorkspaceSync(sessionId: string): Promise<void> {
+    const sandbox = this.sandboxFor(sessionId);
+    if (await this.isArchived(sessionId)) {
+      await sandbox.removeBackup(this.workspaceName(sessionId));
+      await this.clearWorkspaceSyncPending(sessionId, { force: true });
+      return;
+    }
+    await this.syncWorkspace(sessionId);
+  }
+
+  /** Record that a run's files may not be in R2 yet. */
+  private async putWorkspaceSyncPending(sessionId: string): Promise<void> {
+    await this.ctx.storage.put(syncKey(sessionId), {
+      sessionId,
+    } satisfies WorkspaceSyncPending);
+  }
+
+  /**
+   * Clear `workspace-sync-pending:<conversation>`, unless another run of the same
+   * conversation is still owed a settlement.
+   *
+   * That run's files are not final yet and its own settlement takes the next
+   * copy; clearing now would make a crash after its `run_end` unrecoverable.
+   * `force` is for a removed conversation, where there is no later copy.
+   */
+  private async clearWorkspaceSyncPending(
+    sessionId: string,
+    options: { force?: boolean } = {}
+  ): Promise<void> {
+    if (!options.force) {
+      const owed = await this.ctx.storage.list<SettlePending>({
+        prefix: 'settle-pending:',
+      });
+      for (const marker of owed.values()) {
+        if (marker.sessionId === sessionId) return;
+      }
+    }
+    await this.ctx.storage.delete(syncKey(sessionId));
   }
 
   /**

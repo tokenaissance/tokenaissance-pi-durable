@@ -13,7 +13,7 @@ import type {
   LifecycleJobOutcome,
 } from 'agents/lifecycle';
 import { env, runInDurableObject } from 'cloudflare:test';
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 
 import type { AgentSession } from '@/core/agent-runtime/agent-session';
 import type { SettleIntent, SettlePort } from '@/modules/agent/ports';
@@ -81,6 +81,14 @@ interface HarnessSeam {
  * either way, and only `submit` can show the order of the seed and the admission.
  * The rest cast to the accounting directly.
  */
+/** One job as the host pushes it into the lifecycle queue. */
+interface MaintenanceJobPush {
+  id?: string;
+  fn: string;
+  time: number;
+  payload?: unknown;
+}
+
 function seams(instance: AgentSession) {
   return instance as unknown as {
     harness: HarnessSeam;
@@ -88,6 +96,12 @@ function seams(instance: AgentSession) {
     settleDrainer: {
       onStart(): Promise<void>;
       onJob(context: LifecycleJobContext): Promise<LifecycleJobOutcome>;
+    };
+    /** The host job handler `onStart` queues maintenance for. */
+    onJob(context: { job: { fn: string; payload?: unknown } }): Promise<void>;
+    /** Replaced by the tests that observe what startup queued. */
+    lifecycle: {
+      jobs: { push(options: MaintenanceJobPush): Promise<unknown> };
     };
     settleWhenDone(
       sessionId: string,
@@ -536,6 +550,168 @@ describe('durable settlement intent', () => {
     // reaches the caller instead of being swallowed by the `finally`.
     expect(result.backupsRemoved).toEqual(['user-settle-backup:conv-b']);
     expect(result.failure).toBe('syncUp exploded');
+  });
+});
+
+describe('workspace sync marker', () => {
+  it('records the copy with the settle plan, and clears it only after syncUp', async () => {
+    const stub = env.SESSION.get(env.SESSION.idFromName('user-settle-sync-1'));
+
+    const result = await runInDurableObject(stub, async (instance, state) => {
+      const seam = seams(instance);
+      // Every multi-key put that recorded a settle plan, by its keys.
+      const planPuts: string[][] = [];
+      const realPut = state.storage.put.bind(state.storage);
+      state.storage.put = ((...args: unknown[]) => {
+        const [first] = args;
+        if (first && typeof first === 'object' && !(first instanceof Map)) {
+          const keys = Object.keys(first as Record<string, unknown>);
+          if (keys.some((key) => key.startsWith('settle-pending:'))) {
+            planPuts.push(keys);
+          }
+        }
+        return (realPut as (...inner: unknown[]) => unknown)(...args);
+      }) as unknown as typeof state.storage.put;
+
+      let markerBeforeSync: unknown;
+      let syncCalls = 0;
+      const outcome = await submitOnce(instance, state, {
+        sessionId: 'conv-sync',
+        operationId: 'op-sync',
+        history: [],
+        runTokens: 10,
+        async prepare(prepared) {
+          prepared.sandboxFor = () =>
+            quietSandbox({
+              syncUp: async () => {
+                syncCalls += 1;
+                // What the run's files depend on: the marker is on disk at the
+                // moment the copy starts, not only after it was attempted.
+                markerBeforeSync = await state.storage.get(
+                  'workspace-sync-pending:conv-sync'
+                );
+                return { files: 1, bytes: 1, skipped: [] };
+              },
+            });
+        },
+      });
+
+      return {
+        ...outcome,
+        planPuts,
+        markerBeforeSync,
+        syncCalls,
+        markerAfterSync: await state.storage.get(
+          'workspace-sync-pending:conv-sync'
+        ),
+      };
+    });
+
+    // One atomic put carries the settle plan and the workspace marker: an
+    // eviction between `run_end` and the intent write can no longer price a run
+    // whose files were never copied, with nothing recording the copy is owed.
+    expect(result.planPuts).toHaveLength(1);
+    expect(result.planPuts[0]).toEqual(
+      expect.arrayContaining([
+        'settle-pending:op-sync',
+        'workspace-sync-pending:conv-sync',
+      ])
+    );
+    expect(result.syncCalls).toBe(1);
+    expect(result.markerBeforeSync).toBeDefined();
+    // Cleared because `syncUp` answered, and only then.
+    expect(result.markerAfterSync).toBeUndefined();
+  });
+
+  it('keeps the marker when syncUp fails, and a later alarm drains it', async () => {
+    const stub = env.SESSION.get(env.SESSION.idFromName('user-settle-sync-2'));
+
+    const result = await runInDurableObject(stub, async (instance, state) => {
+      const seam = seams(instance);
+      let answer: () => Promise<{
+        files: number;
+        bytes: number;
+        skipped: string[];
+      }> = async () => {
+        throw new Error('r2 down');
+      };
+      const outcome = await submitOnce(instance, state, {
+        sessionId: 'conv-sync-fail',
+        operationId: 'op-sync-fail',
+        history: [],
+        runTokens: 10,
+        async prepare(prepared) {
+          prepared.sandboxFor = () => quietSandbox({ syncUp: () => answer() });
+        },
+      });
+      // The settle finished (the transcript reports success) but its copy did
+      // not land: the marker has to say so.
+      const afterSettle = await state.storage.get(
+        'workspace-sync-pending:conv-sync-fail'
+      );
+
+      // The next activation queues one job for the marker, deterministically
+      // named after the conversation.
+      const pushes: Array<{ id?: string; fn?: string; payload?: unknown }> = [];
+      seam.lifecycle = {
+        jobs: {
+          push: async (options: MaintenanceJobPush) => {
+            pushes.push(options);
+            return options;
+          },
+        },
+      } as unknown as typeof seam.lifecycle;
+      await instance.onStart();
+
+      // That alarm's dispatch still cannot reach R2: the marker stays and the
+      // failure is logged under its own event.
+      const logged: string[] = [];
+      const logSpy = vi
+        .spyOn(console, 'log')
+        .mockImplementation((...args: unknown[]) => {
+          logged.push(args.map(String).join(' '));
+        });
+      await seam.onJob({
+        job: { fn: 'workspace-sync', payload: { sessionId: 'conv-sync-fail' } },
+      });
+      const afterFailedDrain = await state.storage.get(
+        'workspace-sync-pending:conv-sync-fail'
+      );
+
+      // A later alarm, with the bucket answering again.
+      answer = async () => ({ files: 1, bytes: 1, skipped: [] });
+      await seam.onJob({
+        job: { fn: 'workspace-sync', payload: { sessionId: 'conv-sync-fail' } },
+      });
+      logSpy.mockRestore();
+
+      return {
+        posts: outcome.posts,
+        afterSettle,
+        pushes,
+        afterFailedDrain,
+        afterDrain: await state.storage.get(
+          'workspace-sync-pending:conv-sync-fail'
+        ),
+        logged,
+      };
+    });
+
+    // The run was priced (one settlement), so the failure is not a charge story:
+    // it is a files story, and the marker is the whole of it.
+    expect(result.posts).toHaveLength(1);
+    expect(result.afterSettle).toBeDefined();
+    expect(result.pushes.map((push) => push.id)).toContain(
+      'workspace-sync:conv-sync-fail'
+    );
+    expect(result.afterFailedDrain).toBeDefined();
+    expect(
+      result.logged.some((line) =>
+        line.includes('session.workspace_sync_failed')
+      )
+    ).toBe(true);
+    // The retry path drained it once the copy succeeded.
+    expect(result.afterDrain).toBeUndefined();
   });
 });
 

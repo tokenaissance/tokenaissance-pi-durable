@@ -1,13 +1,12 @@
 'use client';
 
 import { useEffect, useRef } from 'react';
-import { useQuery } from '@tanstack/react-query';
 
 import { useSession } from '@/core/auth/client';
 import { usePathname, useRouter } from '@/core/i18n/navigation';
-import { apiGet } from '@/lib/api-client';
 import { cn } from '@/lib/utils';
 import { useAppearance } from '@/hooks/use-appearance';
+import { useNeedsInvite } from '@/hooks/use-user-info';
 import { useUserPermissions } from '@/hooks/use-user-permissions';
 import { AppSidebar, type NavItem } from '@/components/app-sidebar';
 import { Separator } from '@/components/ui/separator';
@@ -53,14 +52,10 @@ export function AppLayout({
   const redirectingRef = useRef(false);
 
   // Invite-only gate: needs the user's membership status (also covers social
-  // logins). `needsInvite` is computed server-side in /api/user/info.
-  const userInfoQuery = useQuery({
-    queryKey: ['user-info'],
-    queryFn: () => apiGet<{ needsInvite?: boolean }>('/api/user/info'),
-    staleTime: 60_000,
-    enabled: !!session?.user,
-  });
-  const needsInvite = userInfoQuery.data?.needsInvite === true;
+  // logins). `needsInvite` is computed server-side in /api/user/info and
+  // selected from the shared payload, so a narrower consumer cannot replace it.
+  const userInfoQuery = useNeedsInvite(!!session?.user);
+  const needsInvite = userInfoQuery.data === true;
   const membershipResolved =
     !session?.user || userInfoQuery.isSuccess || userInfoQuery.isError;
 

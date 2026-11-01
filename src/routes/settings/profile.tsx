@@ -1,27 +1,15 @@
-import { useQuery } from '@tanstack/react-query';
 import { createFileRoute } from '@tanstack/react-router';
 
-import { apiGet } from '@/lib/api-client';
 import { m } from '@/paraglide/messages.js';
+import { useUserProfile } from '@/hooks/use-user-info';
 
 import { DangerZone, SettingsForm } from './-settings-form';
 
 function SettingsPage() {
-  const { data: user } = useQuery({
-    queryKey: ['user-info'],
-    queryFn: async () => {
-      const data = await apiGet<{
-        name?: string;
-        email?: string;
-        image?: string;
-      }>('/api/user/info');
-      return {
-        name: data.name || '',
-        email: data.email || '',
-        image: data.image || '',
-      };
-    },
-  });
+  // A `select` over the shared /api/user/info payload, not a second queryFn:
+  // this form's narrow shape must not replace the cache (which would drop
+  // `needsInvite` and turn the invite gate off for the session).
+  const { data: user } = useUserProfile();
 
   if (!user) {
     return (

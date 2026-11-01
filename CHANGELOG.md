@@ -5,6 +5,24 @@ carried the change.
 
 ## [Unreleased]
 
+### Fixed
+
+- **Startup no longer purges inline**: `onStart` queues one `purge:<conversation>` Lifecycle
+  job per `purge-pending:` marker (deterministic id, so a retry replaces it) instead of
+  running the R2 list/delete and the container destroy under `blockConcurrencyWhile`. A slow
+  bucket could outlast the 30 s activation budget and turn every restart of that object into
+  another restart. The tombstone and the marker stay until the job succeeds.
+- **A settled run leaves a durable backup marker**: `submit` writes
+  `workspace-sync-pending:<conversation>` in the same atomic put as
+  `settle-pending:<operationId>`, it is cleared only when `syncUp` answers, and `onStart`
+  queues a `workspace-sync:<conversation>` job to drain it (failure logged as
+  `session.workspace_sync_failed`). An eviction between `run_end` and the copy no longer
+  loses the workspace while the transcript reports success.
+- **The exec gateway's deadline covers the response body**: the abort timer ran until the
+  headers arrived, so a target that sent headers and then stalled pinned the parent object
+  forever; the deadline now holds until the body is read and answers `504`. The request body
+  is capped at 1 MiB (`413`) instead of being buffered without a limit.
+
 ## [0.3.0] - 2026-10-31
 
 ### Added

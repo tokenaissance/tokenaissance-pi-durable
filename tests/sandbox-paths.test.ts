@@ -95,6 +95,8 @@ test('the CI config patcher adds value-free bindings and is idempotent', () => {
   );
   assert.deepEqual(patched.migrations, [
     { tag: 'v1', new_sqlite_classes: ['AgentSession', 'Sandbox'] },
+    { tag: 'v2', new_sqlite_classes: ['ConversationWorkspace'] },
+    { tag: 'v3', deleted_classes: ['ConversationWorkspace'] },
   ]);
   assert.equal(patched.containers[0].class_name, 'Sandbox');
   // Everything the secret carried is still there.

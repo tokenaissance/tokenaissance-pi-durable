@@ -4,7 +4,7 @@ import { mkdtemp, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { after, test } from 'node:test';
-import { eq } from 'drizzle-orm';
+import { and, eq } from 'drizzle-orm';
 
 // Isolated SQLite database; no application modules load before the env is set.
 const directory = await mkdtemp(join(tmpdir(), 'tokenaissance-payment-test-'));
@@ -32,7 +32,7 @@ const { credit, order, subscription, user } =
   await import('../src/config/db/schema');
 const { settleCheckoutOrder, handleSubscriptionRenewal } =
   await import('../src/modules/payment/service');
-const { consume, getBalance, grant } =
+const { consume, getBalance, grant, revoke } =
   await import('../src/modules/credits/service');
 
 after(async () => {
@@ -229,6 +229,93 @@ test('a replayed consume with a transaction number debits once', async () => {
     .where(eq(credit.transactionNo, key));
   assert.equal(rows.length, 1, 'one ledger row for one settlement');
   assert.equal(rows[0].credits, -4);
+});
+
+// The submit route refunds the reservation when the prompt is not accepted,
+// which revokes the debit (status DELETED). A retried submit reuses the same
+// operation id, so its transaction number still exists — but it names a debit
+// that no longer charges anything. Treating it as "already charged" hands the
+// retry a free prompt, since billing reserves `perPrompt` again.
+test('a refunded debit is charged again when its transaction number is replayed', async () => {
+  const refundedKey = 'agent_prompt:user-1:op-refunded';
+  const plainKey = 'agent_prompt:user-1:op-plain';
+  await grant({ userId, credits: 20, description: 'refund replay seed' });
+  const start = await getBalance(userId);
+
+  const first = await consume({
+    userId,
+    credits: 4,
+    scene: 'agent_prompt',
+    transactionNo: refundedKey,
+  });
+  assert.equal(first.success, true);
+  assert.equal(await getBalance(userId), start - 4);
+
+  // Reverse the debit exactly as the failed submit does.
+  const refund = await revoke({
+    userId,
+    credits: 4,
+    transactionNo: 'agent_refund:user-1:op-refunded',
+    debitTransactionNo: refundedKey,
+  });
+  assert.equal(refund.revoked, 4);
+  assert.equal(await getBalance(userId), start);
+
+  // Replaying the submit must charge again: a revoked debit is not a charge.
+  const replay = await consume({
+    userId,
+    credits: 4,
+    scene: 'agent_prompt',
+    transactionNo: refundedKey,
+  });
+  assert.equal(replay.success, true);
+  assert.equal(replay.duplicate, undefined, 'a refunded debit is not a charge');
+  assert.equal(await getBalance(userId), start - 4);
+
+  const active = await db()
+    .select()
+    .from(credit)
+    .where(
+      and(
+        eq(credit.transactionNo, refundedKey),
+        eq(credit.status, 'active'),
+        eq(credit.transactionType, 'consume')
+      )
+    );
+  assert.equal(active.length, 1, 'the replay wrote a new active debit');
+  assert.equal(active[0].credits, -4);
+  const revoked = await db()
+    .select()
+    .from(credit)
+    .where(
+      and(
+        eq(credit.userId, userId),
+        eq(credit.status, 'deleted'),
+        eq(credit.transactionType, 'consume')
+      )
+    );
+  assert.equal(revoked.length, 1, 'the refunded debit stays in the ledger');
+
+  // Without the revoke, the same transaction number is still a duplicate.
+  const plain = await consume({
+    userId,
+    credits: 3,
+    scene: 'agent_prompt',
+    transactionNo: plainKey,
+  });
+  assert.equal(plain.success, true);
+  const beforeRepeat = await getBalance(userId);
+  for (let i = 0; i < 2; i++) {
+    const repeat = await consume({
+      userId,
+      credits: 3,
+      scene: 'agent_prompt',
+      transactionNo: plainKey,
+    });
+    assert.equal(repeat.success, true);
+    assert.equal(repeat.duplicate, true);
+  }
+  assert.equal(await getBalance(userId), beforeRepeat);
 });
 
 test('a replayed grant with a transaction number credits once', async () => {

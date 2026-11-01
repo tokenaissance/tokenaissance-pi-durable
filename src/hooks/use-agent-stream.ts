@@ -5,14 +5,11 @@ import { useEffect } from 'react';
 import { useQueryClient } from '@tanstack/react-query';
 
 import {
-  applyFrame,
-  emptyView,
   nextBackoff,
   shouldReconnect,
-  type AgentView,
   type StreamFrame,
 } from '@/modules/agent/domain';
-import { agentKeys } from '@/hooks/agent-keys';
+import { applyStreamFrame } from '@/hooks/agent-stream-cache';
 
 /** Give up after this many consecutive reconnects that never saw a frame. */
 const MAX_ATTEMPTS = 8;
@@ -49,10 +46,9 @@ export function useAgentStream({
     let timer: ReturnType<typeof setTimeout> | undefined;
 
     const write = (frame: StreamFrame) => {
-      queryClient.setQueryData<AgentView>(
-        agentKeys.messages(sessionId),
-        (previous) => applyFrame(previous ?? emptyView, frame)
-      );
+      // The shared write path also refreshes the session list when this frame
+      // ends a run; a run that only streams tokens leaves the list alone.
+      applyStreamFrame(queryClient, sessionId, frame);
     };
 
     const scheduleReconnect = () => {
@@ -157,13 +153,9 @@ export function useAgentStream({
           scheduleReconnect();
         } else if (shouldReconnect(endReason)) {
           scheduleReconnect();
-        } else {
-          // Terminal: the reducer kept the reason in the cached view. Refresh
-          // the session list once, so its activity and counts are not stale.
-          void queryClient.invalidateQueries({
-            queryKey: agentKeys.sessions(),
-          });
         }
+        // A terminal end is finished: writing its frame already refreshed the
+        // session list, because that frame ended the run in the cached view.
       } catch (error) {
         if (cancelled || (error as Error)?.name === 'AbortError') return;
         scheduleReconnect();

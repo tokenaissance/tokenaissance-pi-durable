@@ -678,9 +678,10 @@ says so, and `docs/UPSTREAM.md` records the ask that would replace this with a r
 delete.
 
 Removal is three states, not a boolean: `live → deleting → gone`. `remove()` writes the
-tombstone (`deleted:<id>`) and a `purge-pending:<id>` intent in one storage write, retries
-that intent on the object's next start, and clears it only when the R2 delete and the
-container dispose both succeeded. Reads (`messages`, `pending`, `events`) refuse a
+tombstone (`deleted:<id>`) and a `purge-pending:<id>` intent in one storage write, and the
+object's next start queues one `purge:<conversation>` job for it — the R2 delete and the
+container dispose run on the alarm, never under `blockConcurrencyWhile` — and the intent is
+cleared only when both succeeded. The next start queues it again if it did not. Reads (`messages`, `pending`, `events`) refuse a
 tombstone, and a submit answers **410** with `reason: "archived"`. Step order and what
 stays behind are in `docs/DATA_RETENTION.md`.
 

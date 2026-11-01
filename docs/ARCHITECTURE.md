@@ -166,6 +166,12 @@ CHANGELOG 与图上都已经写了"会删前缀"。现在改顺序或去掉某�
 工作区的持久性由 R2 备份承担（`Sandbox.syncUp` / `syncDown`）：跑完拷出、下次提交前拷回，
 依赖/缓存目录不拷。容器磁盘仍是临时的，这是平台事实，不是我们的选择。
 
+「跑完拷出」本身也要能丢而复得：`submit` 把 `workspace-sync-pending:<会话 id>` 与
+`settle-pending:<operationId>` 写在**同一次多键 put** 里，只有 `syncUp` 给出答案才清除；
+被驱逐或拷贝失败时标记留在盘上，`onStart` 排出一个 `workspace-sync:<会话 id>` 任务，在 alarm
+里重试（失败记 `session.workspace_sync_failed`）。没有这份标记时，`waitUntil(syncUp)` 一死，
+transcript 说成功而文件已经不在了。
+
 代价与边界：容器磁盘**默认临时**——实例睡下后再启动用的是镜像的原始磁盘（见
 `docs/DATA_RETENTION.md`），所以"文件跨天还在"目前不成立，与容器粒度无关。
 

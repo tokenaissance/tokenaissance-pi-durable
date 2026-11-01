@@ -17,6 +17,18 @@
 import { readFileSync, writeFileSync } from 'node:fs';
 
 /**
+ * Every Durable Object migration this Worker has published. `migrations` is
+ * merged, never replaced: a config coming from an older secret must still list
+ * tags an earlier deploy applied, because Wrangler refuses to drop one. Newer
+ * tags the secret already carries are kept too — see `mergeMigrations`.
+ */
+const MIGRATIONS = [
+  { tag: 'v1', new_sqlite_classes: ['AgentSession', 'Sandbox'] },
+  { tag: 'v2', new_sqlite_classes: ['ConversationWorkspace'] },
+  { tag: 'v3', deleted_classes: ['ConversationWorkspace'] },
+];
+
+/**
  * Bindings with no values to configure; missing or stale, they are replaced.
  * `name` is the Worker's own name (`config.name`), which the SELF service needs.
  */
@@ -52,7 +64,7 @@ const REQUIRED = (name) => ({
       { name: 'SANDBOX', class_name: 'Sandbox' },
     ],
   },
-  migrations: [{ tag: 'v1', new_sqlite_classes: ['AgentSession', 'Sandbox'] }],
+  migrations: MIGRATIONS,
   containers: [
     {
       class_name: 'Sandbox',
@@ -127,15 +139,42 @@ try {
   process.exit(1);
 }
 
+/**
+ * The required migrations plus any tag the config already carries beyond them.
+ *
+ * A secret is a snapshot: replacing the array would drop a tag an earlier
+ * deploy applied, and Wrangler refuses to deploy without it. Required
+ * definitions win for the tags they name; unknown (newer) tags are kept in the
+ * order the config lists them, so a tag published after this script was last
+ * edited survives a run.
+ */
+function mergeMigrations(current, required) {
+  const seen = new Set(required.map((migration) => migration.tag));
+  const extras = [];
+  for (const migration of Array.isArray(current) ? current : []) {
+    if (
+      !migration ||
+      typeof migration.tag !== 'string' ||
+      seen.has(migration.tag)
+    ) {
+      continue;
+    }
+    seen.add(migration.tag);
+    extras.push(migration);
+  }
+  return [...required, ...extras];
+}
+
 const added = [];
 const replaced = [];
 for (const [key, value] of Object.entries(REQUIRED(config.name))) {
   const current = config[key];
+  const next = key === 'migrations' ? mergeMigrations(current, value) : value;
   if (current === undefined) {
-    config[key] = value;
+    config[key] = next;
     added.push(key);
-  } else if (JSON.stringify(current) !== JSON.stringify(value)) {
-    config[key] = value;
+  } else if (JSON.stringify(current) !== JSON.stringify(next)) {
+    config[key] = next;
     replaced.push(key);
   }
 }

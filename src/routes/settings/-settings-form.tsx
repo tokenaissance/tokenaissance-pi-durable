@@ -4,6 +4,7 @@ import { useMutation, useQueryClient } from '@tanstack/react-query';
 import { toast } from 'sonner';
 import { z } from 'zod';
 
+import { userInfoKeys } from '@/modules/account/user-info';
 import { apiDelete, apiPatch } from '@/lib/api-client';
 import { m } from '@/paraglide/messages.js';
 import { ConfirmDialog } from '@/components/confirm-dialog';
@@ -41,7 +42,9 @@ export function SettingsForm({
       apiPatch('/api/user/profile', values),
     onSuccess: () => {
       toast.success(m['settings.profile.saved']());
-      queryClient.invalidateQueries({ queryKey: ['user-info'] });
+      // The canonical key, so the derived invite-gate view refetches the full
+      // payload instead of being replaced by this form's narrow shape.
+      queryClient.invalidateQueries({ queryKey: userInfoKeys.info() });
     },
     onError: (err: any) => {
       toast.error(err?.message || m['settings.profile.save_failed']());

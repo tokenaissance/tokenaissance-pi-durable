@@ -2,7 +2,12 @@
 // affect, and a submit carries a client-generated operationId persisted per
 // conversation, so a retry after a dropped response (or after a reload) is
 // idempotent on the host.
-import { useMutation, useQueryClient } from '@tanstack/react-query';
+import {
+  useMutation,
+  useQueryClient,
+  type QueryClient,
+  type UseMutationOptions,
+} from '@tanstack/react-query';
 
 import {
   beginSubmission,
@@ -13,6 +18,7 @@ import {
 import { apiDelete, ApiError, apiPost } from '@/lib/api-client';
 import { getUuid } from '@/lib/hash';
 import { agentKeys } from '@/hooks/agent-keys';
+import { refreshAgentSessions } from '@/hooks/agent-stream-cache';
 
 export function useCreateAgentSession() {
   const queryClient = useQueryClient();
@@ -32,33 +38,38 @@ export interface SubmitPromptVars {
   whenBusy?: 'followUp' | 'steer';
 }
 
-export function useSubmitPrompt() {
-  return useMutation({
-    mutationFn: ({
-      sessionId,
-      text,
-      operationId,
-      whenBusy,
-    }: SubmitPromptVars) =>
-      apiPost<{ accepted: boolean; operationId: string }>(
-        `/api/agent/sessions/${sessionId}/messages`,
-        {
-          text,
-          // A retry of the same prompt reuses the stored receipt; a new prompt
-          // mints and stores one before the request leaves the browser.
-          operationId:
-            operationId ??
-            beginSubmission({
-              storage: browserOperationStorage(),
-              sessionId,
-              text,
-              mint: getUuid,
-            }).operationId,
-          whenBusy,
-        }
-      ),
-    // No invalidation: the transcript is owned by the events stream, and the
-    // accepted receipt carries no transcript change of its own.
+interface SubmitPromptResult {
+  accepted: boolean;
+  operationId: string;
+}
+
+/**
+ * The submit mutation, as a plain options factory so its cache policy can be
+ * tested without a renderer.
+ */
+export function submitPromptMutationOptions(
+  queryClient: QueryClient
+): UseMutationOptions<SubmitPromptResult, Error, SubmitPromptVars> {
+  return {
+    mutationFn: ({ sessionId, text, operationId, whenBusy }) =>
+      apiPost<SubmitPromptResult>(`/api/agent/sessions/${sessionId}/messages`, {
+        text,
+        // A retry of the same prompt reuses the stored receipt; a new prompt
+        // mints and stores one before the request leaves the browser.
+        operationId:
+          operationId ??
+          beginSubmission({
+            storage: browserOperationStorage(),
+            sessionId,
+            text,
+            mint: getUuid,
+          }).operationId,
+        whenBusy,
+      }),
+    // The receipt carries no transcript change — the events stream owns that —
+    // but it does change the list: a first prompt becomes the title, and the
+    // row moves to the top. Refresh once per accepted prompt, never per token.
+    onSuccess: () => refreshAgentSessions(queryClient),
     onError: (error, { sessionId, text }) => {
       // A response (even an error envelope) means the server refused or handled
       // the submit: if it charged, the route refunded, and reusing the key would
@@ -70,7 +81,12 @@ export function useSubmitPrompt() {
       if (recallSubmission(storage, sessionId, text) === null) return;
       forgetSubmission(storage, sessionId);
     },
-  });
+  };
+}
+
+export function useSubmitPrompt() {
+  const queryClient = useQueryClient();
+  return useMutation(submitPromptMutationOptions(queryClient));
 }
 
 export function useAbortSession() {

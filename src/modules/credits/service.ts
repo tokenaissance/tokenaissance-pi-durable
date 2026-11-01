@@ -45,6 +45,7 @@ export enum CreditTransactionScene {
 }
 
 type NewCredit = typeof credit.$inferInsert;
+type CreditRow = typeof credit.$inferSelect;
 
 // --- Expiration ---
 
@@ -268,11 +269,47 @@ export async function planConsume(params: {
 }
 
 /**
+ * True when `row` is the charge a replay must not repeat: the caller's own
+ * debit, still active. A revoked debit (`DELETED`) is a refund record, not a
+ * charge — a retried submit after a refund has to debit again.
+ */
+function isActiveCharge(row: CreditRow, userId: string): boolean {
+  return (
+    row.status === CreditStatus.ACTIVE &&
+    row.userId === userId &&
+    row.transactionType === CreditTransactionType.CONSUME
+  );
+}
+
+/** True when `row` is the caller's own debit that a refund revoked. */
+function isRevokedCharge(row: CreditRow, userId: string): boolean {
+  return (
+    row.status === CreditStatus.DELETED &&
+    row.userId === userId &&
+    row.transactionType === CreditTransactionType.CONSUME
+  );
+}
+
+/**
+ * The key a revoked row keeps after the live debit reclaims the ledger key.
+ * Derived from the row id, so only one conditional update can move the row off
+ * `transactionNo`; a replay that loses the update then loses the insert's
+ * unique claim and reports a duplicate.
+ */
+function revokedLedgerKey(transactionNo: string, id: string): string {
+  return `${transactionNo}:revoked:${id}`;
+}
+
+/**
  * Retries when a concurrent spend wins the race, then gives up as insufficient.
  *
  * With a `transactionNo`, the call is idempotent: a replay finds the existing
  * ledger row (before the write, or after the unique violation a race produces)
  * and returns `{ success: true, duplicate: true }` without debiting again.
+ *
+ * A row revoked for a refund (`DELETED`) is the exception: it records that the
+ * earlier debit was given back, so the replay must debit again. The revoked row
+ * gives up the unique key in the same write, and the insert below claims it.
  */
 export async function consume(params: {
   userId: string;
@@ -288,16 +325,52 @@ export async function consume(params: {
   consumedCredit?: NewCredit;
   duplicate?: boolean;
 }> {
-  if (params.transactionNo) {
-    const existing = await getCreditByTransactionNo(params.transactionNo);
-    if (existing) return { success: true, duplicate: true };
-  }
-
   for (let attempt = 0; attempt < 3; attempt++) {
+    // Only an active consumption of this user is "already charged". The key
+    // also names revoked debits and other ledger rows, which are not charges.
+    let revoked: CreditRow | undefined;
+    if (params.transactionNo) {
+      const existing = await getCreditByTransactionNo(params.transactionNo);
+      if (existing) {
+        if (isActiveCharge(existing, params.userId)) {
+          return { success: true, duplicate: true };
+        }
+        if (!isRevokedCharge(existing, params.userId)) {
+          // Another tenant's row, a grant, or an expired debit already owns the
+          // key. Refuse: reporting success would hand out a free debit.
+          throw new Error(
+            `transaction number already used: ${params.transactionNo}`
+          );
+        }
+        revoked = existing;
+      }
+    }
+
     const plan = await planConsume(params);
     if (!plan) return { success: false };
     try {
-      await atomic(plan.steps);
+      await atomic((q) => [
+        // The revoked debit still holds the unique key; free it atomically with
+        // the new claim. Conditional so two replays cannot both move it: the
+        // loser's insert hits the unique key and is read back as a duplicate.
+        revoked &&
+          q
+            .update(credit)
+            .set({
+              transactionNo: revokedLedgerKey(
+                params.transactionNo!,
+                revoked.id
+              ),
+            })
+            .where(
+              and(
+                eq(credit.id, revoked.id),
+                eq(credit.transactionNo, params.transactionNo!),
+                eq(credit.status, CreditStatus.DELETED)
+              )
+            ),
+        ...plan.steps(q),
+      ]);
       return { success: true, consumedCredit: plan.consumedCredit };
     } catch (error) {
       if (error instanceof AtomicGuardError) continue;
@@ -306,7 +379,12 @@ export async function consume(params: {
       // and the failed batch wrote nothing.
       if (params.transactionNo) {
         const existing = await getCreditByTransactionNo(params.transactionNo);
-        if (existing) return { success: true, duplicate: true };
+        if (existing && isActiveCharge(existing, params.userId)) {
+          return { success: true, duplicate: true };
+        }
+        // A concurrent revoke left the key on a revoked row: retry so the next
+        // attempt frees it, instead of reporting a charge that is not there.
+        if (existing && isRevokedCharge(existing, params.userId)) continue;
       }
       throw error;
     }
