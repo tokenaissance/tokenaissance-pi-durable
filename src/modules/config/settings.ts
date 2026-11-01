@@ -486,6 +486,17 @@ export function getSettings(): Setting[] {
       group: 'agent_exec',
       tab: 'user',
     },
+    // Deployment default, not per-user: the model's own `cpuMs` overrides it.
+    // Missing or unusable reads as 2000; the whole range is clamped to 1–10000.
+    {
+      name: 'agent_exec_cpu_ms',
+      title: 'Default exec CPU budget (ms; 1–10000, default 2000)',
+      type: 'number',
+      placeholder: '2000',
+      group: 'agent_exec',
+      tab: 'user',
+      defaultValue: '2000',
+    },
 
     // ─── Users / Credits ─────────────────────────────────────────────
     {

@@ -63,7 +63,11 @@ import type {
 
 import { sandboxName } from './addressing';
 import type { Env } from './env';
-import type { ExecEgressExports } from './exec-worker';
+import {
+  clampCpuMs,
+  DEFAULT_CPU_MS,
+  type ExecEgressExports,
+} from './exec-worker';
 import { createWorkerModels, defaultModel } from './models';
 import { performRemoval, removalRefusal } from './removal';
 import { ContainerExecutionEnv } from './sandbox-env';
@@ -120,6 +124,14 @@ interface WorkspaceSyncPending {
  * rebuilt from this key. The next prompt re-evaluates and overwrites it.
  */
 const EXEC_ALLOWED_KEY = 'exec-allowed';
+/**
+ * The deployment's default `exec` CPU budget, as of the last `submit`.
+ *
+ * Stored for the same reason as `EXEC_ALLOWED_KEY`: an evicted object rebuilds
+ * the tool set in `onStart` without a `submit`, and a custom deployment default
+ * must not silently fall back to 2000 in the middle of a run.
+ */
+const EXEC_CPU_MS_KEY = 'exec-cpu-ms';
 
 /** Where a teardown still owed and a workspace copy still owed are recorded. */
 const PURGE_PREFIX = 'purge-pending:';
@@ -159,6 +171,8 @@ export class AgentSession extends DurableObject<Env> implements SessionGateway {
   private execExtension?: Extension;
   /** The gate the last prompt's request path evaluated. Default off. */
   private execAllowed = false;
+  /** The deployment default for `exec`'s CPU budget, from the last `submit`. */
+  private execCpuMs = DEFAULT_CPU_MS;
   /**
    * One tail promise per conversation, so `remove` cannot run between
    * `submit`'s archived check and its restore.
@@ -316,16 +330,28 @@ export class AgentSession extends DurableObject<Env> implements SessionGateway {
    * of a run re-creates the object without a `submit`: `onStart` reads it back
    * so a resumed tool call still finds its tool. The next prompt re-evaluates
    * the gate and removes it if the account lost it.
+   *
+   * `cpuMs` is the deployment default that goes with the gate. It is persisted
+   * the same way (and rebuilt in `onStart`), because the tool extension is built
+   * per prompt from it — a resumed run whose operator set 6000 ms must not keep
+   * running with the built-in 2000. The model's own `cpuMs` still wins inside
+   * the tool; this is only what "no cpuMs" means on this deployment.
    */
-  private async setExecAllowed(allowed: boolean): Promise<void> {
+  private async setExecAllowed(
+    allowed: boolean,
+    cpuMs: number = DEFAULT_CPU_MS
+  ): Promise<void> {
     const changed = this.execAllowed !== allowed;
+    const cpuChanged = this.execCpuMs !== cpuMs;
     this.execAllowed = allowed;
+    this.execCpuMs = cpuMs;
     const extension = execToolExtension(this.env, {
       env: this.env,
       // `ctx.exports` is how the loaded worker reaches the egress gateway;
       // a service binding back to this Worker deadlocks the response body.
       exports: this.ctx.exports as unknown as ExecEgressExports,
       allowed: () => this.execAllowed,
+      defaultCpuMs: this.execCpuMs,
     });
 
     if (!extension) {
@@ -348,6 +374,14 @@ export class AgentSession extends DurableObject<Env> implements SessionGateway {
             reason: error instanceof Error ? error.message : String(error),
           });
         });
+    }
+    if (cpuChanged) {
+      await this.ctx.storage.put(EXEC_CPU_MS_KEY, cpuMs).catch((error) => {
+        // Same trade as the gate: the budget belongs to the run starting now.
+        logAgent('session.exec_cpu_ms_not_persisted', {
+          reason: error instanceof Error ? error.message : String(error),
+        });
+      });
     }
   }
 
@@ -645,10 +679,16 @@ export class AgentSession extends DurableObject<Env> implements SessionGateway {
   async onStart(): Promise<void> {
     // Rebuild the tool set a recovered run was using before Lifecycle resumes
     // it. A failure here is a missing tool, not a broken start.
-    await this.ctx.storage
-      .get<boolean>(EXEC_ALLOWED_KEY)
-      .then((allowed) => {
-        if (allowed === true) return this.setExecAllowed(true);
+    await Promise.all([
+      this.ctx.storage.get<boolean>(EXEC_ALLOWED_KEY),
+      this.ctx.storage.get<number>(EXEC_CPU_MS_KEY),
+    ])
+      .then(([allowed, cpuMs]) => {
+        if (allowed !== true) return;
+        return this.setExecAllowed(
+          true,
+          typeof cpuMs === 'number' ? clampCpuMs(cpuMs) : DEFAULT_CPU_MS
+        );
       })
       .catch(() => {});
 
@@ -992,6 +1032,13 @@ export class AgentSession extends DurableObject<Env> implements SessionGateway {
      * user. Absent (an older Worker during a rolling deploy) means off.
      */
     exec?: boolean;
+    /**
+     * The deployment's default CPU budget for `exec`, resolved from
+     * `agent_exec_cpu_ms`. Absent (an older Worker) is `DEFAULT_CPU_MS`, and it
+     * is clamped here so a direct caller cannot ask for more than the ceiling.
+     * The model's own `cpuMs` still wins inside the tool.
+     */
+    cpuMs?: number;
   }): Promise<{ accepted: boolean; operationId: string }> {
     return this.withConversation(input.sessionId, async () => {
       // A child's id is not a conversation the user may address: submitting to it
@@ -1036,7 +1083,10 @@ export class AgentSession extends DurableObject<Env> implements SessionGateway {
 
       // Before the run exists: pi snapshots the registry when it admits the
       // submission, so the tool has to be in place now or not at all.
-      await this.setExecAllowed(input.exec === true);
+      await this.setExecAllowed(
+        input.exec === true,
+        clampCpuMs(input.cpuMs ?? DEFAULT_CPU_MS)
+      );
 
       // The baseline is taken before pi admits the prompt, so it covers exactly
       // the transcript that exists before this run. It must stay after

@@ -6,6 +6,7 @@
 // no bindings). That needs a deploy; see docs/DEPLOY_AGENT.md §3d.
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
+import { execCpuMsFor } from '@/server/agent/exec-gate';
 
 import {
   EGRESS_MAX_RESPONSE_BYTES,
@@ -28,10 +29,14 @@ import {
   execToolExtension,
 } from '@/core/agent-runtime/tools/exec';
 import {
+  DEFAULT_EXEC_CPU_MS,
+  EXEC_CPU_MS_KEY,
   execConfigEnabled,
   execUserAllowed,
   parseExecAllowlist,
+  parseExecCpuMs,
 } from '@/modules/agent/domain/exec';
+import { getSettings } from '@/modules/config/settings';
 
 const SECRET = 'test-egress-secret';
 
@@ -110,11 +115,16 @@ function deployment() {
   return { env, calls };
 }
 
-function toolFor(env: AgentSessionEnv, allowed: () => boolean): ToolUnderTest {
+function toolFor(
+  env: AgentSessionEnv,
+  allowed: () => boolean,
+  defaultCpuMs?: number
+): ToolUnderTest {
   return createExecTool({
     env,
     exports: fakeExports(),
     allowed,
+    defaultCpuMs,
   }) as unknown as ToolUnderTest;
 }
 
@@ -195,6 +205,53 @@ test('the extension is not built without LOADER or without the gate', () => {
     }),
     null,
     'an empty allowlist must not register the tool at all'
+  );
+});
+
+// ─── The deployment default ──────────────────────────────────────────────────
+
+test('the default budget is a Code Execution setting, clamped like a budget', () => {
+  const row = getSettings().find((setting) => setting.name === EXEC_CPU_MS_KEY);
+  assert.ok(row, `${EXEC_CPU_MS_KEY} must be in the settings schema`);
+  assert.equal(row.group, 'agent_exec');
+  assert.equal(row.tab, 'user');
+  assert.equal(row.type, 'number');
+  assert.equal(row.defaultValue, String(DEFAULT_EXEC_CPU_MS));
+
+  // Accepted: a number the admin typed, and one the config table returns.
+  assert.equal(parseExecCpuMs('5000'), 5_000);
+  assert.equal(parseExecCpuMs(' 7500 '), 7_500);
+  assert.equal(parseExecCpuMs(6_000), 6_000);
+  // Missing, empty or nonsensical is the built-in default, not an error.
+  assert.equal(parseExecCpuMs('0'), DEFAULT_EXEC_CPU_MS);
+  assert.equal(parseExecCpuMs('-1'), DEFAULT_EXEC_CPU_MS);
+  assert.equal(parseExecCpuMs(''), DEFAULT_EXEC_CPU_MS);
+  assert.equal(parseExecCpuMs('abc'), DEFAULT_EXEC_CPU_MS);
+  assert.equal(parseExecCpuMs(undefined), DEFAULT_EXEC_CPU_MS);
+  // Past the ceiling is clamped; below the floor is raised.
+  assert.equal(parseExecCpuMs('99999'), MAX_CPU_MS);
+  assert.equal(parseExecCpuMs('0.5'), 1);
+});
+
+test('the resolver reads the setting, and a config failure is 2000', async () => {
+  assert.equal(
+    await execCpuMsFor(async () => ({ [EXEC_CPU_MS_KEY]: '6000' })),
+    6_000
+  );
+  assert.equal(
+    await execCpuMsFor(async () => ({ [EXEC_CPU_MS_KEY]: '99999' })),
+    MAX_CPU_MS
+  );
+  assert.equal(
+    await execCpuMsFor(async () => ({ [EXEC_CPU_MS_KEY]: '0' })),
+    DEFAULT_EXEC_CPU_MS
+  );
+  // The read itself failing must not throw: the prompt still runs, at 2000.
+  assert.equal(
+    await execCpuMsFor(async () => {
+      throw new Error('config table unreachable');
+    }),
+    DEFAULT_EXEC_CPU_MS
   );
 });
 
@@ -356,6 +413,33 @@ test('the tool carries cpuMs into the loaded worker, clamped at the ceiling', as
   assert.notEqual(calls[1].name, calls[2].name);
   await run('return 1;', 6_000);
   assert.equal(calls.length, 3);
+});
+
+test('an absent model cpuMs takes the host default, and an explicit one wins', async () => {
+  const { env, calls } = deployment();
+  // The deployment set `agent_exec_cpu_ms = 6000`: "no cpuMs" means 6000 here.
+  const tool = toolFor(env, () => true, 6_000);
+  const run = (code: string, cpuMs?: number) =>
+    tool.execute(
+      cpuMs === undefined ? { code } : { code, cpuMs },
+      { conversationId: 'conversation-host-default' },
+      {}
+    );
+
+  const fallback = await run('return 1;');
+  assert.deepEqual(JSON.parse(fallback.content[0].text!), { output: 1 });
+  assert.match(calls[0].name ?? '', /:6000$/);
+  assert.equal(compiledLimits(calls[0]).cpuMs, 6_000);
+
+  // The model's own request still wins over the deployment default.
+  await run('return 1;', 3_000);
+  assert.match(calls[1].name ?? '', /:3000$/);
+  assert.equal(compiledLimits(calls[1]).cpuMs, 3_000);
+
+  // And is still clamped at the ceiling rather than replaced by the host default.
+  await run('return 1;', 99_999);
+  assert.match(calls[2].name ?? '', new RegExp(`:${MAX_CPU_MS}$`));
+  assert.equal(compiledLimits(calls[2]).cpuMs, MAX_CPU_MS);
 });
 
 // ─── The egress proxy ────────────────────────────────────────────────────────

@@ -1247,6 +1247,8 @@
   "admin.settings.fields.guest_post_enabled": "Accept guest posts",
   "admin.settings.fields.guest_post_min_words": "Minimum words",
   "admin.settings.fields.notify_guest_post_enabled": "Guest posts",
+  "admin.settings.fields.agent_exec_cpu_ms": "Default exec CPU budget (ms, 1–10000)",
+  "admin.settings.tips.agent_exec_cpu_ms": "Used only when the model's call names no cpuMs; the model's own value still wins. Missing or invalid reads as 2000, and any value is clamped to 1–10000.",
   "admin.settings.tips.guest_post_enabled": "Shows /guest-post and a Guest Posts page in user settings. Packages and prices live in src/config/pricing.ts.",
   "admin.settings.tips.guest_post_min_words": "Articles shorter than this can't be submitted. Defaults to 300; Chinese characters count one each.",
   "admin.settings.tips.notify_guest_post_enabled": "A guest post is submitted for review. Payments are covered by the Payments switch.",

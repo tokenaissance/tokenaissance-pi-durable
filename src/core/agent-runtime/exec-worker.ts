@@ -23,6 +23,12 @@
  * run's CPU budget: the loader caches a compiled worker by id, across redeploys,
  * and `cpuMs` is baked into that worker's `limits`.
  */
+import {
+  clampExecCpuMs,
+  DEFAULT_EXEC_CPU_MS,
+  MAX_EXEC_CPU_MS,
+} from '@/modules/agent/domain/exec';
+
 import type { AgentSessionEnv } from './env';
 
 /**
@@ -41,9 +47,9 @@ export const EXEC_WORKER_ID = 'tokenaissance-exec-v2';
 export const EXEC_COMPATIBILITY_DATE = '2026-10-01';
 
 /** A short script fits comfortably; a runaway loop must not hold a slot. */
-export const DEFAULT_CPU_MS = 2_000;
+export const DEFAULT_CPU_MS = DEFAULT_EXEC_CPU_MS;
 /** Hard ceiling: callers may lower it, never raise it past this. */
-export const MAX_CPU_MS = 10_000;
+export const MAX_CPU_MS = MAX_EXEC_CPU_MS;
 
 /**
  * Wall-clock ceiling for one run, independent of its CPU budget.
@@ -256,15 +262,16 @@ export async function runExec(
 /**
  * The CPU budget one run actually gets.
  *
- * The single clamp rule for the whole exec path: the tool applies it so the loader id it
- * asks for matches the limit that is compiled in, and `openExecWorker` applies it again so
- * a direct caller cannot skip it. An absent or nonsensical value is the default; anything
- * else is floored and capped at `MAX_CPU_MS`, never rejected — a run with a smaller budget
- * than asked for is still a run, while an error would only teach the model to retry.
+ * The single clamp rule for the whole exec path (defined in the entities next to
+ * the setting it defaults from): the tool applies it so the loader id it asks for
+ * matches the limit that is compiled in, and `openExecWorker` applies it again so
+ * a direct caller cannot skip it. An absent or nonsensical value is the default;
+ * anything else is floored and capped at `MAX_CPU_MS`, never rejected — a run with
+ * a smaller budget than asked for is still a run, while an error would only teach
+ * the model to retry.
  */
 export function clampCpuMs(cpuMs: number): number {
-  if (!Number.isFinite(cpuMs) || cpuMs <= 0) return DEFAULT_CPU_MS;
-  return Math.max(1, Math.min(Math.floor(cpuMs), MAX_CPU_MS));
+  return clampExecCpuMs(cpuMs);
 }
 
 function clampWallClockMs(wallClockMs: number): number {

@@ -64,6 +64,11 @@ export interface ExecToolHost {
   readonly exports: ExecEgressExports;
   /** The gate for the account this object belongs to. Default: false. */
   allowed(): boolean;
+  /**
+   * The deployment's default budget for a call that names none, from
+   * `agent_exec_cpu_ms` and clamped by the caller. Default: `DEFAULT_CPU_MS`.
+   */
+  defaultCpuMs?: number;
 }
 
 type ExecDetails = {
@@ -78,6 +83,10 @@ interface ToolResult {
 }
 
 export function createExecTool(host: ExecToolHost): ToolRegistration {
+  // The deployment's default, resolved once per extension: the model's `cpuMs`
+  // still wins, this is only what "no cpuMs" means on this deployment.
+  const defaultCpuMs = clampCpuMs(host.defaultCpuMs ?? DEFAULT_CPU_MS);
+
   return defineTool({
     name: EXEC_TOOL,
     // It runs code: an interrupted call may have had effects.
@@ -85,7 +94,7 @@ export function createExecTool(host: ExecToolHost): ToolRegistration {
     // Nothing here touches the workspace or the container, so a round of
     // independent snippets may run at once.
     executionMode: 'parallel',
-    description: `Run a short JavaScript program in an isolated worker with no files, no shell and no workspace — only CPU and the public internet (through an egress proxy that refuses private addresses). \`code\` is the body of an async function: use \`return\` for the result and read the optional \`input\` value. The result must be JSON-serialisable; it comes back as { output }. \`cpuMs\` sets the CPU budget: ${DEFAULT_CPU_MS} ms by default, at most ${MAX_CPU_MS} ms; a larger value is lowered to ${MAX_CPU_MS} rather than rejected. The budget bounds computing, not waiting — a program that only awaits still ends at the wall-clock deadline. Do not start long loops.`,
+    description: `Run a short JavaScript program in an isolated worker with no files, no shell and no workspace — only CPU and the public internet (through an egress proxy that refuses private addresses). \`code\` is the body of an async function: use \`return\` for the result and read the optional \`input\` value. The result must be JSON-serialisable; it comes back as { output }. \`cpuMs\` sets the CPU budget: ${defaultCpuMs} ms by default, at most ${MAX_CPU_MS} ms; a larger value is lowered to ${MAX_CPU_MS} rather than rejected. The budget bounds computing, not waiting — a program that only awaits still ends at the wall-clock deadline. Do not start long loops.`,
     parameters: {
       type: 'object',
       properties: {
@@ -100,7 +109,7 @@ export function createExecTool(host: ExecToolHost): ToolRegistration {
         },
         cpuMs: {
           type: 'number',
-          description: `Optional CPU budget in milliseconds, 1–${MAX_CPU_MS}. Defaults to ${DEFAULT_CPU_MS}; values above ${MAX_CPU_MS} are clamped down to it.`,
+          description: `Optional CPU budget in milliseconds, 1–${MAX_CPU_MS}. Defaults to ${defaultCpuMs}; values above ${MAX_CPU_MS} are clamped down to it.`,
         },
       },
       required: ['code'],
@@ -117,19 +126,20 @@ export function createExecTool(host: ExecToolHost): ToolRegistration {
         return errorResult('`code` is required: pass the JavaScript to run.');
       }
 
-      // Absent means today's default. A number goes through the same clamp the loader
-      // applies, so the id this asks for is the budget that gets compiled in; a value of
-      // another type is treated as absent instead of failing the call, because the model
-      // reading a type error would only retry with the same guess.
+      // Precedence: the model's `cpuMs` → this deployment's default → `DEFAULT_CPU_MS`.
+      // A number goes through the clamp the loader also applies, so the id this asks
+      // for is the budget that gets compiled in; a value of another type is treated as
+      // absent instead of failing the call, because the model reading a type error
+      // would only retry with the same guess.
       const cpuMs =
-        typeof args.cpuMs === 'number' ? clampCpuMs(args.cpuMs) : undefined;
+        typeof args.cpuMs === 'number' ? clampCpuMs(args.cpuMs) : defaultCpuMs;
 
       try {
         logAgent('exec.start', {
           conversationId: String(api.conversationId),
           // The effective budget, so an operator can tell a clamped request from an
           // honest one; the model is not told, since the result is `{ output }`.
-          cpuMs: cpuMs ?? DEFAULT_CPU_MS,
+          cpuMs,
         });
         // The code is part of the loaded module's source: a deployed Worker
         // refuses `new Function`, so the loader compiles each program instead.

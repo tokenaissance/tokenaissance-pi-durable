@@ -92,6 +92,9 @@ export interface SessionGateway {
    *   charge its tokens (optional for the same rolling-deploy reason)
    * - exec: the request path's code-execution gate for this user; absent means
    *   off, so an older Worker calling a newer object cannot open the tool
+   * - cpuMs: the deployment's default CPU budget for exec (`agent_exec_cpu_ms`,
+   *   already clamped by the request path); absent means the built-in 2000, and
+   *   the object clamps it again. The model's own cpuMs still wins in the tool.
    */
   submit(input: {
     sessionId: string;
@@ -101,6 +104,7 @@ export interface SessionGateway {
     reserved?: number;
     freeRun?: boolean;
     exec?: boolean;
+    cpuMs?: number;
   }): Promise<{ accepted: boolean; operationId: string }>;
 
   /**

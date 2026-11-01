@@ -563,6 +563,12 @@ registry extension before the run starts (pi snapshots the registry when a run i
 admitted). An older Worker during a rolling deploy omits the flag, which reads as off. A
 missing `LOADER` also removes the tool.
 
+**Default CPU budget.** `agent_exec_cpu_ms` (same **Code Execution** group) is the
+deployment default for `exec`, in milliseconds, 1–10000; missing, empty or invalid reads
+as 2000, a value outside the range is clamped, and it is not per-user. Precedence: the
+model's own `cpuMs` → this row → the built-in 2000, with every value clamped to
+[1, 10000]. The route resolves it and passes it to `submit({ cpuMs })`.
+
 **Proving it on a deployment.** `/api/health` must report `bindings.egress: true` (the
 legacy flag is still what the smoke script gates on), an allowlisted account needs credits,
 then:

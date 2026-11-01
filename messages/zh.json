@@ -1247,6 +1247,8 @@
   "admin.settings.fields.guest_post_enabled": "开放投稿",
   "admin.settings.fields.guest_post_min_words": "最低字数",
   "admin.settings.fields.notify_guest_post_enabled": "投稿",
+  "admin.settings.fields.agent_exec_cpu_ms": "exec 默认 CPU 预算（毫秒，1–10000）",
+  "admin.settings.tips.agent_exec_cpu_ms": "仅在模型调用未指定 cpuMs 时生效，模型自己给的值优先。缺失或无效按 2000 处理，超出范围会被限制在 1–10000。",
   "admin.settings.tips.guest_post_enabled": "开启后显示 /guest-post 页面，用户中心出现「文章投稿」。套餐和价格在 src/config/pricing.ts 中配置。",
   "admin.settings.tips.guest_post_min_words": "低于此字数无法提交。默认 300，中文每个字计 1。",
   "admin.settings.tips.notify_guest_post_enabled": "有投稿提交审核时通知。付款通知由「支付」开关控制。",
