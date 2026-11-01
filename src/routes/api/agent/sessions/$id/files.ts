@@ -553,11 +553,28 @@ async function handleRequest({
   }
 }
 
+/**
+ * A method the route does not serve.
+ *
+ * Registering only GET and PUT let any other verb fall through to the page
+ * router, which answered `DELETE` with the HTML shell and a 200 — a silent
+ * contract break for a client that expected a refusal.
+ */
+function methodNotAllowed(): Response {
+  return Response.json(
+    { code: -1, message: 'Method not allowed' },
+    { status: 405, headers: { allow: 'GET, PUT' } }
+  );
+}
+
 export const Route = createFileRoute('/api/agent/sessions/$id/files')({
   server: {
     handlers: {
       GET: handleRequest,
       PUT: handleRequest,
+      DELETE: methodNotAllowed,
+      POST: methodNotAllowed,
+      PATCH: methodNotAllowed,
     },
   },
 });

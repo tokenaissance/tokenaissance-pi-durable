@@ -68,7 +68,11 @@ function errorMessage(error: unknown): string {
  */
 export function isUnknownConversation(error: unknown): boolean {
   if (errorName(error) === 'SubagentConversationError') return true;
-  return /Unknown pi session|Invalid pi session/i.test(errorMessage(error));
+  // pi names it "Unknown pi session" from `messages()`; its event stream uses
+  // its own wording, and a route-level miss would turn a bogus id into a 500.
+  return /Unknown (pi )?session|Invalid (pi )?session|Session not found|Conversation not found|Conversation .* does not exist/i.test(
+    errorMessage(error)
+  );
 }
 
 /**

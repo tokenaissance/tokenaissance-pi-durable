@@ -51,7 +51,8 @@ const { hashPassword } = await import('better-auth/crypto');
 const { grant } = await import('../src/modules/credits/service');
 const { conversationBelongsTo } =
   await import('../src/server/agent/session-gateway');
-const { startWatch } = await import('../src/server/agent/session-errors');
+const { startWatch, isUnknownConversation, sessionErrorResponse } =
+  await import('../src/server/agent/session-errors');
 const { serveWorkspaceRequest } =
   await import('../src/routes/api/agent/sessions/$id/files');
 const { Route: messagesRoute } =
@@ -340,4 +341,28 @@ test('a full workspace still reaches the 413 branch', async () => {
   const body = await response.json();
   assert.equal(body.code, -1);
   assert.equal(body.data.reason, 'workspace_full');
+});
+
+// The event stream reaches pi through a different call than `messages()`, and
+// pi words an unknown session its own way there. A route-level miss turned a
+// bogus id into a 500 while the transcript route answered 404 — caught by e2e.
+test('the stream wording for an unknown session is still a 404', async () => {
+  for (const message of [
+    'Unknown pi session 999999999',
+    'Invalid pi session 999999999',
+    'Session not found',
+    'Conversation not found',
+    'Conversation 999999999 does not exist',
+  ]) {
+    const error = new Error(message);
+    assert.equal(isUnknownConversation(error), true, message);
+    const response = sessionErrorResponse(error);
+    assert.equal(response.status, 404, message);
+    const body = await response.json();
+    assert.equal(body.code, -1);
+    assert.deepEqual(body.data, { reason: 'not_found' });
+  }
+  const unrelated = new Error('container is not configured');
+  assert.equal(isUnknownConversation(unrelated), false);
+  assert.equal(sessionErrorResponse(unrelated).status, 500);
 });
