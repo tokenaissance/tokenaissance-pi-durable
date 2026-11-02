@@ -563,15 +563,42 @@ registry extension before the run starts (pi snapshots the registry when a run i
 admitted). An older Worker during a rolling deploy omits the flag, which reads as off. A
 missing `LOADER` also removes the tool.
 
+**Opening and closing it for one account.** Everything here is a config row, so no deploy
+is involved; the app caches config for 60 s, so wait a minute (or restart the object) before
+judging the result.
+
+```bash
+# open: the switch plus one address (the list is an exact, case-insensitive match)
+npx wrangler d1 execute pi-durable-db --remote --config wrangler.jsonc --command "
+  insert or replace into config (name, value) values
+    ('agent_exec_enabled','true'),
+    ('agent_exec_allowlist','someone@example.com')
+"
+# close: an empty list is nobody, and the switch off is belt and braces
+npx wrangler d1 execute pi-durable-db --remote --config wrangler.jsonc --command "
+  insert or replace into config (name, value) values
+    ('agent_exec_enabled','false'),
+    ('agent_exec_allowlist','')
+"
+```
+
+Prefer writing `'false'` over deleting the rows: an operator who opens Settings → Code
+Execution should see the switch exists and is off, not an unset field. A probe that "restores"
+by deleting the rows changes the admin page's reading, which is a worse outcome than two
+explicit rows.
+
 **Default CPU budget.** `agent_exec_cpu_ms` (same **Code Execution** group) is the
 deployment default for `exec`, in milliseconds, 1–10000; missing, empty or invalid reads
 as 2000, a value outside the range is clamped, and it is not per-user. Precedence: the
 model's own `cpuMs` → this row → the built-in 2000, with every value clamped to
 [1, 10000]. The route resolves it and passes it to `submit({ cpuMs })`.
 
-**Proving it on a deployment.** `/api/health` must report `bindings.egress: true` (the
-legacy flag is still what the smoke script gates on), an allowlisted account needs credits,
-then:
+**Proving it on a deployment.** Two bindings decide whether `exec` can run at all:
+`bindings.loader` is the one the tool checks before it is registered, and `bindings.egress`
+says the gateway and its secret are present. A deployment that reports `egress: true` with
+`loader: false` is exactly the state production was in until 2026-11-02 — health looked fine,
+the tool never existed. Both must be true, and `pnpm smoke:exec` asserts both. Then an
+allowlisted account needs credits, and:
 
 ```bash
 SMOKE_EMAIL=… SMOKE_PASSWORD=… pnpm smoke:exec https://dev-new.tokenaissance.com
