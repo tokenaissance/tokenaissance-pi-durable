@@ -384,6 +384,16 @@ async function main() {
     email,
     password,
   });
+  // exec's real precondition. `egress` being green says nothing about it: a
+  // deployment can have the gateway and no LOADER, and then the tool is never
+  // registered — production was exactly that until 2026-11-02.
+  assert(
+    'health reports the loader binding',
+    health.data?.bindings?.loader === true,
+    `bindings.loader=${JSON.stringify(health.data?.bindings?.loader)}`,
+    Date.now() - started
+  );
+
   assert(
     'sign-in',
     signIn.status === 200 && Boolean(signIn.data?.user),
