@@ -89,3 +89,7 @@ package-lock.json
 .github/agents/
 .github/hooks/
 .codex/hooks.json
+
+# Python bytecode from scripts/*.py checks
+__pycache__/
+*.pyc
