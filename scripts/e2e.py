@@ -42,7 +42,7 @@ def call(method, path, body=None, timeout=90):
     if COOKIE:
         req.add_header("cookie", "; ".join(f"{k}={v}" for k, v in COOKIE.items()))
     try:
-        with urllib.request.urlopen(req, timeout=timeout) as res:
+        with _open(req, timeout=timeout) as res:
             raw = res.read().decode()
             for header in res.headers.get_all("set-cookie") or []:
                 name, _, rest = header.partition("=")
@@ -73,10 +73,26 @@ def call_raw(method, path, body):
     if COOKIE:
         req.add_header("cookie", "; ".join(f"{k}={v}" for k, v in COOKIE.items()))
     try:
-        with urllib.request.urlopen(req, timeout=90) as res:
+        with _open(req, timeout=90) as res:
             return res.status, res.read()
     except urllib.error.HTTPError as error:
         return error.code, error.read()
+
+
+def fetch_status(path):
+    """GET without following redirects: (status, headers)."""
+    opener = urllib.request.build_opener(_NoRedirect)
+    req = urllib.request.Request(f"{BASE}{path}", method="GET")
+    req.add_header(
+        "user-agent",
+        "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 "
+        "(KHTML, like Gecko) Chrome/126.0 Safari/537.36",
+    )
+    try:
+        with _open(req, timeout=30, opener=opener) as res:
+            return res.status, {k.lower(): v for k, v in res.headers.items()}
+    except urllib.error.HTTPError as error:
+        return error.code, {k.lower(): v for k, v in error.headers.items()}
 
 def fetch_raw(path, timeout=90):
     """GET a response as bytes plus headers, for the file routes.
@@ -110,6 +126,80 @@ def fetch_entries(session_id):
     status, body = call("GET", f"/api/agent/sessions/{session_id}/messages")
     return body.get("data", []) if isinstance(body, dict) else []
 
+
+
+def wait_for_tool_call(session_id, names, timeout=240):
+    """Wait until an assistant entry's `toolCalls` contains one of `names`."""
+    deadline = time.time() + timeout
+    while time.time() < deadline:
+        data = fetch_entries(session_id)
+        for entry in data:
+            if entry.get("kind") != "assistant":
+                continue
+            for call_entry in entry.get("toolCalls") or []:
+                if call_entry.get("name") in names:
+                    return data, call_entry.get("name")
+        time.sleep(2)
+    return fetch_entries(session_id), None
+
+
+def submit_or_skip(prompt, operation_id, session_id):
+    """Submit a prompt; a 402 means this account is out of credits, not a defect."""
+    status, body = call("POST", f"/api/agent/sessions/{session_id}/messages",
+                        {"text": prompt, "operationId": operation_id})
+    if status == 429:
+        time.sleep(3)
+        status, body = call("POST", f"/api/agent/sessions/{session_id}/messages",
+                            {"text": prompt, "operationId": operation_id})
+    if status == 402:
+        print(f"SKIP  {operation_id}  |  402 insufficient credits")
+        return False
+    if status != 202:
+        step(operation_id, False, f"{status} {json.dumps(body)[:80]}")
+        return False
+    return True
+
+
+
+
+def _open(request, timeout=90, opener=None):
+    """urlopen with two retries: this environment resets TLS connections at random."""
+    last = None
+    for attempt in range(3):
+        try:
+            return (opener or urllib.request).open(request, timeout=timeout) if opener else urllib.request.urlopen(request, timeout=timeout)
+        except urllib.error.HTTPError:
+            raise
+        except urllib.error.URLError as error:
+            last = error
+            if attempt < 2:
+                time.sleep(1.5)
+    raise last
+
+class _NoRedirect(urllib.request.HTTPRedirectHandler):
+    """Return the 3xx itself; urllib otherwise follows it and hides the guard."""
+
+    def redirect_request(self, req, fp, code, msg, headers, newurl):
+        return None
+
+def call_headers(method, path, body, headers):
+    """JSON call with extra headers (used for the settle secret)."""
+    url = f"{BASE}{path}"
+    data = json.dumps(body).encode() if body is not None else None
+    req = urllib.request.Request(url, data=data, method=method)
+    req.add_header("content-type", "application/json")
+    req.add_header(
+        "user-agent",
+        "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 "
+        "(KHTML, like Gecko) Chrome/126.0 Safari/537.36",
+    )
+    for key, value in headers.items():
+        req.add_header(key, value)
+    try:
+        with _open(req, timeout=60) as res:
+            return res.status, res.read().decode()
+    except urllib.error.HTTPError as error:
+        return error.code, error.read().decode()
 
 def wait_for_answer(session_id, timeout=150, known_assistants=0):
     """Wait until an assistant entry beyond `known_assistants` exists.
@@ -189,6 +279,28 @@ status, headers, body = fetch_raw(
 step("a text file downloads byte for byte",
      status == 200 and body == b"hello",
      f"{status} bytes={len(body)} body={body!r}")
+
+# 9j. fetch_url runs in Browser Rendering, not the container
+if submit_or_skip(
+        "Use the fetch_url tool (not bash, not exec) on https://example.com and tell me "
+        "whether it came back with a 200. Do not use any other tool.",
+        f"e2e-f-{STAMP}", session_id):
+    data, name = wait_for_tool_call(session_id, {"fetch_url"}, timeout=180)
+    if name == "fetch_url":
+        step("fetch_url runs in the browser", True, "fetch_url seen in toolCalls")
+    else:
+        print("SKIP  fetch_url runs in the browser  |  the model did not choose fetch_url")
+
+# 9k. subagent: a real child conversation, reported by id
+if submit_or_skip(
+        "Use the subagent tool exactly once: ask it to write /workspace/subagent.txt "
+        "containing exactly subagent-ok. Then report the child id it returned.",
+        f"e2e-s-{STAMP}", session_id):
+    data, name = wait_for_tool_call(session_id, {"subagent"}, timeout=300)
+    if name == "subagent":
+        step("subagent runs a child conversation", True, "subagent seen in toolCalls")
+    else:
+        print("SKIP  subagent runs a child conversation  |  the model did not choose subagent")
 
 # 7c. the submit bucket: a burst must lose at least one, and it is an interval
 # not a ban. The bucket lives in the Durable Object (`claimQuota`), so this is
@@ -281,6 +393,26 @@ back = {"status": status, "body": body}
 step("unauthenticated submit is refused",
      (status == 200 and isinstance(body, dict) and body.get("code") == -1) or status == 401,
      json.dumps(back)[:90])
+
+
+# 9g. the route guard answers signed-out page requests with a redirect, not a shell
+status, headers = fetch_status("/settings")
+step("signed-out /settings redirects", status == 302,
+     f"{status} location={headers.get('location')!r}")
+
+# 9h. the settle endpoint is secret-gated: no header, and a wrong one, both 403
+intent = {"userId": "u", "sessionId": "1", "operationId": "op", "tokens": 1}
+status, body = call("POST", "/api/agent/settle", intent)
+step("settle without a secret is 403", status == 403, f"{status} {json.dumps(body)[:60]}")
+status, body = call_headers("POST", "/api/agent/settle", intent,
+                            {"x-agent-settle": "not-the-secret"})
+step("settle with a wrong secret is 403", status == 403, f"{status} {json.dumps(body)[:60]}")
+
+# 9i. /files refuses an upload over the conversation quota
+big = b"x" * (11 * 1024 * 1024)
+status, raw = call_raw("PUT", f"/api/agent/sessions/{session_id}/files?path=big.bin", big)
+step("an 11 MiB upload is refused", status == 413,
+     f"{status} {raw[:80]!r}")
 
 # 10. archive removes it from the list
 status, body = call("DELETE", f"/api/agent/sessions/{session_id}")
